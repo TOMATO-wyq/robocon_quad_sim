@@ -1,41 +1,54 @@
-# xz2 (行者二代) MuJoCo Sim2Sim 部署配置
-# 说明：
-# - 凡在 policy.onnx metadata_props 中已嵌入的参数（joint_names, default_joint_pos,
-#   joint_stiffness, joint_damping, action_scale, history 维度与裁剪等），运行器均直接从
-#   ONNX 文件自动解析并做一致性校验，绝不手写篡改。
-# - 下方仅配置未嵌入 ONNX 的仿真运行时参数，并明确标注“未确认（待控制组仓库核实）”项。
+# XZ2 (行者二代) MuJoCo Sim2Sim 部署配置
+# 机器人和策略参数参照控制组仓库 Nazarite-mjlab (commit bbb06a39685ef08670da1c658ae3b29e795f38b7)
+# 及 inputs/policy.onnx 元数据。键盘步进为本应用设置。
 
 policy:
   onnx_path: "inputs/policy.onnx"
   alt_onnx_path: "inputs/xz2_him.onnx"
-  device: "cpu"  # 282->12 MLP 单步 CPU 推理 < 0.05 ms，无主机-GPU 拷贝开销
 
 simulation:
-  # [未确认 - 待控制组训练配置确认] 物理步长与控制分频（主流 HIMLoco / mjlab 默认 50Hz 控制频率）
-  timestep: 0.002
-  control_decimation: 10  # policy_dt = 0.002 * 10 = 0.02s (50 Hz)
+  # 来自 Nazarite-mjlab/Train/Nazarite/Nazarite-src/nazarite/HIM/xz2/env_cfg.py & sim2sim/xz2/him/main.py
+  timestep: 0.005           # 200 Hz 物理子步 (XZ2_HIM_PHYSICS_DT = 0.005)
+  control_decimation: 4     # 每 4 个物理步推理 1 次策略 -> 控制周期 0.02s (50 Hz)
+
+actuator:
+  # 来自 Nazarite-mjlab/Train/Nazarite/Nazarite-src/nazarite/config/robot_config/xz2_cfg.py
+  torque_limit_nm: 31.7     # XZ2_MOTOR_TORQUE_LIMIT = 31.7 N*m
+  armature: 0.025392063     # XZ2_OUTPUT_INERTIA = 0.025392063 kg*m^2
+  # 5 位小数精确初始关节角 DEFAULT_Q (与 ONNX metadata 3 位小数导出值 0.000,0.978,-1.849... 完全对应)
+  default_joint_pos:
+    [0.0, 0.97798, -1.84901,
+     0.0, 0.97798, -1.83671,
+     0.0, 0.97798, -1.84941,
+     0.0, 0.97798, -1.84096]
+  # XZ2 静态重力负载 PD 预补偿伺服零点 ACTION_OFFSET (XZ2_HIM_STANCE_TARGET)
+  action_offset:
+    [-0.087352, 0.983335, -1.660784,
+      0.079653, 0.980668, -1.664093,
+      0.078949, 0.984251, -1.673540,
+     -0.085212, 0.981507, -1.655811]
 
 gait_phase:
-  # [未确认 - 待控制组训练配置确认] 单帧观测 [9:11] 的 2 维步态相位时钟参数
-  # ONNX 归一化统计量已证实 std ≈ [0.7015, 0.7009] ≈ 1/sqrt(2)，6 帧均值呈 [sin(phi), cos(phi)] 旋转特征
-  period_s: 0.80          # 步态周期 T (s)，待控制组确认
-  order: "sin_cos"        # "sin_cos" -> [sin(2*pi*t/T), cos(2*pi*t/T)]
-  zero_when_stand: false  # 零速指令时是否将相位冻结/置零，待控制组确认
+  # 来自 Nazarite-src/nazarite/HIM/xz2/env_cfg.py (XZ2_HIM_GAIT_PERIOD=0.6, THRESHOLD=0.1)
+  # 及 Nazarite-src/nazarite/common/mdp/observations.py (phase)
+  period_s: 0.60
+  order: "sin_cos"
+  zero_when_stand: true
+  stand_vel_threshold: 0.10
 
 command:
-  # [未确认 - 待控制组训练配置确认] 期望速度指令 twist = (vx, vy, wz) 限制范围
-  # 参考 ONNX obs_normalizer 统计分布 (mean=[0.18, 0.0, 0.01], std=[0.55, 0.47, 0.39]) 设定安全默认限幅
-  vx_range: [-0.8, 1.2]   # m/s (机体系 +X 前向)
-  vy_range: [-0.6, 0.6]   # m/s (机体系 +Y 左向)
-  wz_range: [-1.2, 1.2]   # rad/s (机体系 +Z 逆时针偏航)
-  deadband: 0.02
+  # 来自 Nazarite-src/nazarite/HIM/xz2/env_cfg.py UniformVelocityCommandCfg.Ranges
+  vx_range: [-1.0, 1.0]     # m/s (机体系 +X 前向)
+  vy_range: [-1.0, 1.0]     # m/s (机体系 +Y 左向)
+  wz_range: [-1.0, 1.0]     # rad/s (机体系 +Z 逆时针偏航)
+  deadband: 0.0
   keyboard_step:
-    vx: 0.6               # W/S 默认速度 (m/s)
-    vy: 0.4               # A/D 默认速度 (m/s)
-    wz: 0.8               # Q/E 默认角速度 (rad/s)
+    vx: 0.25                # W/S 单次步进调速 (m/s)
+    vy: 0.20                # A/D 单次步进调速 (m/s)
+    wz: 0.35                # Q/E 单次步进调速 (rad/s)
 
 robot:
-  # 控制组提供 xz2 模型后填入路径；缺失时运行器将明确报错并提示缺失清单，绝不伪造机器人参数
-  mjcf_path: "assets/robots/xz2/xz2.xml"
-  spawn_pos: [0.0, 0.0, 0.38]       # Robocon2027 启动区 1 中心 (0, 0) 上方
+  # 控制组 Nazarite-mjlab 仓库中的真实 XZ2 本体模型
+  mjcf_path: "third_party/Nazarite-mjlab/Train/Nazarite/MJCF-Manager/Robots/XZ2/xmls/xz2.xml"
+  spawn_pos: [0.0, 0.0, 0.306]      # XZ2_INIT_STATE.pos = (0.0, 0.0, 0.306)
   spawn_quat_wxyz: [1.0, 0.0, 0.0, 0.0]

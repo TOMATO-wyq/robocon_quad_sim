@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-ROBOCON 四足机器人 MuJoCo Sim2Sim 主启动入口。
+ROBOCON XZ2 四足机器人 MuJoCo Sim2Sim 主启动入口。
 
 支持：
-1. 完整机器人闭环部署（交互式 MuJoCo Viewer + W/S/A/D/Q/E/Space/R 键盘控制，或无头录制）
-2. 纯场地 + 独立前向深度相机预览模式（--scene-only，在控制组提供 xz2 本体前可直接检验比赛场地与 RGB-D 视觉点云链路）
+1. 完整 XZ2 机器人闭环物理部署（交互式 MuJoCo Viewer + W/S/A/D/Q/E/Space/R 键盘控制，或无头录制）
+2. 纯场地 + 独立前向深度相机预览模式（--scene-only）
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from quad_sim.vision import CameraConfig, CameraExtrinsics, ForwardDepthCamera
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="ROBOCON 四足机器人 MuJoCo Sim2Sim 部署启动器")
+    parser = argparse.ArgumentParser(description="ROBOCON XZ2 四足机器人 MuJoCo Sim2Sim 部署启动器")
     parser.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "sim2sim_xz2.yaml", help="Sim2Sim 配置文件")
     parser.add_argument("--camera-config", type=Path, default=REPO_ROOT / "configs" / "camera_d435i.yaml", help="前向深度相机配置")
     parser.add_argument("--onnx", type=Path, default=None, help="覆盖 ONNX 策略文件路径")
@@ -49,7 +49,7 @@ def parse_args() -> argparse.Namespace:
         help=f"附加扩展障碍名逗号列表（可选: {', '.join(list_terrain_extensions())}）",
     )
     parser.add_argument("--headless", action="store_true", help="无头模式运行（不打开 GUI 窗口，保存日志与截图）")
-    parser.add_argument("--duration", type=float, default=6.0, help="运行时长（秒，无头模式默认 6s）")
+    parser.add_argument("--duration", type=float, default=0.0, help="运行时长（秒；交互模式 0 表示不限时，无头模式默认 6s）")
     parser.add_argument("--vx", type=float, default=0.0, help="初始期望前向速度 vx (m/s)")
     parser.add_argument("--vy", type=float, default=0.0, help="初始期望横移速度 vy (m/s)")
     parser.add_argument("--wz", type=float, default=0.0, help="初始期望偏航角速度 wz (rad/s)")
@@ -59,8 +59,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cam-mount-z", type=float, default=None, help="覆盖相机相对机身安装高度 z (m)")
     parser.add_argument("--cam-pitch", type=float, default=None, help="覆盖相机向下俯仰角 (度)")
     parser.add_argument("--show-depth", action="store_true", help="交互模式下同时打开深度伪彩色实时预览窗口")
-    parser.add_argument("--scene-only", action="store_true", help="仅加载场地与前向深度相机模块（无需机器人本体模型）")
-    parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "reports" / "latest_run", help="输出目录")
+    parser.add_argument("--scene-only", action="store_true", help="仅加载场地与前向深度相机模块")
+    parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "reports" / "latest_run", help="无头运行输出目录")
     return parser.parse_args()
 
 
@@ -108,7 +108,7 @@ def run_scene_only_preview(args: argparse.Namespace, cam_cfg: CameraConfig) -> i
         robot_xml_path=None,
         camera_cfg=cam_cfg,
         extra_obstacles=parse_extra_obstacles(args.obstacles),
-        spawn_pos=(0.0, 0.0, 0.35),
+        spawn_pos=(0.0, 0.0, 0.306),
     )
     data = mujoco.MjData(composed.mj_model)
     mujoco.mj_forward(composed.mj_model, data)
@@ -155,11 +155,9 @@ def main() -> int:
 
     if not Path(robot_path).exists():
         print(
-            f"[BLOCKED] 未找到机器人本体模型文件: {robot_path}\n"
-            "原因说明：inputs/ 中仅包含场地 Robocon2027.xml 与策略 policy.onnx / xz2_him.onnx，"
-            "不含 xz2（行者二代，含 FL_shank_joint 等 12 关节）的 URDF/MJCF 与网格文件。\n"
-            "严禁伪造机器人动力学参数！请将控制组提供的 xz2 模型放置到该路径，或通过 --robot 指定路径；\n"
-            "若需先行测试场地组合与独立前向深度相机模块，可添加 --scene-only 参数运行。",
+            f"[ERROR] 未找到 XZ2 机器人模型文件: {robot_path}\n"
+            "请确认已将控制组仓库克隆至 third_party/Nazarite-mjlab:\n"
+            "  git clone https://github.com/HAOZI2007/Nazarite-mjlab.git third_party/Nazarite-mjlab",
             file=sys.stderr,
         )
         return 2
@@ -169,30 +167,36 @@ def main() -> int:
 
     g_cfg = sim_cfg.get("gait_phase", {})
     phase_clock = GaitPhaseClock(
-        period_s=float(g_cfg.get("period_s", 0.80)),
+        period_s=float(g_cfg.get("period_s", 0.60)),
         order=str(g_cfg.get("order", "sin_cos")),
-        zero_when_stand=bool(g_cfg.get("zero_when_stand", False)),
+        zero_when_stand=bool(g_cfg.get("zero_when_stand", True)),
+        stand_vel_threshold=float(g_cfg.get("stand_vel_threshold", 0.10)),
     )
     c_cfg = sim_cfg.get("command", {})
     controller = MotionController(
-        vx_range=tuple(c_cfg.get("vx_range", [-0.8, 1.2])),
-        vy_range=tuple(c_cfg.get("vy_range", [-0.6, 0.6])),
-        wz_range=tuple(c_cfg.get("wz_range", [-1.2, 1.2])),
+        vx_range=tuple(c_cfg.get("vx_range", [-1.0, 1.0])),
+        vy_range=tuple(c_cfg.get("vy_range", [-1.0, 1.0])),
+        wz_range=tuple(c_cfg.get("wz_range", [-1.0, 1.0])),
         deadband=float(c_cfg.get("deadband", 0.02)),
     )
     controller.set_command(args.vx, args.vy, args.wz)
 
+    act_cfg = sim_cfg.get("actuator", {})
     runner = MuJoCoSim2SimRunner(
         onnx_path=onnx_path,
         robot_xml_path=robot_path,
         scene=args.scene,
         sim_timestep=float(sim_cfg["simulation"]["timestep"]),
         control_decimation=int(sim_cfg["simulation"]["control_decimation"]),
+        torque_limit_nm=float(act_cfg.get("torque_limit_nm", 31.7)),
+        armature=float(act_cfg.get("armature", 0.025392063)),
+        default_joint_pos_override=act_cfg.get("default_joint_pos"),
+        action_offset_override=act_cfg.get("action_offset"),
         phase_clock=phase_clock,
         controller=controller,
         camera_cfg=cam_cfg,
         extra_obstacles=parse_extra_obstacles(args.obstacles),
-        spawn_pos=tuple(sim_cfg["robot"].get("spawn_pos", [0.0, 0.0, 0.38])),
+        spawn_pos=tuple(sim_cfg["robot"].get("spawn_pos", [0.0, 0.0, 0.306])),
         spawn_quat_wxyz=tuple(sim_cfg["robot"].get("spawn_quat_wxyz", [1.0, 0.0, 0.0, 0.0])),
     )
 
@@ -203,27 +207,35 @@ def main() -> int:
                 show_depth_window=args.show_depth,
             )
         else:
+            duration = args.duration if args.duration > 0 else 6.0
             args.output_dir.mkdir(parents=True, exist_ok=True)
-            total_steps = int(round(args.duration / runner.sim_timestep))
+            total_ctrl_steps = int(round(duration / runner.control_dt))
             last_frame = None
             heights = []
-            for _ in range(total_steps):
-                telem = runner.step_physics()
+            vx_list = []
+            for _ in range(total_ctrl_steps):
+                telem = runner.step_control()
                 if telem.camera_frame is not None:
                     last_frame = telem.camera_frame
                 if telem.gt_eval is not None:
                     heights.append(float(telem.gt_eval.pos_world_m[2]))
+                    vx_list.append(float(telem.gt_eval.lin_vel_body_m_s[0]))
             if last_frame is not None and runner.camera is not None:
                 panel = runner.camera.make_rgbd_panel(last_frame)
                 cv2.imwrite(
                     str(args.output_dir / "headless_rgbd_last.png"),
                     cv2.cvtColor(panel, cv2.COLOR_RGB2BGR),
                 )
+            final_pos = runner.data.qpos[:3].tolist()
             summary = {
                 "scene": runner.composed.scene_name,
-                "steps": total_steps,
-                "sim_time_s": float(runner.data.time),
-                "mean_base_height_m": float(np.mean(heights)) if heights else None,
+                "onnx": str(Path(onnx_path).name),
+                "control_steps": total_ctrl_steps,
+                "physics_steps": runner.control_decimation * total_ctrl_steps,
+                "sim_time_s": round(float(runner.data.time), 4),
+                "final_base_pos_m": [round(float(x), 4) for x in final_pos],
+                "mean_base_height_m": round(float(np.mean(heights)), 4) if heights else None,
+                "mean_body_vx_m_s": round(float(np.mean(vx_list)), 4) if vx_list else None,
             }
             (args.output_dir / "run_summary.json").write_text(
                 json.dumps(summary, indent=2, ensure_ascii=False),

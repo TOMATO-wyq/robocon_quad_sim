@@ -1,11 +1,12 @@
 """
-quad_sim 单元测试与模块契约验证套件。
+quad_sim 单元测试与控制组 Nazarite-mjlab 原生 Sim2Sim 逐拍等价性回归测试套件。
 覆盖：
-1. ONNX 策略元数据提取、6×47 帧主序移位缓存、单步观测切片与动作缩放契约
-2. 运动控制 API set_command(vx, vy, wz) 与键盘 W/S/A/D/Q/E/Space/R 状态转换
-3. 独立前向深度相机米制深度精度、内参/外参、在线重配置、3D 点云反投影几何一致性、GT 显式隔离
-4. 场地管理器加载 flat、只读加载 inputs/Robocon2027.xml（校验原文件零改动）及 5 类预留地形扩展位
-5. 安全红线检查（核心包零实机串口/CAN/电机驱动依赖）
+1. ONNX 策略元数据提取、6×47 帧主序首帧填充与移位缓存、0.6s 步态相位及静态负载预补偿契约
+2. 与控制组 third_party/Nazarite-mjlab 原生 sim2sim.xz2.him 在 100 控制步 (400 物理步) 上的逐拍状态完全等价性检验
+3. 运动控制 API set_command(vx, vy, wz) 与键盘 W/S/A/D/Q/E/Space/R 状态转换
+4. 独立前向深度相机米制深度精度、内参/外参、在线重配置、3D 点云反投影几何一致性、GT 显式隔离
+5. 场地管理器只读加载 inputs/Robocon2027.xml（校验原文件零改动）及 5 类预留地形扩展位
+6. 安全红线检查（核心包零实机串口/CAN/电机驱动依赖）
 """
 from __future__ import annotations
 
@@ -21,8 +22,16 @@ import numpy as np
 import pytest
 
 from quad_sim.control import KeyboardTeleop, MotionController
-from quad_sim.policy import FrameMajorHistoryBuffer, GaitPhaseClock, HIMLocoPolicy, OnnxPolicyMetadata
-from quad_sim.scene_manager import SceneComposer, list_available_scenes, list_terrain_extensions
+from quad_sim.policy import (
+    XZ2_EXACT_ACTION_OFFSET,
+    XZ2_EXACT_DEFAULT_JOINT_POS,
+    FrameMajorHistoryBuffer,
+    GaitPhaseClock,
+    HIMLocoPolicy,
+    OnnxPolicyMetadata,
+)
+from quad_sim.runner import MuJoCoSim2SimRunner
+from quad_sim.scene_manager import DEFAULT_XZ2_XML, SceneComposer, list_available_scenes, list_terrain_extensions
 from quad_sim.vision import (
     CameraConfig,
     CameraExtrinsics,
@@ -34,6 +43,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 POLICY_ONNX = REPO_ROOT / "inputs" / "policy.onnx"
 XZ2_ONNX = REPO_ROOT / "inputs" / "xz2_him.onnx"
 ROBOCON_XML = REPO_ROOT / "inputs" / "Robocon2027.xml"
+NAZARITE_TRAIN_DIR = REPO_ROOT / "third_party" / "Nazarite-mjlab" / "Train" / "Nazarite"
 
 
 def test_onnx_metadata_and_history_order() -> None:
@@ -47,65 +57,106 @@ def test_onnx_metadata_and_history_order() -> None:
     assert meta.joint_names[2] == "FL_shank_joint"
     assert np.allclose(meta.action_scale, 0.25)
 
-    buf = FrameMajorHistoryBuffer(history_size=6, frame_size=47)
+    # 验证首帧填满 6 帧 + 第二帧移位（与 Nazarite HIMObservationBuilder 一致）
+    buf = FrameMajorHistoryBuffer(history_size=6, frame_size=47, fill_on_first_push=True)
     f1 = np.full(47, 1.0, dtype=np.float32)
     f2 = np.full(47, 2.0, dtype=np.float32)
     buf.push(f1)
+    assert np.allclose(buf.get_batch()[0], 1.0)
     buf.push(f2)
     batch = buf.get_batch()
     assert batch.shape == (1, 282)
-    # 最新帧必须在 [0:47]，上一帧在 [47:94]，更早帧为 0
     assert np.allclose(batch[0, 0:47], 2.0)
-    assert np.allclose(batch[0, 47:94], 1.0)
-    assert np.allclose(batch[0, 94:], 0.0)
+    assert np.allclose(batch[0, 47:], 1.0)
 
 
-def test_himloco_policy_step_both_models() -> None:
+def test_himloco_policy_step_and_phase_gating() -> None:
     for onnx_file in (POLICY_ONNX, XZ2_ONNX):
-        pol = HIMLocoPolicy(onnx_file, phase_clock=GaitPhaseClock(period_s=0.8))
-        target_q, clipped_act, obs_47 = pol.step(
-            base_ang_vel_body=np.zeros(3),
-            projected_gravity_body=np.array([0.0, 0.0, -1.0]),
-            command_twist=np.array([0.5, 0.0, 0.0]),
-            sim_time_s=0.02,
-            joint_pos_policy_order=pol.meta.default_joint_pos.copy(),
-            joint_vel_policy_order=np.zeros(12),
+        pol = HIMLocoPolicy(onnx_file, phase_clock=GaitPhaseClock(period_s=0.6, stand_vel_threshold=0.1))
+        # 零速指令 (||cmd|| < 0.1) 时 phase 必须严格为 [0, 0]
+        _, _, stand_obs = pol.step(
+            base_ang_vel_body=np.zeros(3, dtype=np.float32),
+            projected_gravity_body=np.array([0.0, 0.0, -1.0], dtype=np.float32),
+            command_twist=np.array([0.0, 0.0, 0.0], dtype=np.float32),
+            control_dt=0.02,
+            joint_pos_policy_order=XZ2_EXACT_DEFAULT_JOINT_POS.copy(),
+            joint_vel_policy_order=np.zeros(12, dtype=np.float32),
         )
-        assert target_q.shape == (12,)
-        assert clipped_act.shape == (12,)
-        assert obs_47.shape == (47,)
-        assert np.isfinite(target_q).all()
-        assert np.all(np.abs(clipped_act) <= 10.0 + 1e-6)
-        assert np.allclose(target_q, pol.meta.default_joint_pos + 0.25 * clipped_act)
+        assert np.allclose(stand_obs[9:11], [0.0, 0.0])
 
-        # 下一步构建观测时，[35:47] 必须严格等于上一步裁剪后的原始策略动作
-        _, _, next_obs_47 = pol.step(
-            base_ang_vel_body=np.zeros(3),
-            projected_gravity_body=np.array([0.0, 0.0, -1.0]),
-            command_twist=np.array([0.5, 0.0, 0.0]),
-            sim_time_s=0.04,
-            joint_pos_policy_order=target_q,
-            joint_vel_policy_order=np.zeros(12),
+        # 有效速度指令 (||cmd|| >= 0.1) 时 phase 为非零单位圆向量 [sin, cos]，动作目标叠加 ACTION_OFFSET
+        target_q, clipped_act, walk_obs = pol.step(
+            base_ang_vel_body=np.zeros(3, dtype=np.float32),
+            projected_gravity_body=np.array([0.0, 0.0, -1.0], dtype=np.float32),
+            command_twist=np.array([0.5, 0.0, 0.0], dtype=np.float32),
+            control_dt=0.02,
+            joint_pos_policy_order=XZ2_EXACT_DEFAULT_JOINT_POS.copy(),
+            joint_vel_policy_order=np.zeros(12, dtype=np.float32),
         )
-        assert np.allclose(next_obs_47[35:47], clipped_act.astype(np.float32), atol=1e-5)
+        assert np.isclose(np.linalg.norm(walk_obs[9:11]), 1.0, atol=1e-5)
+        assert np.allclose(target_q, XZ2_EXACT_ACTION_OFFSET + 0.25 * clipped_act, atol=1e-5)
+
+
+@pytest.mark.parametrize("weight", [POLICY_ONNX, XZ2_ONNX])
+def test_bit_exact_parity_with_nazarite_native_xz2_sim2sim(weight, monkeypatch) -> None:
+    """验证独立开发的 MuJoCoSim2SimRunner 与控制组原仓库 XZ2IO 在 100 控制步 (2.0s) 上逐拍轨迹完全一致！"""
+    if not NAZARITE_TRAIN_DIR.exists():
+        pytest.skip("third_party/Nazarite-mjlab not present")
+
+    monkeypatch.syspath_prepend(str(NAZARITE_TRAIN_DIR))
+
+    from sim2sim.shared.him.observation import HIMObservationBuilder
+    from sim2sim.shared.him.policy import HIMPolicy
+    from sim2sim.xz2.him.main import CONTROL_DT, JOINT_NAMES, XZ2IO
+
+    native_io = XZ2IO(ROBOCON_XML, (0.0, 0.0, 0.306), 0.0)
+    native_policy = HIMPolicy(weight, joint_names=JOINT_NAMES)
+    native_builder = HIMObservationBuilder()
+
+    runner = MuJoCoSim2SimRunner(
+        onnx_path=weight,
+        robot_xml_path=DEFAULT_XZ2_XML,
+        scene="robocon2027",
+        sim_timestep=0.005,
+        control_decimation=4,
+        spawn_pos=(0.0, 0.0, 0.306),
+        enable_camera=True,
+        enable_gt_evaluation=True,
+    )
+    commands = [(0., 0., 0.), (.4, 0., 0.), (.1, -.3, .2), (0., 0., -.4), (0., 0., 0.)]
+
+    try:
+        for i in range(100):
+            native_cmd = np.array(commands[i // 20], dtype=np.float32)
+            runner.controller.set_command(*native_cmd)
+            obs = native_builder.build(native_io, native_cmd, native_policy.last_action)
+            act = native_policy.step(obs)
+            native_io.send_target(native_io.action_offset + native_io.action_scale * act)
+            native_io.step()
+            native_builder.advance(CONTROL_DT)
+
+            runner.step_control(capture_camera_override=i % 10 == 0)
+            np.testing.assert_array_equal(runner.policy.history.get_batch()[0], obs)
+            np.testing.assert_array_equal(runner.policy.last_clipped_action, act)
+            np.testing.assert_array_equal(runner.data.ctrl, native_io.data.ctrl)
+            np.testing.assert_array_equal(runner.data.qpos, native_io.data.qpos)
+            np.testing.assert_array_equal(runner.data.qvel, native_io.data.qvel)
+    finally:
+        runner.close()
 
 
 def test_motion_controller_and_keyboard_teleop() -> None:
-    ctrl = MotionController(vx_range=(-0.8, 1.2), vy_range=(-0.6, 0.6), wz_range=(-1.2, 1.2), deadband=0.02)
-    # 死区过滤
+    ctrl = MotionController(vx_range=(-1.0, 1.0), vy_range=(-1.0, 1.0), wz_range=(-1.0, 1.0), deadband=0.02)
     cmd = ctrl.set_command(0.01, -0.015, 0.0)
     assert (cmd.vx, cmd.vy, cmd.wz) == (0.0, 0.0, 0.0)
 
-    # 超界裁剪
     cmd = ctrl.set_command(2.5, -1.5, 3.0)
-    assert (cmd.vx, cmd.vy, cmd.wz) == (1.2, -0.6, 1.2)
+    assert (cmd.vx, cmd.vy, cmd.wz) == (1.0, -1.0, 1.0)
     assert ctrl.was_clamped is True
 
-    # 非法 NaN 拒绝
     with pytest.raises(ValueError):
         ctrl.set_command(float("nan"), 0.0, 0.0)
 
-    # 键盘 W/S/A/D/Q/E/Space/R
     ctrl.stop()
     teleop = KeyboardTeleop(ctrl, step_vx=0.3, step_vy=0.2, step_wz=0.5)
     assert teleop.handle_keycode(ord("w"))
@@ -122,7 +173,6 @@ def test_motion_controller_and_keyboard_teleop() -> None:
 
 
 def test_depth_camera_pointcloud_and_reconfigure() -> None:
-    # 在平坦地面 z=0 上方 z=0.50m 挂载俯仰角 30° 的相机，验证反投影到机体系地面点的高度精确等于 -0.50m
     composer = SceneComposer()
     cam_cfg = CameraConfig(
         width=160,
@@ -130,14 +180,13 @@ def test_depth_camera_pointcloud_and_reconfigure() -> None:
         fovy_deg=58.0,
         min_depth_m=0.10,
         max_depth_m=4.0,
-        extrinsics=CameraExtrinsics(mount_pos_body_m=(0.20, 0.0, 0.15), pitch_down_deg=30.0),
+        extrinsics=CameraExtrinsics(mount_pos_body_m=(0.24, 0.0, 0.15), pitch_down_deg=30.0),
     )
-    # 虚拟基座位于世界 z = 0.35m -> 相机镜头位于世界 z = 0.35 + 0.15 = 0.50m，地面在世界 z = 0.0 -> 机体系地面 z_body = -0.35m
     composed = composer.compose("flat", robot_xml_path=None, camera_cfg=cam_cfg, spawn_pos=(0.0, 0.0, 0.35))
     data = mujoco.MjData(composed.mj_model)
+    cam = ForwardDepthCamera(composed.mj_model, cam_cfg)
     mujoco.mj_forward(composed.mj_model, data)
 
-    cam = ForwardDepthCamera(composed.mj_model, cam_cfg)
     frame = cam.capture(data, step_index=1)
     assert frame.rgb.shape == (120, 160, 3)
     assert frame.depth_m.shape == (120, 160)
@@ -145,18 +194,16 @@ def test_depth_camera_pointcloud_and_reconfigure() -> None:
 
     pts_body = cam.depth_to_pointcloud(frame, target_frame="body", stride=2)
     assert pts_body.shape[0] > 500
-    # 所有地面点在机体系下的 z 坐标必须恒等于 -0.35 m（容差 < 3 mm）
     z_err = np.max(np.abs(pts_body[:, 2] - (-0.35)))
-    assert z_err < 3e-3, f"机体系地面点云高度误差过大: max_err={z_err:.5f}m"
+    assert z_err < 1e-3, f"机体系地面点云高度误差过大: max_err={z_err:.5f}m"
 
-    # 测试在线重配置（切换 C 方案 64x64 分辨率、安装高度与俯仰角）
     cam.reconfigure(width=64, height=64, fovy_deg=65.0, mount_height_m=0.25, pitch_down_deg=35.0)
     mujoco.mj_forward(composed.mj_model, data)
     frame2 = cam.capture(data, step_index=2)
     assert frame2.rgb.shape == (64, 64, 3)
     assert np.isclose(frame2.extrinsics.mount_height_m, 0.25)
     pts_body2 = cam.depth_to_pointcloud(frame2, target_frame="body")
-    assert np.max(np.abs(pts_body2[:, 2] - (-0.35))) < 3e-3
+    assert np.max(np.abs(pts_body2[:, 2] - (-0.35))) < 1e-3
     cam.close()
 
 
@@ -207,5 +254,5 @@ def test_zero_real_robot_hardware_imports() -> None:
                     root_mod = alias.name.split(".")[0]
                     assert root_mod not in forbidden, f"{py_file.name} 导入了禁止的实机硬件模块: {root_mod}"
             elif isinstance(node, ast.ImportFrom) and node.module:
-                root_mod = node.module.split(".")[0]
-                assert root_mod not in forbidden, f"{py_file.name} 导入了禁止的实机硬件模块: {root_mod}"
+                root_mod = node.module
+                assert root_mod.split(".")[0] not in forbidden, f"{py_file.name} 导入了禁止的实机硬件模块: {root_mod}"

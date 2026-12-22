@@ -1,13 +1,14 @@
 """
 MuJoCo Sim2Sim 物理闭环运行器 (MuJoCoSim2SimRunner)。
 
-核心保证（需求 4 / 5 / 6 / 7）：
-1. 按关节名精确对齐策略 12 维关节顺序与 MuJoCo qpos / qvel / actuator 索引，杜绝索引错位；
-2. 仅通过策略输出期望角 -> PD 力矩控制 -> mujoco.mj_step 物理积分驱动机器人运动，
-   严禁在运行步中直接修改 qpos/位姿伪造行走；
-3. 严禁导入或连接任何真实机器人硬件接口；
-4. 策略仅接收机载 IMU (角速度 + 重力投影)、关节编码器 (位置 + 速度) 与期望速度指令；
-   视觉模块 (ForwardDepthCamera) 与真值评估器 (GroundTruthEvaluator) 与控制回路严格解耦。
+参照 Nazarite-mjlab 的 XZ2IO + HIMObservationBuilder + HIMPolicy：
+1. 物理频率 200 Hz (dt=0.005s)、控制分频 decimation=4 -> 策略频率 50 Hz (control_dt=0.02s)；
+2. 关节执行器采用与 mjlab 训练一致的 BuiltinPositionActuator（隐式阻尼 IMPLICITFAST，
+   Kp=32.5/35.5, Kd=1.9/1.8, 扭矩限幅 ±31.7 N·m, armature=0.025392063）；
+3. 动作目标 q_target = ACTION_OFFSET + 0.25 * action（含静态重力负载预补偿），
+   仅通过物理引擎积分推进状态，严禁直接改位姿伪造行走；
+4. 严禁连接任何真实机器人硬件；
+5. 独立前向深度相机 (ForwardDepthCamera) 与隔离的真值评估器 (GroundTruthEvaluator) 同策略控制严格解耦。
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import numpy as np
 
 from .control import KeyboardTeleop, MotionController
 from .policy import GaitPhaseClock, HIMLocoPolicy
-from .scene_manager import ComposedSceneResult, SceneComposer
+from .scene_manager import DEFAULT_XZ2_XML, ActuatorContractCfg, ComposedSceneResult, SceneComposer
 from .vision import (
     CameraConfig,
     CameraFrame,
@@ -34,41 +35,46 @@ from .vision import (
 
 
 @dataclass
-class StepTelemetry:
-    """单步物理/控制与评估遥测记录。"""
+class ControlStepTelemetry:
+    """单个 50 Hz 控制周期（含 decimation 个物理子步）完成后的同步遥测与评估记录。"""
 
+    control_step: int
     physics_step: int
     sim_time_s: float
     cmd_vx: float
     cmd_vy: float
     cmd_wz: float
     imu: ImuReading
-    joint_pos_policy: np.ndarray       # float64 [12]
-    joint_vel_policy: np.ndarray       # float64 [12]
-    target_joint_pos_policy: np.ndarray# float64 [12]
-    pd_torques_policy: np.ndarray      # float64 [12]
+    joint_pos_policy: np.ndarray        # float64 [12]
+    joint_vel_policy: np.ndarray        # float64 [12]
+    target_joint_pos_policy: np.ndarray # float64 [12]
+    actuator_torques_nm: np.ndarray     # float64 [12], MuJoCo 实际施加关节力矩
     camera_frame: CameraFrame | None
     gt_eval: GroundTruthEvalSnapshot | None
 
 
 class MuJoCoSim2SimRunner:
     """
-    四足机器人强化学习 MuJoCo Sim2Sim 独立部署主运行器。
+    ROBOCON XZ2 四足机器人强化学习 MuJoCo Sim2Sim 独立部署主运行器。
     """
 
     def __init__(
         self,
         *,
         onnx_path: str | Path,
-        robot_xml_path: str | Path,
-        scene: str | Path = "flat",
-        sim_timestep: float = 0.002,
-        control_decimation: int = 10,
+        robot_xml_path: str | Path = DEFAULT_XZ2_XML,
+        scene: str | Path = "robocon2027",
+        sim_timestep: float = 0.005,
+        control_decimation: int = 4,
+        torque_limit_nm: float = 31.7,
+        armature: float = 0.025392063,
+        default_joint_pos_override: Sequence[float] | None = None,
+        action_offset_override: Sequence[float] | None = None,
         phase_clock: GaitPhaseClock | None = None,
         controller: MotionController | None = None,
         camera_cfg: CameraConfig | None = None,
         extra_obstacles: Sequence[tuple[str, tuple[float, float, float]]] | None = None,
-        spawn_pos: Sequence[float] = (0.0, 0.0, 0.38),
+        spawn_pos: Sequence[float] = (0.0, 0.0, 0.306),
         spawn_quat_wxyz: Sequence[float] = (1.0, 0.0, 0.0, 0.0),
         enable_camera: bool = True,
         enable_gt_evaluation: bool = True,
@@ -78,21 +84,34 @@ class MuJoCoSim2SimRunner:
 
         self.sim_timestep = float(sim_timestep)
         self.control_decimation = int(control_decimation)
-        self.policy_dt = self.sim_timestep * self.control_decimation
-        self.policy_hz = 1.0 / self.policy_dt
+        self.control_dt = self.sim_timestep * self.control_decimation
+        self.policy_hz = 1.0 / self.control_dt
         self.spawn_pos = np.asarray(spawn_pos, dtype=np.float64).reshape(3)
         self.spawn_quat_wxyz = np.asarray(spawn_quat_wxyz, dtype=np.float64).reshape(4)
         self.spawn_quat_wxyz /= max(1e-12, float(np.linalg.norm(self.spawn_quat_wxyz)))
 
-        # 1. 加载 ONNX 策略与内嵌契约元数据
-        self.policy = HIMLocoPolicy(onnx_path=onnx_path, phase_clock=phase_clock)
+        # 1. 加载 ONNX 策略与 XZ2 标定偏置
+        self.policy = HIMLocoPolicy(
+            onnx_path=onnx_path,
+            phase_clock=phase_clock,
+            default_joint_pos_override=default_joint_pos_override,
+            action_offset_override=action_offset_override,
+        )
 
-        # 2. 独立组合场地 + 机器人 + 前向深度相机
+        # 2. 按 ONNX metadata + 训练电机契约构建独立组合场景
+        act_contract = ActuatorContractCfg(
+            joint_names=self.policy.meta.joint_names,
+            kp=self.policy.meta.joint_stiffness,
+            kd=self.policy.meta.joint_damping,
+            torque_limit=float(torque_limit_nm),
+            armature=float(armature),
+        )
         self.camera_cfg = camera_cfg if camera_cfg is not None else CameraConfig()
         self.composer = SceneComposer()
         self.composed: ComposedSceneResult = self.composer.compose(
             scene=scene,
             robot_xml_path=robot_xml_path,
+            actuator_contract=act_contract,
             camera_cfg=self.camera_cfg if enable_camera else None,
             extra_obstacles=extra_obstacles,
             spawn_pos=self.spawn_pos,
@@ -101,20 +120,26 @@ class MuJoCoSim2SimRunner:
         )
         self.model: mujoco.MjModel = self.composed.mj_model
         self.data: mujoco.MjData = mujoco.MjData(self.model)
+        self.sensor_data = mujoco.MjData(self.model)
         assert self.composed.robot_base_body_name is not None
         self.base_body_name: str = self.composed.robot_base_body_name
 
-        # 3. 按关节名精确建立策略顺序 <-> MuJoCo qpos / qvel / actuator 映射
+        # 3. 按关节名精确绑定 qpos / qvel / position actuator 索引
         (
             self._base_qpos_adr,
             self._jnt_qpos_idx,
             self._jnt_dof_idx,
             self._act_idx,
-            self._jnt_limits,
         ) = self._build_name_aligned_mapping()
 
         # 4. 初始化运动控制器、机载 IMU、独立深度相机与隔离的真值评估器
-        self.controller = controller if controller is not None else MotionController()
+        self.controller = controller if controller is not None else MotionController(
+            vx_range=(-1.0, 1.0),
+            vy_range=(-1.0, 1.0),
+            wz_range=(-1.0, 1.0),
+            deadband=0.02,
+        )
+        self._gyro = self.data.sensor("imu_ang_vel")
         self.imu_reader = ImuReader(self.model, self.base_body_name)
         self.camera: ForwardDepthCamera | None = (
             ForwardDepthCamera(self.model, self.camera_cfg) if enable_camera else None
@@ -125,18 +150,18 @@ class MuJoCoSim2SimRunner:
             else None
         )
 
+        # 按 50Hz 控制步节拍换算相机采样间隔（例如 fps=25Hz -> 每 2 个控制步采 1 帧）
         cam_period = 1.0 / max(1.0, self.camera_cfg.fps)
-        self._camera_decimation = max(1, int(round(cam_period / self.sim_timestep)))
+        self._camera_control_interval = max(1, int(round(cam_period / self.control_dt)))
 
+        self._control_step_count = 0
         self._physics_step_count = 0
-        self._target_q_policy = self.policy.meta.default_joint_pos.copy()
+        self._target_q_policy = self.policy.action_offset.astype(np.float64).copy()
         self._last_camera_frame: CameraFrame | None = None
 
-        self.reset()
+        self.reset(clear_command=False)
 
-    def _build_name_aligned_mapping(
-        self,
-    ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    def _build_name_aligned_mapping(self) -> tuple[int, np.ndarray, np.ndarray, np.ndarray]:
         base_bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, self.base_body_name)
         free_jid = int(self.model.body_jntadr[base_bid])
         base_qpos_adr = int(self.model.jnt_qposadr[free_jid])
@@ -144,71 +169,33 @@ class MuJoCoSim2SimRunner:
         qpos_indices = []
         dof_indices = []
         act_indices = []
-        limits = []
-
-        # 建立关节 id -> actuator id 查找表
-        jnt_to_act: dict[int, int] = {}
-        for aid in range(self.model.nu):
-            if self.model.actuator_trntype[aid] == mujoco.mjtTrn.mjTRN_JOINT:
-                jid_target = int(self.model.actuator_trnid[aid, 0])
-                jnt_to_act[jid_target] = aid
-
-        missing_joints = []
-        missing_actuators = []
         for jname in self.policy.meta.joint_names:
             jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, jname)
             if jid < 0:
-                missing_joints.append(jname)
-                continue
+                raise ValueError(f"机器人模型缺少策略关节: {jname}")
             qpos_indices.append(int(self.model.jnt_qposadr[jid]))
             dof_indices.append(int(self.model.jnt_dofadr[jid]))
-            if bool(self.model.jnt_limited[jid]):
-                limits.append((float(self.model.jnt_range[jid, 0]), float(self.model.jnt_range[jid, 1])))
-            else:
-                limits.append((-np.inf, np.inf))
-
-            if jid not in jnt_to_act:
-                missing_actuators.append(jname)
-            else:
-                act_indices.append(jnt_to_act[jid])
-
-        if missing_joints:
-            avail = [
-                mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, i)
-                for i in range(self.model.njnt)
-            ]
-            raise ValueError(
-                f"机器人模型与策略关节名不匹配！策略要求但模型缺失的关节: {missing_joints}；"
-                f"当前模型关节列表: {avail}"
-            )
-        if missing_actuators:
-            raise ValueError(f"以下关节缺少对应的力矩执行器 (<motor>/<general>): {missing_actuators}")
-
-        limits_arr = np.asarray(limits, dtype=np.float64)
-        # 校验默认关节角必须处于关节物理限位之内
-        def_q = self.policy.meta.default_joint_pos
-        out_of_range = [
-            (name, float(q), float(lo), float(hi))
-            for name, q, (lo, hi) in zip(self.policy.meta.joint_names, def_q, limits_arr)
-            if not (lo - 1e-4 <= q <= hi + 1e-4)
-        ]
-        if out_of_range:
-            raise ValueError(f"策略 default_joint_pos 超出机器人关节物理限位: {out_of_range}")
+            aid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{jname}_position")
+            if aid < 0:
+                raise ValueError(f"机器人模型缺少位置执行器: {jname}_position")
+            act_indices.append(int(aid))
 
         return (
             base_qpos_adr,
             np.asarray(qpos_indices, dtype=np.int32),
             np.asarray(dof_indices, dtype=np.int32),
             np.asarray(act_indices, dtype=np.int32),
-            limits_arr,
         )
 
     def reset(
         self,
         spawn_pos: Sequence[float] | None = None,
         spawn_quat_wxyz: Sequence[float] | None = None,
+        *, clear_command: bool = True,
     ) -> None:
-        """重置物理状态、关节默认姿态与策略历史缓存（仅在重置时初始化 qpos）。"""
+        """重置物理状态、初始默认关节角、静态负载补偿控制量及策略历史缓存。"""
+        if clear_command:
+            self.controller.stop()
         if spawn_pos is not None:
             self.spawn_pos = np.asarray(spawn_pos, dtype=np.float64).reshape(3)
         if spawn_quat_wxyz is not None:
@@ -218,74 +205,76 @@ class MuJoCoSim2SimRunner:
         mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[self._base_qpos_adr : self._base_qpos_adr + 3] = self.spawn_pos
         self.data.qpos[self._base_qpos_adr + 3 : self._base_qpos_adr + 7] = self.spawn_quat_wxyz
-        self.data.qpos[self._jnt_qpos_idx] = self.policy.meta.default_joint_pos
-        self.data.qvel[:] = 0.0
-        self.data.ctrl[:] = 0.0
+        self.data.qpos[self._jnt_qpos_idx] = self.policy.default_joint_pos.astype(np.float64)
+        self.data.ctrl[self._act_idx] = self.policy.action_offset.astype(np.float64)
         mujoco.mj_forward(self.model, self.data)
+        mujoco.mj_copyData(self.sensor_data, self.model, self.data)
 
+        self._control_step_count = 0
         self._physics_step_count = 0
-        self._target_q_policy = self.policy.meta.default_joint_pos.copy()
-        self.policy.reset(sim_time_s=float(self.data.time))
+        self._target_q_policy = self.policy.action_offset.astype(np.float64).copy()
+        self.policy.reset()
         self._last_camera_frame = None
 
-    def step_physics(self, capture_camera_override: bool | None = None) -> StepTelemetry:
+    def _compute_projected_gravity_from_qpos(self) -> np.ndarray:
+        """严格按 Nazarite-mjlab sim2sim/shared/observation.py 从基座姿态四元数计算投影重力。"""
+        quat = self.data.qpos[self._base_qpos_adr + 3 : self._base_qpos_adr + 7]
+        rot = np.zeros(9, dtype=np.float64)
+        mujoco.mju_quat2Mat(rot, quat)
+        return (rot.reshape(3, 3).T @ np.array([0.0, 0.0, -1.0], dtype=np.float64)).astype(np.float32)
+
+    def step_control(self, capture_camera_override: bool | None = None) -> ControlStepTelemetry:
         """
-        推进单个物理时间步 (dt = sim_timestep)：
-        1. 检查是否有重置请求；
-        2. 到达控制分频点时读取机载 IMU 与编码器，执行 ONNX 策略推理更新期望关节角；
-        3. 计算 12 关节 PD 力矩写入 ctrl 并调用 mj_step 物理积分；
-        4. 检查数值稳定性（无 NaN/Inf）；
-        5. 按相机帧率独立同步采集前向 RGB-D 图像。
+        推进一个完整的 50 Hz 控制周期（1 次 ONNX 策略推理 + decimation=4 个 200 Hz MuJoCo 物理步）：
+        1. 若收到 R 重置请求则原子执行 reset；
+        2. 读取机载 IMU 陀螺仪 (`imu_ang_vel`)、投影重力与关节编码器反馈；
+        3. 执行 ONNX 策略推理得到期望位置 `target_q = action_offset + 0.25 * action` 并写入内置位置执行器；
+        4. 连续执行 `control_decimation` 个 `mj_step` 物理步并检查数值稳定性；
+        5. 同步采集 IMU、可选前向 RGB-D 深度相机帧及隔离的评估真值。
         """
         if self.controller.consume_reset_request():
             self.reset()
 
-        q_policy = self.data.qpos[self._jnt_qpos_idx].astype(np.float64).copy()
-        dq_policy = self.data.qvel[self._jnt_dof_idx].astype(np.float64).copy()
-        imu = self.imu_reader.read(self.data, step_index=self._physics_step_count)
         cmd = self.controller.get_command()
+        q_pre = self.data.qpos[self._jnt_qpos_idx]
+        dq_pre = self.data.qvel[self._jnt_dof_idx].astype(np.float32).copy()
+        proj_grav = self._compute_projected_gravity_from_qpos()
 
-        if self._physics_step_count % self.control_decimation == 0:
-            self._target_q_policy, _, _ = self.policy.step(
-                base_ang_vel_body=imu.ang_vel_body_rad_s,
-                projected_gravity_body=imu.projected_gravity_body,
-                command_twist=cmd.as_array(),
-                sim_time_s=float(self.data.time),
-                joint_pos_policy_order=q_policy,
-                joint_vel_policy_order=dq_policy,
-            )
+        target_q, _, _ = self.policy.step(
+            base_ang_vel_body=self._gyro.data.astype(np.float32),
+            projected_gravity_body=proj_grav,
+            command_twist=cmd.as_array(),
+            control_dt=self.control_dt,
+            joint_pos_policy_order=q_pre,
+            joint_vel_policy_order=dq_pre,
+        )
+        self._target_q_policy = target_q
+        self.data.ctrl[self._act_idx] = target_q.astype(np.float32)
 
-        # PD 力矩控制（策略顺序 -> 按执行器索引写入 ctrl，受模型 ctrlrange 物理限幅）
-        kp = self.policy.meta.joint_stiffness
-        kd = self.policy.meta.joint_damping
-        tau_policy = kp * (self._target_q_policy - q_policy) - kd * dq_policy
+        for _ in range(self.control_decimation):
+            mujoco.mj_step(self.model, self.data)
+            self._physics_step_count += 1
 
-        for policy_i, act_i in enumerate(self._act_idx):
-            t_val = float(tau_policy[policy_i])
-            if bool(self.model.actuator_ctrllimited[act_i]):
-                lo, hi = self.model.actuator_ctrlrange[act_i]
-                t_val = min(max(t_val, float(lo)), float(hi))
-                tau_policy[policy_i] = t_val
-            self.data.ctrl[act_i] = t_val
+            if (self.data.warning.number.any() or not np.isfinite(self.data.qpos).all()
+                    or not np.isfinite(self.data.qvel).all() or not np.isfinite(self.data.qacc).all()):
+                raise FloatingPointError(
+                    f"MuJoCo 状态异常 step={self._physics_step_count}, warnings={self.data.warning.number}"
+                )
 
-        mujoco.mj_step(self.model, self.data)
-        self._physics_step_count += 1
-
-        if not (np.isfinite(self.data.qpos).all() and np.isfinite(self.data.qvel).all()):
-            raise FloatingPointError(
-                f"物理引擎在 step={self._physics_step_count}, t={self.data.time:.4f}s 出现数值发散 (NaN/Inf)"
-            )
-
-        # 物理步进后同步读取当前时刻传感器与（可选）视觉帧
-        imu_post = self.imu_reader.read(self.data, step_index=self._physics_step_count)
+        self._control_step_count += 1
+        # mj_step 在积分之前更新派生量。原生控制读取该陀螺仪缓存；对外遥测则需要
+        # 积分后的同一时刻。只在副本上前向计算，保护控制输入和求解器热启动状态。
+        mujoco.mj_copyData(self.sensor_data, self.model, self.data)
+        mujoco.mj_forward(self.model, self.sensor_data)
+        imu_post = self.imu_reader.read(self.sensor_data, step_index=self._physics_step_count)
         should_cap = (
             capture_camera_override
             if capture_camera_override is not None
-            else (self.camera is not None and (self._physics_step_count % self._camera_decimation == 0))
+            else (self.camera is not None and (self._control_step_count % self._camera_control_interval == 0))
         )
         cam_frame: CameraFrame | None = None
         if should_cap and self.camera is not None:
-            cam_frame = self.camera.capture(self.data, step_index=self._physics_step_count)
+            cam_frame = self.camera.capture(self.sensor_data, step_index=self._physics_step_count)
             self._last_camera_frame = cam_frame
 
         gt_snap: GroundTruthEvalSnapshot | None = (
@@ -294,7 +283,8 @@ class MuJoCoSim2SimRunner:
             else None
         )
 
-        return StepTelemetry(
+        return ControlStepTelemetry(
+            control_step=self._control_step_count,
             physics_step=self._physics_step_count,
             sim_time_s=float(self.data.time),
             cmd_vx=cmd.vx,
@@ -304,7 +294,7 @@ class MuJoCoSim2SimRunner:
             joint_pos_policy=self.data.qpos[self._jnt_qpos_idx].astype(np.float64).copy(),
             joint_vel_policy=self.data.qvel[self._jnt_dof_idx].astype(np.float64).copy(),
             target_joint_pos_policy=self._target_q_policy.copy(),
-            pd_torques_policy=tau_policy.copy(),
+            actuator_torques_nm=self.data.actuator_force[self._act_idx].astype(np.float64).copy(),
             camera_frame=cam_frame,
             gt_eval=gt_snap,
         )
@@ -321,14 +311,17 @@ class MuJoCoSim2SimRunner:
         evdev_ok = teleop.try_start_evdev_listener()
         mode_note = "evdev 按住移动 + Viewer 按键双模式" if evdev_ok else "Viewer 窗口按键步进调速模式"
 
-        print("=" * 68)
-        print(f"[Sim2Sim] 场地: {self.composed.scene_name} | 策略频率: {self.policy_hz:.1f} Hz | 键盘: {mode_note}")
+        print("=" * 72)
+        print(
+            f"[XZ2 Sim2Sim] 场地: {self.composed.scene_name} | 策略: {self.policy_hz:.0f} Hz / "
+            f"物理: {1.0 / self.sim_timestep:.0f} Hz | 键盘: {mode_note}"
+        )
         print("[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置")
-        print("=" * 68)
+        print("=" * 72)
 
         with mujoco.viewer.launch_passive(
             self.model,
-            self.data,
+            self.sensor_data,
             key_callback=teleop.handle_keycode,
         ) as viewer:
             viewer.cam.lookat[:] = [self.spawn_pos[0], self.spawn_pos[1], self.spawn_pos[2]]
@@ -337,19 +330,23 @@ class MuJoCoSim2SimRunner:
             viewer.cam.elevation = -20.0
             viewer.sync()
 
-            wall_t0 = time.perf_counter()
+            deadline = time.perf_counter()
+            wall_t0 = deadline
             while viewer.is_running():
                 if duration_s is not None and (time.perf_counter() - wall_t0) >= duration_s:
                     break
-                step_t0 = time.perf_counter()
-                telem = self.step_physics()
+                telem = self.step_control()
+
+                if telem.gt_eval is not None:
+                    viewer.cam.lookat[0] = telem.gt_eval.pos_world_m[0]
+                    viewer.cam.lookat[1] = telem.gt_eval.pos_world_m[1]
 
                 if show_depth_window and telem.camera_frame is not None and self.camera is not None:
                     self.camera.show_realtime_window(telem.camera_frame)
 
-                if telem.physics_step % max(1, int(round(1.0 / self.sim_timestep))) == 0:
+                if telem.control_step % max(1, int(round(self.policy_hz))) == 0:
                     pos_str = (
-                        f"({telem.gt_eval.pos_world_m[0]:+.2f},{telem.gt_eval.pos_world_m[1]:+.2f},{telem.gt_eval.pos_world_m[2]:.2f})"
+                        f"({telem.gt_eval.pos_world_m[0]:+.2f},{telem.gt_eval.pos_world_m[1]:+.2f},{telem.gt_eval.pos_world_m[2]:.3f})"
                         if telem.gt_eval is not None
                         else "N/A"
                     )
@@ -359,9 +356,9 @@ class MuJoCoSim2SimRunner:
                     )
 
                 viewer.sync()
-                rem = self.sim_timestep - (time.perf_counter() - step_t0)
-                if rem > 0:
-                    time.sleep(rem)
+                deadline += self.control_dt
+                time.sleep(max(0.0, deadline - time.perf_counter()))
+                deadline = max(deadline, time.perf_counter() - self.control_dt)
 
     def close(self) -> None:
         if self.camera is not None:
