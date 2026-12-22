@@ -1,0 +1,102 @@
+{
+  "python_isolation": {
+    "executable": "/home/tomato/miniconda3/envs/robocon_quad_sim/bin/python",
+    "version": "3.10.22 | packaged by conda-forge | (main, Oct  6 2026, 23:02:24) [GCC 14.4.0]",
+    "in_dedicated_conda_env": true,
+    "ros_pythonpath_leaked": [],
+    "isolated_ok": true
+  },
+  "pytorch_gpu": {
+    "torch_version": "2.7.1+cu128",
+    "cuda_version_compiled": "12.8",
+    "cudnn_version": 90701,
+    "cuda_available": true,
+    "device_name": "NVIDIA GeForce RTX 5060 Laptop GPU",
+    "compute_capability": [
+      12,
+      0
+    ],
+    "total_memory_mib": 7679.6,
+    "compiled_arch_list": [
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_90",
+      "sm_100",
+      "sm_120",
+      "compute_120"
+    ],
+    "sm_120_supported": true,
+    "gpu_kernel_test_passed": true
+  },
+  "mujoco_egl": {
+    "mujoco_version": "3.17.0",
+    "gl_backend": "egl",
+    "rgb_shape": [
+      64,
+      120,
+      3
+    ],
+    "rgb_dtype": "uint8",
+    "depth_shape": [
+      64,
+      120
+    ],
+    "depth_dtype": "float32",
+    "calibration_wall_expected_m": 1.5,
+    "calibration_wall_measured_m": 1.5,
+    "calibration_abs_error_m": 0.0,
+    "robocon2027_xml_load_ok": true,
+    "robocon2027_ngeom": 1084
+  },
+  "onnxruntime": {
+    "onnx_version": "1.23.2",
+    "onnxruntime_version": "1.23.2",
+    "available_providers": [
+      "AzureExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "models": {
+      "policy.onnx": {
+        "input_shape": [
+          "batch",
+          282
+        ],
+        "output_shape": [
+          1,
+          12
+        ],
+        "finite_output": true,
+        "zero_obs_action_sample": [
+          0.2053,
+          -0.2717,
+          -0.1725,
+          -0.1388,
+          -0.3535,
+          -0.2999
+        ],
+        "avg_inference_latency_ms": 0.0189
+      },
+      "xz2_him.onnx": {
+        "input_shape": [
+          "batch",
+          282
+        ],
+        "output_shape": [
+          1,
+          12
+        ],
+        "finite_output": true,
+        "zero_obs_action_sample": [
+          -0.0069,
+          -0.2961,
+          -0.3028,
+          -0.0737,
+          -0.6845,
+          0.5102
+        ],
+        "avg_inference_latency_ms": 0.0191
+      }
+    }
+  }
+}

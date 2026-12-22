@@ -1,0 +1,18 @@
+# ROBOCON 四足机器人 MuJoCo Sim2Sim 部署环境依赖清单
+# RTX 5060 (Blackwell sm_120) 需使用 CUDA 12.8 编译的 PyTorch >= 2.7
+--extra-index-url https://download.pytorch.org/whl/cu128
+
+torch==2.7.1+cu128
+torchvision==0.22.1+cu128
+numpy==1.26.4
+mujoco==3.17.0
+onnx==1.23.2
+onnxruntime==1.23.2
+PyYAML==6.0.5
+scipy==1.15.3
+opencv-python==4.11.0.86
+matplotlib==3.10.9
+imageio==2.38.0
+imageio-ffmpeg==0.8.2
+evdev==1.9.3
+pytest==9.2.0
