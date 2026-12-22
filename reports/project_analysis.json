@@ -1,0 +1,1116 @@
+{
+  "environment": {
+    "os_pretty_name": "Ubuntu 22.04.5 LTS",
+    "kernel": {
+      "system": "Linux",
+      "node": "wyq",
+      "release": "7.3.10-zabbly+",
+      "version": "#ubuntu22.04 SMP PREEMPT_DYNAMIC Sat Dec 19 18:49:07 UTC 2026",
+      "machine": "x86_64",
+      "processor": "x86_64"
+    },
+    "gpu_nvidia_smi": "NVIDIA GeForce RTX 5060 Laptop GPU, 595.112.07, 8151 MiB, 12.0",
+    "nvcc_version": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Wed_Aug_20_01:58:59_PM_PDT_2025\nCuda compilation tools, release 13.0, V13.0.88\nBuild cuda_13.0.r13.0/compiler.36424714_0",
+    "memory_free_h": "total        used        free      shared  buff/cache   available\n内存：       30Gi       6.5Gi       510Mi        61Mi        23Gi        23Gi\n交换：         0B          0B          0B",
+    "ros2_opt_dirs": [
+      "humble"
+    ],
+    "miniconda_path": "/home/tomato/miniconda3",
+    "miniconda_exists": true,
+    "system_python_version": "Python 3.10.12",
+    "system_python_modules": {
+      "mujoco": "not_installed",
+      "onnx": "not_installed",
+      "onnxruntime": "not_installed",
+      "torch": "not_installed",
+      "numpy": "1.21.5"
+    },
+    "active_conda_python": "/home/tomato/miniconda3/envs/robocon_quad_sim/bin/python",
+    "active_python_version": "3.10.22 | packaged by conda-forge | (main, Oct  6 2026, 23:02:24) [GCC 14.4.0]"
+  },
+  "robocon2027_mjcf": {
+    "file": "inputs/Robocon2027.xml",
+    "size_bytes": 159136,
+    "sha256": "369a06d825d12acb16f9c57d3832445f04733ac02f843c6c26282df4d54c0078",
+    "model_name": "playground",
+    "xml_tag_counts": {
+      "mujoco": 1,
+      "compiler": 1,
+      "default": 2,
+      "geom": 1085,
+      "option": 1,
+      "statistic": 1,
+      "visual": 1,
+      "headlight": 1,
+      "rgba": 1,
+      "global": 1,
+      "map": 1,
+      "asset": 1,
+      "texture": 2,
+      "material": 1,
+      "mesh": 3,
+      "worldbody": 1,
+      "light": 1
+    },
+    "worldbody_geom_prefix_counts": {
+      "ground": 1,
+      "arena": 1,
+      "start": 26,
+      "high": 1,
+      "platform": 5,
+      "stepping": 6,
+      "tire": 8,
+      "<unnamed_tire_col>": 96,
+      "stairs": 2,
+      "ramp": 1,
+      "limit": 11,
+      "L": 42,
+      "pit": 7,
+      "gravel": 532,
+      "wood": 345
+    },
+    "contains_robot_body": false,
+    "contains_joints": false,
+    "contains_actuators": false,
+    "contains_sensors": false,
+    "external_mesh_files": [],
+    "inline_mesh_names": [
+      "tire_ring_05_mesh",
+      "tire_ring_06_mesh",
+      "ramp_10_mesh"
+    ],
+    "compiled_mujoco_stats": {
+      "nbody": 1,
+      "ngeom": 1084,
+      "njnt": 0,
+      "nq": 0,
+      "nv": 0,
+      "nu": 0,
+      "nsensor": 0,
+      "ncam": 0,
+      "nmesh": 3,
+      "opt_timestep": 0.002,
+      "opt_integrator": 1,
+      "opt_gravity": [
+        0.0,
+        0.0,
+        -9.81
+      ]
+    }
+  },
+  "policy_onnx": {
+    "file": "inputs/policy.onnx",
+    "size_bytes": 994298,
+    "sha256": "6e5560628a4d5bb48144b9d52b3304f18aac08e9323304bda75165969d00c6cb",
+    "ir_version": 8,
+    "producer_name": "pytorch",
+    "producer_version": "2.11.0",
+    "opset_imports": [
+      {
+        "domain": "",
+        "version": 18
+      }
+    ],
+    "inputs": [
+      {
+        "name": "obs_history",
+        "elem_type": 1,
+        "shape": [
+          "batch",
+          282
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "actions",
+        "elem_type": 1,
+        "shape": [
+          "batch",
+          12
+        ]
+      }
+    ],
+    "num_nodes": 42,
+    "node_op_types": [
+      "Max",
+      "Min",
+      "Sub",
+      "Div",
+      "Gemm",
+      "Elu",
+      "Gemm",
+      "Elu",
+      "Gemm",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Slice",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Slice",
+      "Constant",
+      "ReduceL2",
+      "Constant",
+      "Clip",
+      "Shape",
+      "Expand",
+      "Div",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Slice",
+      "Concat",
+      "Gemm",
+      "Elu",
+      "Gemm",
+      "Elu",
+      "Gemm",
+      "Elu",
+      "Gemm",
+      "Constant",
+      "Constant",
+      "Clip"
+    ],
+    "metadata_props": {
+      "run_path": "local",
+      "joint_names": "FL_hip_joint,FL_thigh_joint,FL_shank_joint,FR_hip_joint,FR_thigh_joint,FR_shank_joint,RR_hip_joint,RR_thigh_joint,RR_shank_joint,RL_hip_joint,RL_thigh_joint,RL_shank_joint",
+      "joint_stiffness": "32.500,32.500,35.500,32.500,32.500,35.500,32.500,32.500,35.500,32.500,32.500,35.500",
+      "joint_damping": "1.900,1.900,1.800,1.900,1.900,1.800,1.900,1.900,1.800,1.900,1.900,1.800",
+      "default_joint_pos": "0.000,0.978,-1.849,0.000,0.978,-1.837,0.000,0.978,-1.849,0.000,0.978,-1.841",
+      "command_names": "twist",
+      "observation_names": "base_ang_vel,projected_gravity,command,phase,joint_pos,joint_vel,actions",
+      "observation_terms_scale": "1.000,1.000,1.000,1.000,1.000,1.000,1.000",
+      "observation_terms_flatten_history_dim": "0.000,0.000,0.000,0.000,0.000,0.000,0.000",
+      "observation_terms_history_length": "6.000,6.000,6.000,6.000,6.000,6.000,6.000",
+      "observation_terms_clip": "-100.000;100.000,-100.000;100.000,-100.000;100.000,-100.000;100.000,-100.000;100.000,-100.000;100.000,-10.000;10.000",
+      "action_scale": "0.250,0.250,0.250,0.250,0.250,0.250,0.250,0.250,0.250,0.250,0.250,0.250",
+      "him_version": "1",
+      "him_action_clip": "10.0",
+      "him_observation_clip": "100.0",
+      "him_action_observation_slice": "[35, 47]",
+      "him_history_size": "6",
+      "him_frame_size": "47",
+      "him_export_history_order": "frame_major_current_first",
+      "him_last_action": "clipped_policy_action_before_joint_scale_and_offset"
+    },
+    "initializers": {
+      "obs_normalizer._mean": {
+        "shape": [
+          1,
+          282
+        ],
+        "dtype": "float32",
+        "min": -0.9905635714530945,
+        "max": 0.34460514783859253,
+        "l2_norm": 3.7760725021362305
+      },
+      "estimator_encoder.0.weight": {
+        "shape": [
+          128,
+          282
+        ],
+        "dtype": "float32",
+        "min": -29.012771606445312,
+        "max": 32.6020622253418,
+        "l2_norm": 132.1990966796875
+      },
+      "estimator_encoder.0.bias": {
+        "shape": [
+          128
+        ],
+        "dtype": "float32",
+        "min": -11.834349632263184,
+        "max": 15.575840950012207,
+        "l2_norm": 67.60077667236328
+      },
+      "estimator_encoder.2.weight": {
+        "shape": [
+          64,
+          128
+        ],
+        "dtype": "float32",
+        "min": -7.27717924118042,
+        "max": 5.980021953582764,
+        "l2_norm": 54.460174560546875
+      },
+      "estimator_encoder.2.bias": {
+        "shape": [
+          64
+        ],
+        "dtype": "float32",
+        "min": -2.841459274291992,
+        "max": 0.4831453561782837,
+        "l2_norm": 8.074423789978027
+      },
+      "estimator_encoder.4.weight": {
+        "shape": [
+          19,
+          64
+        ],
+        "dtype": "float32",
+        "min": -2.146895170211792,
+        "max": 2.1509013175964355,
+        "l2_norm": 20.148862838745117
+      },
+      "estimator_encoder.4.bias": {
+        "shape": [
+          19
+        ],
+        "dtype": "float32",
+        "min": -1.2365074157714844,
+        "max": 1.1909996271133423,
+        "l2_norm": 4.548732280731201
+      },
+      "mlp.0.weight": {
+        "shape": [
+          512,
+          66
+        ],
+        "dtype": "float32",
+        "min": -3.6623599529266357,
+        "max": 2.9465086460113525,
+        "l2_norm": 49.49644088745117
+      },
+      "mlp.0.bias": {
+        "shape": [
+          512
+        ],
+        "dtype": "float32",
+        "min": -3.2406365871429443,
+        "max": 1.695917010307312,
+        "l2_norm": 17.22091293334961
+      },
+      "mlp.2.weight": {
+        "shape": [
+          256,
+          512
+        ],
+        "dtype": "float32",
+        "min": -1.9160957336425781,
+        "max": 1.320427656173706,
+        "l2_norm": 95.83790588378906
+      },
+      "mlp.2.bias": {
+        "shape": [
+          256
+        ],
+        "dtype": "float32",
+        "min": -1.007959008216858,
+        "max": 0.2694281339645386,
+        "l2_norm": 8.156942367553711
+      },
+      "mlp.4.weight": {
+        "shape": [
+          128,
+          256
+        ],
+        "dtype": "float32",
+        "min": -2.236513137817383,
+        "max": 1.402698040008545,
+        "l2_norm": 43.07583999633789
+      },
+      "mlp.4.bias": {
+        "shape": [
+          128
+        ],
+        "dtype": "float32",
+        "min": -1.013617753982544,
+        "max": 0.06302408874034882,
+        "l2_norm": 4.949439525604248
+      },
+      "mlp.6.weight": {
+        "shape": [
+          12,
+          128
+        ],
+        "dtype": "float32",
+        "min": -0.14297369122505188,
+        "max": 0.1542694866657257,
+        "l2_norm": 1.3596338033676147
+      },
+      "mlp.6.bias": {
+        "shape": [
+          12
+        ],
+        "dtype": "float32",
+        "min": -0.1724185198545456,
+        "max": 0.15326693654060364,
+        "l2_norm": 0.38600021600723267
+      },
+      "onnx::Max_93": {
+        "shape": [
+          282
+        ],
+        "dtype": "float32",
+        "min": -100.0,
+        "max": -10.0,
+        "l2_norm": 1451.6197509765625
+      },
+      "onnx::Min_94": {
+        "shape": [
+          282
+        ],
+        "dtype": "float32",
+        "min": 10.0,
+        "max": 100.0,
+        "l2_norm": 1451.6197509765625
+      },
+      "onnx::Div_95": {
+        "shape": [
+          1,
+          282
+        ],
+        "dtype": "float32",
+        "min": 0.04409438371658325,
+        "max": 4.083589553833008,
+        "l2_norm": 29.381454467773438
+      }
+    },
+    "normalizer_frame0_stats": {
+      "base_ang_vel": {
+        "slice": [
+          0,
+          3
+        ],
+        "dim": 3,
+        "mean_frame0": [
+          0.000621,
+          0.000367,
+          -0.002156
+        ],
+        "std_frame0": [
+          0.702938,
+          0.543492,
+          0.454566
+        ]
+      },
+      "projected_gravity": {
+        "slice": [
+          3,
+          6
+        ],
+        "dim": 3,
+        "mean_frame0": [
+          -0.011069,
+          -0.004145,
+          -0.990451
+        ],
+        "std_frame0": [
+          0.121809,
+          0.097342,
+          0.044442
+        ]
+      },
+      "command": {
+        "slice": [
+          6,
+          9
+        ],
+        "dim": 3,
+        "mean_frame0": [
+          0.181528,
+          0.000811,
+          0.010458
+        ],
+        "std_frame0": [
+          0.549265,
+          0.468111,
+          0.391396
+        ]
+      },
+      "phase": {
+        "slice": [
+          9,
+          11
+        ],
+        "dim": 2,
+        "mean_frame0": [
+          0.00694,
+          0.00412
+        ],
+        "std_frame0": [
+          0.701532,
+          0.700885
+        ]
+      },
+      "joint_pos": {
+        "slice": [
+          11,
+          23
+        ],
+        "dim": 12,
+        "mean_frame0": [
+          0.038646,
+          -0.090939,
+          0.115093,
+          -0.046797,
+          -0.191401,
+          0.095429,
+          0.013125,
+          -0.021089,
+          0.062401,
+          -0.012206,
+          0.012615,
+          0.086499
+        ],
+        "std_frame0": [
+          0.174288,
+          0.295474,
+          0.292563,
+          0.171853,
+          0.304341,
+          0.303865,
+          0.18031,
+          0.281641,
+          0.277544,
+          0.176814,
+          0.27794,
+          0.283662
+        ]
+      },
+      "joint_vel": {
+        "slice": [
+          23,
+          35
+        ],
+        "dim": 12,
+        "mean_frame0": [
+          0.000659,
+          -0.003295,
+          0.00752,
+          -0.003241,
+          -0.01295,
+          -0.010475,
+          0.001101,
+          0.000923,
+          0.004305,
+          0.001509,
+          0.005458,
+          -0.007752
+        ],
+        "std_frame0": [
+          2.023264,
+          3.171247,
+          4.076497,
+          1.987357,
+          3.189294,
+          4.08359,
+          2.144731,
+          3.057102,
+          4.02038,
+          2.121471,
+          2.929493,
+          4.023852
+        ]
+      },
+      "actions": {
+        "slice": [
+          35,
+          47
+        ],
+        "dim": 12,
+        "mean_frame0": [
+          0.226009,
+          -0.481182,
+          0.344605,
+          -0.268097,
+          -0.795941,
+          0.285,
+          -0.128082,
+          -0.0678,
+          0.165319,
+          0.135464,
+          0.005936,
+          0.177192
+        ],
+        "std_frame0": [
+          0.845214,
+          1.276553,
+          1.585787,
+          0.836479,
+          1.313505,
+          1.646253,
+          0.856811,
+          1.224061,
+          1.673023,
+          0.846939,
+          1.169869,
+          1.669475
+        ]
+      }
+    }
+  },
+  "xz2_him_onnx": {
+    "file": "inputs/xz2_him.onnx",
+    "size_bytes": 994298,
+    "sha256": "0180622c9c8db28f68e22ef4f715823d58b5586dc9581752f4ca50f12f01505a",
+    "ir_version": 8,
+    "producer_name": "pytorch",
+    "producer_version": "2.11.0",
+    "opset_imports": [
+      {
+        "domain": "",
+        "version": 18
+      }
+    ],
+    "inputs": [
+      {
+        "name": "obs_history",
+        "elem_type": 1,
+        "shape": [
+          "batch",
+          282
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "actions",
+        "elem_type": 1,
+        "shape": [
+          "batch",
+          12
+        ]
+      }
+    ],
+    "num_nodes": 42,
+    "node_op_types": [
+      "Max",
+      "Min",
+      "Sub",
+      "Div",
+      "Gemm",
+      "Elu",
+      "Gemm",
+      "Elu",
+      "Gemm",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Slice",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Slice",
+      "Constant",
+      "ReduceL2",
+      "Constant",
+      "Clip",
+      "Shape",
+      "Expand",
+      "Div",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Constant",
+      "Slice",
+      "Concat",
+      "Gemm",
+      "Elu",
+      "Gemm",
+      "Elu",
+      "Gemm",
+      "Elu",
+      "Gemm",
+      "Constant",
+      "Constant",
+      "Clip"
+    ],
+    "metadata_props": {
+      "run_path": "local",
+      "joint_names": "FL_hip_joint,FL_thigh_joint,FL_shank_joint,FR_hip_joint,FR_thigh_joint,FR_shank_joint,RR_hip_joint,RR_thigh_joint,RR_shank_joint,RL_hip_joint,RL_thigh_joint,RL_shank_joint",
+      "joint_stiffness": "32.500,32.500,35.500,32.500,32.500,35.500,32.500,32.500,35.500,32.500,32.500,35.500",
+      "joint_damping": "1.900,1.900,1.800,1.900,1.900,1.800,1.900,1.900,1.800,1.900,1.900,1.800",
+      "default_joint_pos": "0.000,0.978,-1.849,0.000,0.978,-1.837,0.000,0.978,-1.849,0.000,0.978,-1.841",
+      "command_names": "twist",
+      "observation_names": "base_ang_vel,projected_gravity,command,phase,joint_pos,joint_vel,actions",
+      "observation_terms_scale": "1.000,1.000,1.000,1.000,1.000,1.000,1.000",
+      "observation_terms_flatten_history_dim": "0.000,0.000,0.000,0.000,0.000,0.000,0.000",
+      "observation_terms_history_length": "6.000,6.000,6.000,6.000,6.000,6.000,6.000",
+      "observation_terms_clip": "-100.000;100.000,-100.000;100.000,-100.000;100.000,-100.000;100.000,-100.000;100.000,-100.000;100.000,-10.000;10.000",
+      "action_scale": "0.250,0.250,0.250,0.250,0.250,0.250,0.250,0.250,0.250,0.250,0.250,0.250",
+      "him_version": "1",
+      "him_action_clip": "10.0",
+      "him_observation_clip": "100.0",
+      "him_action_observation_slice": "[35, 47]",
+      "him_history_size": "6",
+      "him_frame_size": "47",
+      "him_export_history_order": "frame_major_current_first",
+      "him_last_action": "clipped_policy_action_before_joint_scale_and_offset"
+    },
+    "initializers": {
+      "obs_normalizer._mean": {
+        "shape": [
+          1,
+          282
+        ],
+        "dtype": "float32",
+        "min": -0.991362988948822,
+        "max": 0.35761046409606934,
+        "l2_norm": 3.6954667568206787
+      },
+      "estimator_encoder.0.weight": {
+        "shape": [
+          128,
+          282
+        ],
+        "dtype": "float32",
+        "min": -28.5418701171875,
+        "max": 29.96809959411621,
+        "l2_norm": 125.0293960571289
+      },
+      "estimator_encoder.0.bias": {
+        "shape": [
+          128
+        ],
+        "dtype": "float32",
+        "min": -11.646700859069824,
+        "max": 14.34453010559082,
+        "l2_norm": 65.22428131103516
+      },
+      "estimator_encoder.2.weight": {
+        "shape": [
+          64,
+          128
+        ],
+        "dtype": "float32",
+        "min": -7.38894510269165,
+        "max": 5.622742652893066,
+        "l2_norm": 53.014434814453125
+      },
+      "estimator_encoder.2.bias": {
+        "shape": [
+          64
+        ],
+        "dtype": "float32",
+        "min": -2.7028861045837402,
+        "max": 0.1788690835237503,
+        "l2_norm": 7.791670322418213
+      },
+      "estimator_encoder.4.weight": {
+        "shape": [
+          19,
+          64
+        ],
+        "dtype": "float32",
+        "min": -2.276153326034546,
+        "max": 2.267486333847046,
+        "l2_norm": 16.91874122619629
+      },
+      "estimator_encoder.4.bias": {
+        "shape": [
+          19
+        ],
+        "dtype": "float32",
+        "min": -1.0188705921173096,
+        "max": 1.020902395248413,
+        "l2_norm": 3.7793169021606445
+      },
+      "mlp.0.weight": {
+        "shape": [
+          512,
+          66
+        ],
+        "dtype": "float32",
+        "min": -3.7744977474212646,
+        "max": 2.661564826965332,
+        "l2_norm": 47.32087707519531
+      },
+      "mlp.0.bias": {
+        "shape": [
+          512
+        ],
+        "dtype": "float32",
+        "min": -3.220921516418457,
+        "max": 1.6284066438674927,
+        "l2_norm": 16.601572036743164
+      },
+      "mlp.2.weight": {
+        "shape": [
+          256,
+          512
+        ],
+        "dtype": "float32",
+        "min": -1.7916821241378784,
+        "max": 1.2896617650985718,
+        "l2_norm": 92.56341552734375
+      },
+      "mlp.2.bias": {
+        "shape": [
+          256
+        ],
+        "dtype": "float32",
+        "min": -0.9471654295921326,
+        "max": 0.24814677238464355,
+        "l2_norm": 7.92374324798584
+      },
+      "mlp.4.weight": {
+        "shape": [
+          128,
+          256
+        ],
+        "dtype": "float32",
+        "min": -2.0501773357391357,
+        "max": 1.2844586372375488,
+        "l2_norm": 41.757240295410156
+      },
+      "mlp.4.bias": {
+        "shape": [
+          128
+        ],
+        "dtype": "float32",
+        "min": -1.011688232421875,
+        "max": 0.06040952354669571,
+        "l2_norm": 4.773100852966309
+      },
+      "mlp.6.weight": {
+        "shape": [
+          12,
+          128
+        ],
+        "dtype": "float32",
+        "min": -0.1473047435283661,
+        "max": 0.17494863271713257,
+        "l2_norm": 1.3362034559249878
+      },
+      "mlp.6.bias": {
+        "shape": [
+          12
+        ],
+        "dtype": "float32",
+        "min": -0.16194652020931244,
+        "max": 0.1804092824459076,
+        "l2_norm": 0.3853583335876465
+      },
+      "onnx::Max_93": {
+        "shape": [
+          282
+        ],
+        "dtype": "float32",
+        "min": -100.0,
+        "max": -10.0,
+        "l2_norm": 1451.6197509765625
+      },
+      "onnx::Min_94": {
+        "shape": [
+          282
+        ],
+        "dtype": "float32",
+        "min": 10.0,
+        "max": 100.0,
+        "l2_norm": 1451.6197509765625
+      },
+      "onnx::Div_95": {
+        "shape": [
+          1,
+          282
+        ],
+        "dtype": "float32",
+        "min": 0.04275001585483551,
+        "max": 4.093105316162109,
+        "l2_norm": 29.30060577392578
+      }
+    },
+    "normalizer_frame0_stats": {
+      "base_ang_vel": {
+        "slice": [
+          0,
+          3
+        ],
+        "dim": 3,
+        "mean_frame0": [
+          0.000677,
+          0.000305,
+          -0.002124
+        ],
+        "std_frame0": [
+          0.699998,
+          0.541058,
+          0.453821
+        ]
+      },
+      "projected_gravity": {
+        "slice": [
+          3,
+          6
+        ],
+        "dim": 3,
+        "mean_frame0": [
+          -0.009488,
+          -0.004378,
+          -0.991251
+        ],
+        "std_frame0": [
+          0.116201,
+          0.095875,
+          0.043127
+        ]
+      },
+      "command": {
+        "slice": [
+          6,
+          9
+        ],
+        "dim": 3,
+        "mean_frame0": [
+          0.183122,
+          0.000971,
+          0.010539
+        ],
+        "std_frame0": [
+          0.549121,
+          0.467234,
+          0.390761
+        ]
+      },
+      "phase": {
+        "slice": [
+          9,
+          11
+        ],
+        "dim": 2,
+        "mean_frame0": [
+          0.006947,
+          0.004122
+        ],
+        "std_frame0": [
+          0.701507,
+          0.700858
+        ]
+      },
+      "joint_pos": {
+        "slice": [
+          11,
+          23
+        ],
+        "dim": 12,
+        "mean_frame0": [
+          0.037567,
+          -0.078999,
+          0.117553,
+          -0.043783,
+          -0.177987,
+          0.09654,
+          0.015991,
+          -0.009624,
+          0.0677,
+          -0.013792,
+          0.025076,
+          0.091445
+        ],
+        "std_frame0": [
+          0.172014,
+          0.294099,
+          0.292374,
+          0.169334,
+          0.302671,
+          0.304582,
+          0.177916,
+          0.280068,
+          0.274494,
+          0.175122,
+          0.274967,
+          0.281337
+        ]
+      },
+      "joint_vel": {
+        "slice": [
+          23,
+          35
+        ],
+        "dim": 12,
+        "mean_frame0": [
+          0.000671,
+          -0.002411,
+          0.007843,
+          -0.002887,
+          -0.012337,
+          -0.010464,
+          0.001227,
+          0.001592,
+          0.004826,
+          0.001231,
+          0.006,
+          -0.007345
+        ],
+        "std_frame0": [
+          1.998517,
+          3.175795,
+          4.069404,
+          1.965547,
+          3.179938,
+          4.093105,
+          2.120008,
+          3.05199,
+          4.011985,
+          2.102286,
+          2.912846,
+          4.02065
+        ]
+      },
+      "actions": {
+        "slice": [
+          35,
+          47
+        ],
+        "dim": 12,
+        "mean_frame0": [
+          0.211486,
+          -0.449233,
+          0.35761,
+          -0.247471,
+          -0.759773,
+          0.292623,
+          -0.1273,
+          -0.046761,
+          0.156561,
+          0.139161,
+          0.027786,
+          0.16209
+        ],
+        "std_frame0": [
+          0.83325,
+          1.270772,
+          1.585077,
+          0.822978,
+          1.306603,
+          1.652035,
+          0.8456,
+          1.219869,
+          1.665349,
+          0.838813,
+          1.160574,
+          1.663328
+        ]
+      }
+    }
+  },
+  "onnx_comparison": {
+    "same_byte_length": true,
+    "byte_length": 994298,
+    "first_diff_byte_0based": 4658,
+    "first_diff_byte_1based": 4659,
+    "total_diff_bytes": 813544,
+    "tensor_comparison": {
+      "obs_normalizer._mean": {
+        "exact_equal": false,
+        "max_abs_diff": 0.036167800426483154,
+        "mean_abs_diff": 0.005863380152732134,
+        "cosine_similarity": 0.999136
+      },
+      "estimator_encoder.0.weight": {
+        "exact_equal": false,
+        "max_abs_diff": 2.712564468383789,
+        "mean_abs_diff": 0.06846850365400314,
+        "cosine_similarity": 0.986489
+      },
+      "estimator_encoder.0.bias": {
+        "exact_equal": false,
+        "max_abs_diff": 1.605058193206787,
+        "mean_abs_diff": 0.38335344195365906,
+        "cosine_similarity": 0.997001
+      },
+      "estimator_encoder.2.weight": {
+        "exact_equal": false,
+        "max_abs_diff": 1.3853719234466553,
+        "mean_abs_diff": 0.03874411806464195,
+        "cosine_similarity": 0.988433
+      },
+      "estimator_encoder.2.bias": {
+        "exact_equal": false,
+        "max_abs_diff": 0.3042762875556946,
+        "mean_abs_diff": 0.03380856290459633,
+        "cosine_similarity": 0.99812
+      },
+      "estimator_encoder.4.weight": {
+        "exact_equal": false,
+        "max_abs_diff": 0.7469164133071899,
+        "mean_abs_diff": 0.14329810440540314,
+        "cosine_similarity": 0.954041
+      },
+      "estimator_encoder.4.bias": {
+        "exact_equal": false,
+        "max_abs_diff": 0.2176368236541748,
+        "mean_abs_diff": 0.1630048304796219,
+        "cosine_similarity": 0.999779
+      },
+      "mlp.0.weight": {
+        "exact_equal": false,
+        "max_abs_diff": 0.42508798837661743,
+        "mean_abs_diff": 0.046045053750276566,
+        "cosine_similarity": 0.974244
+      },
+      "mlp.0.bias": {
+        "exact_equal": false,
+        "max_abs_diff": 0.16379773616790771,
+        "mean_abs_diff": 0.03419642522931099,
+        "cosine_similarity": 0.99896
+      },
+      "mlp.2.weight": {
+        "exact_equal": false,
+        "max_abs_diff": 0.4911365509033203,
+        "mean_abs_diff": 0.05200227349996567,
+        "cosine_similarity": 0.965174
+      },
+      "mlp.2.bias": {
+        "exact_equal": false,
+        "max_abs_diff": 0.1657242774963379,
+        "mean_abs_diff": 0.02497168630361557,
+        "cosine_similarity": 0.997946
+      },
+      "mlp.4.weight": {
+        "exact_equal": false,
+        "max_abs_diff": 0.41344425082206726,
+        "mean_abs_diff": 0.039909135550260544,
+        "cosine_similarity": 0.972063
+      },
+      "mlp.4.bias": {
+        "exact_equal": false,
+        "max_abs_diff": 0.15382692217826843,
+        "mean_abs_diff": 0.024562489241361618,
+        "cosine_similarity": 0.996724
+      },
+      "mlp.6.weight": {
+        "exact_equal": false,
+        "max_abs_diff": 0.060406774282455444,
+        "mean_abs_diff": 0.010451816022396088,
+        "cosine_similarity": 0.91982
+      },
+      "mlp.6.bias": {
+        "exact_equal": false,
+        "max_abs_diff": 0.02814892679452896,
+        "mean_abs_diff": 0.01313164085149765,
+        "cosine_similarity": 0.989869
+      },
+      "onnx::Max_93": {
+        "exact_equal": true,
+        "max_abs_diff": 0.0,
+        "mean_abs_diff": 0.0,
+        "cosine_similarity": 1.0
+      },
+      "onnx::Min_94": {
+        "exact_equal": true,
+        "max_abs_diff": 0.0,
+        "mean_abs_diff": 0.0,
+        "cosine_similarity": 1.0
+      },
+      "onnx::Div_95": {
+        "exact_equal": false,
+        "max_abs_diff": 0.02474796772003174,
+        "mean_abs_diff": 0.006045354995876551,
+        "cosine_similarity": 0.999991
+      }
+    },
+    "random_batch32_output_diff": {
+      "max_abs_action_diff": 7.442852973937988,
+      "mean_abs_action_diff": 0.8018380999565125
+    }
+  }
+}
