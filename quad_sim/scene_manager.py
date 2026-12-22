@@ -1,36 +1,49 @@
 """
 场地与机器人模型独立组合管理器 (SceneComposer)。
 
-设计准则（严格对应需求 7）：
-1. 机器人模型与场地模型完全独立存放、运行时无损动态组合；
-2. 原样兼容加载只读文件 inputs/Robocon2027.xml（不修改 inputs/ 下任何一字节）；
-3. 内置标准平地测试场景 (flat)；
-4. 提供独立地形扩展注册表接口，预留并内置独木桥 (narrow_bridge)、斜坡 (ramp)、
-   楼梯 (stairs)、梅花桩 (stepping_stones)、跨栏 (hurdles) 五类专项测试地形扩展位，
-   同时支持通过外部 MJCF 片段文件直接挂载新地形。
+基于 MuJoCo MjSpec 组合 API 实现（参照 Nazarite-mjlab XZ2IO）：
+1. 机器人模型 (xz2.xml) 与场地模型 (inputs/Robocon2027.xml / flat_ground.xml) 完全独立存放、运行时内存组合；
+2. 绝不修改 inputs/Robocon2027.xml 或 third_party/Nazarite-mjlab 原文件；
+3. 自动按训练契约配置 XZ2 的关节输出惯量 (armature=0.025392063)、内置隐式阻尼位置执行器
+   (BuiltinPositionActuator: Kp=32.5/35.5, Kd=1.9/1.8, forcerange=±31.7 N·m) 以及物理求解器参数
+   (timestep=0.005, integrator=IMPLICITFAST, cone=PYRAMIDAL, iterations=10, ls_iterations=20)；
+4. 动态在机器人基座 (base_link) 上挂载独立可配置前向深度相机；
+5. 内置独木桥 (narrow_bridge)、斜坡 (ramp)、楼梯 (stairs)、梅花桩 (stepping_stones)、跨栏 (hurdles)
+   五类模块化扩展地形注册表接口。
 """
 from __future__ import annotations
 
-import copy
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
 import mujoco
+import numpy as np
 
 from .vision import CameraConfig
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FLAT_SCENE_XML = REPO_ROOT / "assets" / "scenes" / "flat_ground.xml"
 ROBOCON2027_SCENE_XML = REPO_ROOT / "inputs" / "Robocon2027.xml"
-
+DEFAULT_XZ2_XML = (
+    REPO_ROOT
+    / "third_party"
+    / "Nazarite-mjlab"
+    / "Train"
+    / "Nazarite"
+    / "MJCF-Manager"
+    / "Robots"
+    / "XZ2"
+    / "xmls"
+    / "xz2.xml"
+)
 
 TerrainBuilderFn = Callable[[ET.Element, tuple[float, float, float]], None]
 
 
 def _add_narrow_bridge(worldbody: ET.Element, origin: tuple[float, float, float]) -> None:
-    """独木桥扩展地形模块（上桥缓坡 + 窄桥面 + 下桥缓坡）。"""
+    """独木桥扩展地形模块（缓坡和 0.56 m 宽的桥面）。"""
     ox, oy, oz = origin
     grp = ET.SubElement(worldbody, "body", {"name": "ext_narrow_bridge", "pos": f"{ox:.3f} {oy:.3f} {oz:.3f}"})
     ET.SubElement(
@@ -39,11 +52,11 @@ def _add_narrow_bridge(worldbody: ET.Element, origin: tuple[float, float, float]
         {
             "name": "ext_bridge_up_ramp",
             "type": "box",
-            "pos": "0.40 0 0.05",
-            "size": "0.42 0.22 0.02",
-            "euler": "0 -0.24 0",
+            "pos": "0.40 0 0.04",
+            "size": "0.42 0.35 0.02",
+            "euler": "0 -0.19 0",
             "rgba": "0.62 0.44 0.24 1",
-            "friction": "0.9 0.05 0.01",
+            "friction": "0.8 0.1 0.1",
         },
     )
     ET.SubElement(
@@ -52,10 +65,10 @@ def _add_narrow_bridge(worldbody: ET.Element, origin: tuple[float, float, float]
         {
             "name": "ext_bridge_deck",
             "type": "box",
-            "pos": "1.80 0 0.10",
-            "size": "1.00 0.18 0.05",
+            "pos": "1.80 0 0.08",
+            "size": "1.00 0.28 0.04",
             "rgba": "0.70 0.50 0.26 1",
-            "friction": "0.9 0.05 0.01",
+            "friction": "0.8 0.1 0.1",
         },
     )
     ET.SubElement(
@@ -64,17 +77,17 @@ def _add_narrow_bridge(worldbody: ET.Element, origin: tuple[float, float, float]
         {
             "name": "ext_bridge_down_ramp",
             "type": "box",
-            "pos": "3.20 0 0.05",
-            "size": "0.42 0.22 0.02",
-            "euler": "0 0.24 0",
+            "pos": "3.20 0 0.04",
+            "size": "0.42 0.35 0.02",
+            "euler": "0 0.19 0",
             "rgba": "0.62 0.44 0.24 1",
-            "friction": "0.9 0.05 0.01",
+            "friction": "0.8 0.1 0.1",
         },
     )
 
 
 def _add_ramp(worldbody: ET.Element, origin: tuple[float, float, float]) -> None:
-    """斜坡扩展地形模块（15° 上坡 + 顶部平台 + 15° 下坡）。"""
+    """斜坡扩展地形模块（14° 上坡 + 顶部平台 + 14° 下坡）。"""
     ox, oy, oz = origin
     grp = ET.SubElement(worldbody, "body", {"name": "ext_ramp", "pos": f"{ox:.3f} {oy:.3f} {oz:.3f}"})
     ET.SubElement(
@@ -83,11 +96,11 @@ def _add_ramp(worldbody: ET.Element, origin: tuple[float, float, float]) -> None
         {
             "name": "ext_ramp_up",
             "type": "box",
-            "pos": "0.75 0 0.13",
+            "pos": "0.75 0 0.10",
             "size": "0.78 0.50 0.03",
-            "euler": "0 -0.2618 0",
+            "euler": "0 -0.24 0",
             "rgba": "0.25 0.55 0.35 1",
-            "friction": "0.9 0.05 0.01",
+            "friction": "0.8 0.1 0.1",
         },
     )
     ET.SubElement(
@@ -96,10 +109,10 @@ def _add_ramp(worldbody: ET.Element, origin: tuple[float, float, float]) -> None
         {
             "name": "ext_ramp_top",
             "type": "box",
-            "pos": "2.00 0 0.135",
-            "size": "0.50 0.50 0.135",
+            "pos": "2.00 0 0.11",
+            "size": "0.50 0.50 0.11",
             "rgba": "0.22 0.50 0.32 1",
-            "friction": "0.9 0.05 0.01",
+            "friction": "0.8 0.1 0.1",
         },
     )
     ET.SubElement(
@@ -108,21 +121,21 @@ def _add_ramp(worldbody: ET.Element, origin: tuple[float, float, float]) -> None
         {
             "name": "ext_ramp_down",
             "type": "box",
-            "pos": "3.25 0 0.13",
+            "pos": "3.25 0 0.10",
             "size": "0.78 0.50 0.03",
-            "euler": "0 0.2618 0",
+            "euler": "0 0.24 0",
             "rgba": "0.25 0.55 0.35 1",
-            "friction": "0.9 0.05 0.01",
+            "friction": "0.8 0.1 0.1",
         },
     )
 
 
 def _add_stairs(worldbody: ET.Element, origin: tuple[float, float, float]) -> None:
-    """楼梯扩展地形模块（4 级 8cm 台阶 + 顶部平台）。"""
+    """楼梯扩展地形模块（4 级 8cm 台阶 + 顶部平台，踏面深 0.35m 对齐 XZ2_HIM_STAIR_WIDTH）。"""
     ox, oy, oz = origin
     grp = ET.SubElement(worldbody, "body", {"name": "ext_stairs", "pos": f"{ox:.3f} {oy:.3f} {oz:.3f}"})
     step_h = 0.08
-    step_d = 0.28
+    step_d = 0.35
     for i in range(4):
         h = step_h * (i + 1)
         x = 0.4 + i * step_d
@@ -133,9 +146,9 @@ def _add_stairs(worldbody: ET.Element, origin: tuple[float, float, float]) -> No
                 "name": f"ext_stair_step_{i}",
                 "type": "box",
                 "pos": f"{x:.3f} 0 {h / 2.0:.3f}",
-                "size": f"{step_d / 2.0:.3f} 0.50 {h / 2.0:.3f}",
+                "size": f"{step_d / 2.0:.3f} 0.55 {h / 2.0:.3f}",
                 "rgba": "0.45 0.52 0.62 1",
-                "friction": "0.9 0.05 0.01",
+                "friction": "0.8 0.1 0.1",
             },
         )
     top_h = step_h * 4
@@ -145,16 +158,16 @@ def _add_stairs(worldbody: ET.Element, origin: tuple[float, float, float]) -> No
         {
             "name": "ext_stair_landing",
             "type": "box",
-            "pos": f"{0.4 + 4 * step_d + 0.35:.3f} 0 {top_h / 2.0:.3f}",
-            "size": f"0.49 0.50 {top_h / 2.0:.3f}",
+            "pos": f"{0.4 + 4 * step_d + 0.40:.3f} 0 {top_h / 2.0:.3f}",
+            "size": f"0.575 0.55 {top_h / 2.0:.3f}",
             "rgba": "0.38 0.45 0.55 1",
-            "friction": "0.9 0.05 0.01",
+            "friction": "0.8 0.1 0.1",
         },
     )
 
 
 def _add_stepping_stones(worldbody: ET.Element, origin: tuple[float, float, float]) -> None:
-    """梅花桩扩展地形模块（起始平台 + 2x3 交错方桩阵 + 终点平台，对齐比赛规格）。"""
+    """梅花桩扩展地形模块（起始平台 + 2x3 交错方桩阵 + 终点平台）。"""
     ox, oy, oz = origin
     grp = ET.SubElement(worldbody, "body", {"name": "ext_stepping_stones", "pos": f"{ox:.3f} {oy:.3f} {oz:.3f}"})
     ET.SubElement(
@@ -186,7 +199,7 @@ def _add_stepping_stones(worldbody: ET.Element, origin: tuple[float, float, floa
                 "pos": f"{sx:.3f} {sy:.3f} 0.05",
                 "size": "0.10 0.10 0.05",
                 "rgba": "0.24 0.58 0.30 1",
-                "friction": "0.9 0.05 0.01",
+                "friction": "0.8 0.1 0.1",
             },
         )
     ET.SubElement(
@@ -203,12 +216,12 @@ def _add_stepping_stones(worldbody: ET.Element, origin: tuple[float, float, floa
 
 
 def _add_hurdles(worldbody: ET.Element, origin: tuple[float, float, float]) -> None:
-    """跨栏扩展地形模块（3 道渐进高度横杆障碍：6cm / 9cm / 12cm）。"""
+    """跨栏扩展地形模块（3 道渐进高度障碍：6cm / 10cm / 14cm）。"""
     ox, oy, oz = origin
     grp = ET.SubElement(worldbody, "body", {"name": "ext_hurdles", "pos": f"{ox:.3f} {oy:.3f} {oz:.3f}"})
-    heights = [0.06, 0.09, 0.12]
+    heights = [0.06, 0.10, 0.14]
     for idx, h in enumerate(heights):
-        x = 0.8 + idx * 0.9
+        x = 0.8 + idx * 1.0
         ET.SubElement(
             grp,
             "geom",
@@ -216,9 +229,9 @@ def _add_hurdles(worldbody: ET.Element, origin: tuple[float, float, float]) -> N
                 "name": f"ext_hurdle_bar_{idx}",
                 "type": "box",
                 "pos": f"{x:.3f} 0 {h / 2.0:.3f}",
-                "size": f"0.03 0.55 {h / 2.0:.3f}",
+                "size": f"0.04 0.55 {h / 2.0:.3f}",
                 "rgba": "0.85 0.35 0.18 1",
-                "friction": "0.8 0.05 0.01",
+                "friction": "0.8 0.1 0.1",
             },
         )
 
@@ -241,23 +254,32 @@ def list_terrain_extensions() -> tuple[str, ...]:
 
 
 def register_terrain_extension(name: str, builder_fn: TerrainBuilderFn) -> None:
-    """供外部地形模块注册新障碍生成函数（无需修改核心代码）。"""
     TERRAIN_EXTENSION_REGISTRY[name] = builder_fn
+
+
+@dataclass
+class ActuatorContractCfg:
+    """机器人关节电机的 MuJoCo 内置隐式位置伺服契约参数（默认严格对齐 XZ2 训练参数）。"""
+
+    joint_names: tuple[str, ...]
+    kp: np.ndarray               # shape (12,)
+    kd: np.ndarray               # shape (12,)
+    torque_limit: float = 31.7   # XZ2_MOTOR_TORQUE_LIMIT = 31.7 N*m
+    armature: float = 0.025392063  # XZ2_ARMATURE = 0.025392063 kg*m^2
 
 
 @dataclass
 class ComposedSceneResult:
     mj_model: mujoco.MjModel
-    xml_string: str
     scene_name: str
     robot_base_body_name: str | None
     camera_name: str | None
+    actuator_mode: str  # "position_builtin" or "original" or "none"
 
 
 class SceneComposer:
     """
-    独立场地与机器人 MJCF 组合器。
-    绝不修改 inputs/Robocon2027.xml 或原始机器人文件；所有合并均在内存 XML 树上完成。
+    独立场地与机器人 MJCF 组合器（基于 mujoco.MjSpec.attach 无损合并）。
     """
 
     def __init__(
@@ -268,232 +290,145 @@ class SceneComposer:
         self.flat_scene_xml = Path(flat_scene_xml).resolve()
         self.robocon2027_xml = Path(robocon2027_xml).resolve()
 
-    def _load_base_scene_tree(self, scene_name_or_path: str | Path) -> tuple[ET.Element, Path, str]:
-        key = str(scene_name_or_path)
-        if key == "flat":
-            src = self.flat_scene_xml
-            tree = ET.parse(src)
-            return tree.getroot(), src.parent, "flat"
-        if key == "robocon2027":
-            src = self.robocon2027_xml
-            tree = ET.parse(src)
-            return tree.getroot(), src.parent, "robocon2027"
+    def _build_scene_spec(
+        self,
+        scene: str | Path,
+        extra_obstacles: Sequence[tuple[str, tuple[float, float, float]]] | None,
+    ) -> tuple[mujoco.MjSpec, str]:
+        key = str(scene)
+        obstacles = list(extra_obstacles or ())
         if key in TERRAIN_EXTENSION_REGISTRY:
-            # 单项扩展地形：以平地为基底，在机器人正前方 (x=+1.0m) 自动挂载该专项障碍
-            src = self.flat_scene_xml
-            root = ET.parse(src).getroot()
-            wb = root.find("worldbody")
-            assert wb is not None
-            TERRAIN_EXTENSION_REGISTRY[key](wb, (1.0, 0.0, 0.0))
-            return root, src.parent, key
-
-        custom_path = Path(key).resolve()
-        if not custom_path.exists():
-            raise FileNotFoundError(
-                f"未知场地 '{key}'（内置可选: {list_available_scenes()}，或传入有效场地 .xml 路径）"
-            )
-        return ET.parse(custom_path).getroot(), custom_path.parent, custom_path.stem
-
-    @staticmethod
-    def _resolve_asset_paths(root: ET.Element, base_dir: Path) -> None:
-        compiler = root.find("compiler")
-        meshdir = base_dir
-        texdir = base_dir
-        if compiler is not None:
-            if "meshdir" in compiler.attrib:
-                meshdir = (base_dir / compiler.attrib.pop("meshdir")).resolve()
-            if "texturedir" in compiler.attrib:
-                texdir = (base_dir / compiler.attrib.pop("texturedir")).resolve()
-
-        asset = root.find("asset")
-        if asset is None:
-            return
-        for elem in asset:
-            if "file" in elem.attrib:
-                raw_file = Path(elem.attrib["file"])
-                if not raw_file.is_absolute():
-                    parent = texdir if elem.tag == "texture" else meshdir
-                    elem.attrib["file"] = str((parent / raw_file).resolve())
-
-    @staticmethod
-    def _find_floating_base_body(robot_root: ET.Element) -> ET.Element:
-        wb = robot_root.find("worldbody")
-        if wb is None:
-            raise ValueError("机器人 MJCF 缺少 <worldbody>")
-        for body in wb.findall("body"):
-            for j in body.findall("joint"):
-                if j.attrib.get("type") == "free":
-                    return body
-            if body.find("freejoint") is not None:
-                return body
-        raise ValueError("机器人 MJCF 的顶层 <body> 中未找到浮动基座关节 (<joint type='free'/> 或 <freejoint/>)")
-
-    @staticmethod
-    def _ensure_section(root: ET.Element, tag: str, before_worldbody: bool = False) -> ET.Element:
-        sec = root.find(tag)
-        if sec is not None:
-            return sec
-        sec = ET.Element(tag)
-        if before_worldbody:
-            wb_idx = list(root).index(root.find("worldbody")) if root.find("worldbody") is not None else len(root)
-            root.insert(wb_idx, sec)
+            obstacles.insert(0, (key, (1.0, 0.0, 0.0)))
+            base_path = self.flat_scene_xml
+        elif key == "flat":
+            base_path = self.flat_scene_xml
+        elif key == "robocon2027":
+            base_path = self.robocon2027_xml
         else:
-            root.append(sec)
-        return sec
+            base_path = Path(key).expanduser().resolve()
+            if not base_path.is_file():
+                raise FileNotFoundError(f"未知场地 {key}，可用名称 {list_available_scenes()} 或场地 XML")
+            key = base_path.stem
+
+        # 从文件解析原场地，保留相对路径资源。扩展独立按弧度解析并允许同类多实例。
+        scene = mujoco.MjSpec.from_file(str(base_path))
+        for index, (name, origin) in enumerate(obstacles):
+            if name not in TERRAIN_EXTENSION_REGISTRY:
+                raise KeyError(f"未注册的地形扩展 {name}，可用名称 {list_terrain_extensions()}")
+            root = ET.Element("mujoco")
+            ET.SubElement(root, "compiler", angle="radian")
+            TERRAIN_EXTENSION_REGISTRY[name](ET.SubElement(root, "worldbody"), origin)
+            overlay = mujoco.MjSpec.from_string(ET.tostring(root, encoding="unicode"))
+            scene.attach(overlay, prefix=f"terrain{index}_", frame=scene.worldbody.add_frame())
+        return scene, key
+
+    @staticmethod
+    def _find_floating_base_name_in_spec(robot_spec: mujoco.MjSpec) -> str:
+        for body in robot_spec.worldbody.bodies:
+            for jnt in body.joints:
+                if jnt.type == mujoco.mjtJoint.mjJNT_FREE:
+                    return body.name
+        raise ValueError("机器人 MJCF 顶层 body 中未找到 freejoint")
 
     def compose(
         self,
-        scene: str | Path = "flat",
+        scene: str | Path = "robocon2027",
         *,
         robot_xml_path: str | Path | None = None,
+        actuator_contract: ActuatorContractCfg | None = None,
         camera_cfg: CameraConfig | None = None,
         extra_obstacles: Sequence[tuple[str, tuple[float, float, float]]] | None = None,
         spawn_pos: Sequence[float] | None = None,
         spawn_quat_wxyz: Sequence[float] | None = None,
-        sim_timestep: float | None = None,
+        sim_timestep: float = 0.005,
         attach_scene_preview_camera_if_no_robot: bool = True,
     ) -> ComposedSceneResult:
         """
-        动态组合场地、可选扩展障碍、可选机器人本体与前向深度相机，并编译为 MuJoCo MjModel。
+        将场地 MjSpec、机器人 MjSpec、内置位置伺服执行器与独立前向深度相机无损组合并编译为 MjModel。
         """
-        scene_root, scene_dir, scene_label = self._load_base_scene_tree(scene)
-        self._resolve_asset_paths(scene_root, scene_dir)
-
-        scene_wb = scene_root.find("worldbody")
-        if scene_wb is None:
-            raise ValueError(f"场地 XML '{scene}' 缺少 <worldbody>")
-
-        # 叠加用户额外指定的模块化扩展地形
-        if extra_obstacles:
-            for obs_name, obs_origin in extra_obstacles:
-                if obs_name not in TERRAIN_EXTENSION_REGISTRY:
-                    raise KeyError(f"未注册的地形扩展 '{obs_name}'，已注册: {list_terrain_extensions()}")
-                TERRAIN_EXTENSION_REGISTRY[obs_name](scene_wb, obs_origin)
-
-        # 统一设置物理仿真步长（若外部显式指定）
-        if sim_timestep is not None:
-            opt = self._ensure_section(scene_root, "option", before_worldbody=True)
-            opt.attrib["timestep"] = f"{float(sim_timestep):.6f}"
+        scene_spec, scene_label = self._build_scene_spec(scene, extra_obstacles)
 
         robot_base_name: str | None = None
         attached_cam_name: str | None = None
+        actuator_mode = "none"
 
         if robot_xml_path is not None:
-            r_path = Path(robot_xml_path).resolve()
-            if not r_path.exists():
-                raise FileNotFoundError(
-                    f"机器人本体模型文件不存在: {r_path}\n"
-                    "提示：控制组尚未提供 xz2 机器人 URDF/MJCF 文件时，请先向控制组索取 xz2.xml / xz2.urdf 及 meshes/，"
-                    "绝不允许伪造机器人动力学参数。"
-                )
-            r_root = ET.parse(r_path).getroot()
-            self._resolve_asset_paths(r_root, r_path.parent)
+            r_path = Path(robot_xml_path).expanduser().resolve()
+            if not r_path.is_file():
+                raise FileNotFoundError(f"机器人本体模型文件不存在: {r_path}")
+            robot_spec = mujoco.MjSpec.from_file(str(r_path))
+            robot_base_name = self._find_floating_base_name_in_spec(robot_spec)
+            base_body = robot_spec.body(robot_base_name)
 
-            # 1. 合并机器人 <default> 命名子类（若顶层无 class 属性则包裹为 robot_default 避免覆盖场地 default）
-            r_default = r_root.find("default")
-            if r_default is not None:
-                s_default = self._ensure_section(scene_root, "default", before_worldbody=True)
-                for child in list(r_default):
-                    if child.tag == "default" and "class" in child.attrib:
-                        s_default.append(copy.deepcopy(child))
+            # 若提供了训练契约参数，则按 Nazarite-mjlab XZ2IO 替换执行器为隐式阻尼 BuiltinPositionActuator
+            if actuator_contract is not None:
+                for act in list(robot_spec.actuators):
+                    robot_spec.delete(act)
+                for idx, jname in enumerate(actuator_contract.joint_names):
+                    joint = robot_spec.joint(jname)
+                    if joint is None:
+                        raise ValueError(f"机器人模型缺少策略要求的关节: {jname}")
+                    joint.armature = float(actuator_contract.armature)
+                    kp_i = float(actuator_contract.kp[idx])
+                    kd_i = float(actuator_contract.kd[idx])
+                    act = robot_spec.add_actuator(name=f"{jname}_position", target=jname)
+                    act.trntype = mujoco.mjtTrn.mjTRN_JOINT
+                    act.gaintype = mujoco.mjtGain.mjGAIN_FIXED
+                    act.biastype = mujoco.mjtBias.mjBIAS_AFFINE
+                    act.gainprm[0] = kp_i
+                    act.biasprm[1] = -kp_i
+                    act.biasprm[2] = -kd_i
+                    act.forcelimited = True
+                    act.forcerange[:] = [-float(actuator_contract.torque_limit), float(actuator_contract.torque_limit)]
+                actuator_mode = "position_builtin"
+            else:
+                actuator_mode = "original"
 
-            # 2. 合并机器人 <asset>（跳过同名纹理/材质冲突）
-            r_asset = r_root.find("asset")
-            if r_asset is not None:
-                s_asset = self._ensure_section(scene_root, "asset", before_worldbody=True)
-                existing_names = {(e.tag, e.attrib.get("name")) for e in s_asset if "name" in e.attrib}
-                for elem in list(r_asset):
-                    key = (elem.tag, elem.attrib.get("name"))
-                    if elem.attrib.get("name") and key in existing_names:
-                        continue
-                    s_asset.append(copy.deepcopy(elem))
-
-            # 3. 提取并挂载机器人浮动基座 body
-            base_body = copy.deepcopy(self._find_floating_base_body(r_root))
-            robot_base_name = base_body.attrib.get("name", "robot_base")
-            base_body.attrib["name"] = robot_base_name
-            if spawn_pos is not None:
-                base_body.attrib["pos"] = f"{spawn_pos[0]:.5f} {spawn_pos[1]:.5f} {spawn_pos[2]:.5f}"
-            if spawn_quat_wxyz is not None:
-                base_body.attrib["quat"] = (
-                    f"{spawn_quat_wxyz[0]:.6f} {spawn_quat_wxyz[1]:.6f} "
-                    f"{spawn_quat_wxyz[2]:.6f} {spawn_quat_wxyz[3]:.6f}"
-                )
-
-            # 确保基座包含 imu site
-            has_imu_site = any(s.attrib.get("name") == "imu" for s in base_body.findall("site"))
-            if not has_imu_site:
-                ET.SubElement(base_body, "site", {"name": "imu", "pos": "0 0 0", "size": "0.01"})
-
-            # 挂载独立可配置前向深度相机至机身基座（若同名相机不存在）
+            # 在机器人浮动基座挂载独立可配置前向深度相机（零质量零碰撞，绝不影响任何物理动力学）
             if camera_cfg is not None:
-                existing_cam = [c for c in base_body.findall("camera") if c.attrib.get("name") == camera_cfg.name]
-                for c in existing_cam:
-                    base_body.remove(c)
-                pos_s, xy_s = camera_cfg.extrinsics.to_mujoco_pos_xyaxes()
-                ET.SubElement(
-                    base_body,
-                    "camera",
-                    {
-                        "name": camera_cfg.name,
-                        "pos": pos_s,
-                        "xyaxes": xy_s,
-                        "fovy": f"{camera_cfg.fovy_deg:.4f}",
-                    },
-                )
+                cam = base_body.add_camera()
+                cam.name = camera_cfg.name
+                cam.pos = list(camera_cfg.extrinsics.mount_pos_body_m)
+                cam.quat = camera_cfg.extrinsics.to_mujoco_quat_wxyz().tolist()
+                cam.fovy = float(camera_cfg.fovy_deg)
                 attached_cam_name = camera_cfg.name
 
-            scene_wb.append(base_body)
+            # 保留原始机器人名字供策略绑定。仅内存编译，不序列化合并后的 MJCF。
+            scene_spec.attach(robot_spec, prefix="", frame=scene_spec.worldbody.add_frame())
 
-            # 4. 合并 <actuator>, <sensor>, <contact>, <tendon>, <equality>
-            for sec_tag in ("contact", "tendon", "equality", "actuator", "sensor"):
-                r_sec = r_root.find(sec_tag)
-                if r_sec is not None and len(r_sec) > 0:
-                    s_sec = self._ensure_section(scene_root, sec_tag, before_worldbody=False)
-                    for child in list(r_sec):
-                        s_sec.append(copy.deepcopy(child))
+            # 严格对齐 Nazarite-mjlab XZ2IO 物理求解器配置
+            scene_spec.option.timestep = float(sim_timestep)
+            scene_spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+            scene_spec.option.cone = mujoco.mjtCone.mjCONE_PYRAMIDAL
+            scene_spec.option.iterations = 10
+            scene_spec.option.ls_iterations = 20
+
         elif camera_cfg is not None and attach_scene_preview_camera_if_no_robot:
-            # 纯场地+视觉模块独立测试模式：创建虚拟参考机身挂载点以测试前向深度相机与场地几何
-            anchor_pos = spawn_pos if spawn_pos is not None else (0.0, 0.0, 0.35)
-            anchor_quat = spawn_quat_wxyz if spawn_quat_wxyz is not None else (1.0, 0.0, 0.0, 0.0)
-            anchor = ET.SubElement(
-                scene_wb,
-                "body",
-                {
-                    "name": "camera_rig_base",
-                    "pos": f"{anchor_pos[0]:.5f} {anchor_pos[1]:.5f} {anchor_pos[2]:.5f}",
-                    "quat": f"{anchor_quat[0]:.6f} {anchor_quat[1]:.6f} {anchor_quat[2]:.6f} {anchor_quat[3]:.6f}",
-                },
-            )
-            pos_s, xy_s = camera_cfg.extrinsics.to_mujoco_pos_xyaxes()
-            ET.SubElement(
-                anchor,
-                "camera",
-                {
-                    "name": camera_cfg.name,
-                    "pos": pos_s,
-                    "xyaxes": xy_s,
-                    "fovy": f"{camera_cfg.fovy_deg:.4f}",
-                },
-            )
+            anchor_pos = list(spawn_pos) if spawn_pos is not None else [0.0, 0.0, 0.35]
+            anchor_quat = list(spawn_quat_wxyz) if spawn_quat_wxyz is not None else [1.0, 0.0, 0.0, 0.0]
+            anchor = scene_spec.worldbody.add_body()
+            anchor.name = "camera_rig_base"
+            anchor.pos = anchor_pos
+            anchor.quat = anchor_quat
+            cam = anchor.add_camera()
+            cam.name = camera_cfg.name
+            cam.pos = list(camera_cfg.extrinsics.mount_pos_body_m)
+            cam.quat = camera_cfg.extrinsics.to_mujoco_quat_wxyz().tolist()
+            cam.fovy = float(camera_cfg.fovy_deg)
             attached_cam_name = camera_cfg.name
+            scene_spec.option.timestep = float(sim_timestep)
 
-        # 确保离屏渲染缓冲区足以支持任意高分辨率深度相机配置
-        visual_sec = self._ensure_section(scene_root, "visual", before_worldbody=True)
-        global_el = visual_sec.find("global")
-        if global_el is None:
-            global_el = ET.SubElement(visual_sec, "global")
         req_w = max(1280, camera_cfg.width if camera_cfg else 640)
         req_h = max(960, camera_cfg.height if camera_cfg else 480)
-        global_el.attrib["offwidth"] = str(max(int(global_el.attrib.get("offwidth", "640")), req_w))
-        global_el.attrib["offheight"] = str(max(int(global_el.attrib.get("offheight", "480")), req_h))
+        scene_spec.visual.global_.offwidth = max(int(scene_spec.visual.global_.offwidth), req_w)
+        scene_spec.visual.global_.offheight = max(int(scene_spec.visual.global_.offheight), req_h)
 
-        xml_str = ET.tostring(scene_root, encoding="unicode")
-        mj_model = mujoco.MjModel.from_xml_string(xml_str)
+        mj_model = scene_spec.compile()
+
         return ComposedSceneResult(
             mj_model=mj_model,
-            xml_string=xml_str,
             scene_name=scene_label,
             robot_base_body_name=robot_base_name,
             camera_name=attached_cam_name,
+            actuator_mode=actuator_mode,
         )
