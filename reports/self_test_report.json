@@ -1,21 +1,18 @@
 {
-  "timestamp": "2026-12-22T22:25:44+0800",
-  "gl_backend": "egl",
-  "policy_and_control": {
-    "status": "verified",
-    "policy_onnx_loaded": true,
-    "xz2_him_onnx_loaded": true,
-    "continuous_1000_steps_finite": true,
-    "max_abs_clipped_action": 4.5571,
-    "avg_step_latency_ms": 0.0616,
-    "p99_step_latency_ms": 0.1181,
-    "keyboard_space_stop_and_r_reset_verified": true
+  "status": "passed",
+  "gl": "egl",
+  "mujoco": "3.17.0",
+  "sha256": {
+    "inputs/policy.onnx": "6e5560628a4d5bb48144b9d52b3304f18aac08e9323304bda75165969d00c6cb",
+    "inputs/Robocon2027.xml": "369a06d825d12acb16f9c57d3832445f04733ac02f843c6c26282df4d54c0078",
+    "configs/sim2sim_xz2.yaml": "2aee82dd943114d2ffeda539964b779c13b67b10a7fc0174808e86a050f3197c",
+    "configs/camera_d435i.yaml": "e51032263df77babd6e5ea8c773a871643525bddcc5202c19c6e119adc3db22a"
   },
-  "scenes_and_vision": {
+  "scenes": {
     "status": "verified",
     "robocon2027_readonly_sha256_preserved": true,
     "robocon2027_ngeom": 1084,
-    "flat_plane_pointcloud_max_z_error_m": 2.3e-05,
+    "flat_plane_pointcloud_max_z_error_m": 2.2e-05,
     "terrain_extensions": {
       "narrow_bridge": {
         "loaded": true,
@@ -51,19 +48,590 @@
       "reports/screenshots/terrain_ext_stairs_rgbd.png",
       "reports/screenshots/terrain_ext_stepping_stones_rgbd.png",
       "reports/screenshots/terrain_ext_hurdles_rgbd.png"
-    ],
-    "preview_video": "reports/videos/robocon2027_rgbd_preview.mp4"
+    ]
   },
-  "closed_loop_robot": {
-    "status": "unverified_missing_xz2_robot_model",
-    "expected_robot_path": "assets/robots/xz2/xz2.xml",
-    "reason": "缺失控制组 xz2 机器人本体模型文件 (/home/tomato/code/robocon_quad_sim/assets/robots/xz2/xz2.xml)。根据任务红线严禁伪造机器人动力学参数与测试结果，以下依赖真实机器人本体的物理闭环测试项严格标记为未验证。",
-    "items": {
-      "robot_model_loading": "unverified (missing xz2 MJCF/URDF & meshes)",
-      "stable_standing_physics": "unverified (missing xz2 MJCF/URDF & meshes)",
-      "velocity_command_tracking_physics": "unverified (missing xz2 MJCF/URDF & meshes)",
-      "stop_and_reset_physics": "unverified (missing xz2 MJCF/URDF & meshes)",
-      "concurrent_locomotion_and_vision_physics": "unverified (missing xz2 MJCF/URDF & meshes)"
-    }
+  "flat": {
+    "segments": {
+      "stand": {
+        "command": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "steps": 200,
+        "end_xyz_m": [
+          0.01457382333851963,
+          0.0018335655218244952,
+          0.3027417586232538
+        ],
+        "mean_body_twist": [
+          0.0006158458518066792,
+          -0.000356913898134674,
+          -0.002798687636093794
+        ],
+        "rmse_twist": [
+          0.0007478530345377054,
+          0.0004937617704906406,
+          0.0034231155864310626
+        ],
+        "z_min_mean_max_m": [
+          0.3027417586232538,
+          0.30322506499486557,
+          0.3059207188612822
+        ],
+        "steady_z_std_mm": 0.20639523284284256,
+        "max_abs_roll_pitch_deg": [
+          1.417711831422912,
+          0.8494840473190228
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.004161376599715494,
+          0.0018875313591523168
+        ],
+        "peak_torque_nm": 7.879834028192633,
+        "peak_joint_speed_rad_s": 0.202947782439138,
+        "min_joint_limit_margin_rad": 0.5078007752913238,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      },
+      "forward": {
+        "command": [
+          0.4,
+          0.0,
+          0.0
+        ],
+        "steps": 200,
+        "end_xyz_m": [
+          1.5154739109164355,
+          -0.02002560841071581,
+          0.3027289533876001
+        ],
+        "mean_body_twist": [
+          0.40077482064209885,
+          0.009666601855989955,
+          -0.009934694849545461
+        ],
+        "rmse_twist": [
+          0.010481348206269834,
+          0.02538522918544899,
+          0.044015325021105126
+        ],
+        "z_min_mean_max_m": [
+          0.29894743008983554,
+          0.3035534504255829,
+          0.3061837511804209
+        ],
+        "steady_z_std_mm": 1.307474827693515,
+        "max_abs_roll_pitch_deg": [
+          1.106051077473989,
+          1.773008831880872
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.22159225649840336,
+          0.164441557420399
+        ],
+        "peak_torque_nm": 17.512757557404015,
+        "peak_joint_speed_rad_s": 4.875540313073373,
+        "min_joint_limit_margin_rad": 0.3432908108075077,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      },
+      "stop": {
+        "command": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "steps": 200,
+        "end_xyz_m": [
+          1.5806052944670848,
+          -0.019771254540858107,
+          0.30303186672177507
+        ],
+        "mean_body_twist": [
+          0.0020646833723299203,
+          -0.00012884075466991867,
+          -0.00024632254365091524
+        ],
+        "rmse_twist": [
+          0.0030958476440930286,
+          0.0001622408747603517,
+          0.0008434444027486376
+        ],
+        "z_min_mean_max_m": [
+          0.29996202199529926,
+          0.30406062817273427,
+          0.30717837718828817
+        ],
+        "steady_z_std_mm": 0.4883678860969257,
+        "max_abs_roll_pitch_deg": [
+          1.539024375630821,
+          1.095525768072798
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.0049145528038225805,
+          0.005828957852254679
+        ],
+        "peak_torque_nm": 11.0812423229725,
+        "peak_joint_speed_rad_s": 2.4986678154816535,
+        "min_joint_limit_margin_rad": 0.394667774498749,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      },
+      "back": {
+        "command": [
+          -0.35,
+          0.0,
+          0.0
+        ],
+        "steps": 200,
+        "end_xyz_m": [
+          0.4700425654033555,
+          0.052028364376201196,
+          0.3131304096080046
+        ],
+        "mean_body_twist": [
+          -0.2889107062434552,
+          0.006347219864360293,
+          0.014319962928787976
+        ],
+        "rmse_twist": [
+          0.06251382769191575,
+          0.015675492541862346,
+          0.03588628010816968
+        ],
+        "z_min_mean_max_m": [
+          0.30336377426568023,
+          0.31308665029971666,
+          0.3163885408282909
+        ],
+        "steady_z_std_mm": 0.7987198772449301,
+        "max_abs_roll_pitch_deg": [
+          1.902494003132852,
+          2.2908899179046966
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.27004080934679087,
+          0.26490078563476804
+        ],
+        "peak_torque_nm": 15.4012699994395,
+        "peak_joint_speed_rad_s": 4.0773305280498535,
+        "min_joint_limit_margin_rad": 0.4799277757498707,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      },
+      "left": {
+        "command": [
+          0.0,
+          0.35,
+          0.0
+        ],
+        "steps": 200,
+        "end_xyz_m": [
+          0.3955611625236831,
+          1.2208384095396396,
+          0.31081602223668287
+        ],
+        "mean_body_twist": [
+          0.0010598408758441206,
+          0.3141133093540449,
+          0.0008837134821079467
+        ],
+        "rmse_twist": [
+          0.013088693336363384,
+          0.03988266296069622,
+          0.03743831164125901
+        ],
+        "z_min_mean_max_m": [
+          0.3055555104006709,
+          0.3107910661037971,
+          0.314174878126897
+        ],
+        "steady_z_std_mm": 1.6740689074389477,
+        "max_abs_roll_pitch_deg": [
+          1.6122492755082454,
+          3.010895453042343
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.4482683083220077,
+          0.33102442037863433
+        ],
+        "peak_torque_nm": 18.25175695861097,
+        "peak_joint_speed_rad_s": 3.6053340074825826,
+        "min_joint_limit_margin_rad": 0.34079311672468215,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      },
+      "right": {
+        "command": [
+          0.0,
+          -0.35,
+          0.0
+        ],
+        "steps": 200,
+        "end_xyz_m": [
+          0.46843291275293053,
+          0.14145879129986527,
+          0.3090587346155356
+        ],
+        "mean_body_twist": [
+          0.023250636450631197,
+          -0.30618031796767087,
+          -0.000662676201079883
+        ],
+        "rmse_twist": [
+          0.02648204676117564,
+          0.045305491698567714,
+          0.032586650097516545
+        ],
+        "z_min_mean_max_m": [
+          0.30711985675035447,
+          0.30917518986802967,
+          0.31314848554919567
+        ],
+        "steady_z_std_mm": 0.6633022759106277,
+        "max_abs_roll_pitch_deg": [
+          2.673655331056366,
+          2.254086493741904
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.4413107218543486,
+          0.2744250304567543
+        ],
+        "peak_torque_nm": 16.85563543873441,
+        "peak_joint_speed_rad_s": 3.741046191231035,
+        "min_joint_limit_margin_rad": 0.3466789613135289,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      },
+      "ccw": {
+        "command": [
+          0.0,
+          0.0,
+          0.6
+        ],
+        "steps": 200,
+        "end_xyz_m": [
+          0.5787862634029105,
+          0.09473318335738247,
+          0.30740605474464094
+        ],
+        "mean_body_twist": [
+          0.015505981849910765,
+          -0.025806808349174756,
+          0.5584770391511125
+        ],
+        "rmse_twist": [
+          0.019060491256225026,
+          0.02723396551198237,
+          0.06049717300809715
+        ],
+        "z_min_mean_max_m": [
+          0.3032561345883515,
+          0.3078257755900423,
+          0.31185898584999605
+        ],
+        "steady_z_std_mm": 2.1837349886804986,
+        "max_abs_roll_pitch_deg": [
+          1.887073101931652,
+          1.5614586932658598
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.5374251050959278,
+          0.2506581424332395
+        ],
+        "peak_torque_nm": 15.048765712646258,
+        "peak_joint_speed_rad_s": 2.7108166702506473,
+        "min_joint_limit_margin_rad": 0.34728935363574764,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      },
+      "cw": {
+        "command": [
+          0.0,
+          0.0,
+          -0.6
+        ],
+        "steps": 200,
+        "end_xyz_m": [
+          0.574942978412435,
+          0.1511784023242311,
+          0.3060829302024084
+        ],
+        "mean_body_twist": [
+          0.012994163449041482,
+          0.008699816884557798,
+          -0.532995995059667
+        ],
+        "rmse_twist": [
+          0.017590126230343752,
+          0.015058491901919926,
+          0.08193569760204424
+        ],
+        "z_min_mean_max_m": [
+          0.3052374525401004,
+          0.3072766120075227,
+          0.30919105786936213
+        ],
+        "steady_z_std_mm": 1.1985183967903676,
+        "max_abs_roll_pitch_deg": [
+          1.994603977592466,
+          2.226014742500884
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.3080741078459359,
+          0.3085300996010201
+        ],
+        "peak_torque_nm": 15.100726558192548,
+        "peak_joint_speed_rad_s": 3.030809682511079,
+        "min_joint_limit_margin_rad": 0.4177669413836748,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      },
+      "stop_turn": {
+        "command": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "steps": 200,
+        "end_xyz_m": [
+          0.5944100881136242,
+          0.15434305887407632,
+          0.3025208087376127
+        ],
+        "mean_body_twist": [
+          0.0006076237143998046,
+          -8.130012711174124e-05,
+          -0.0005810088070393143
+        ],
+        "rmse_twist": [
+          0.0009306126048638954,
+          0.00031982992908259703,
+          0.0019367990570783161
+        ],
+        "z_min_mean_max_m": [
+          0.3002253531768644,
+          0.3020690327612838,
+          0.3057797653219484
+        ],
+        "steady_z_std_mm": 0.1811020908641658,
+        "max_abs_roll_pitch_deg": [
+          1.4389294931108483,
+          0.7909285534182925
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.0019236976868992617,
+          0.0050677832018672375
+        ],
+        "peak_torque_nm": 10.459657547014665,
+        "peak_joint_speed_rad_s": 2.8145842150580425,
+        "min_joint_limit_margin_rad": 0.5213654542370405,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      }
+    },
+    "steps_before_reset": 1800,
+    "reset_first_step_exact": true,
+    "physics_warnings_before_reset": 0,
+    "camera_frames": 0,
+    "min_valid_fraction": null,
+    "video": null
+  },
+  "robocon2027": {
+    "segments": {
+      "stand": {
+        "command": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "steps": 200,
+        "end_xyz_m": [
+          0.014573823338519622,
+          0.0018335655218244262,
+          0.3027417586232538
+        ],
+        "mean_body_twist": [
+          0.0006158458518066823,
+          -0.0003569138981346942,
+          -0.002798687636093956
+        ],
+        "rmse_twist": [
+          0.0007478530345377244,
+          0.0004937617704906422,
+          0.003423115586431198
+        ],
+        "z_min_mean_max_m": [
+          0.3027417586232538,
+          0.3032250649948655,
+          0.3059207188612822
+        ],
+        "steady_z_std_mm": 0.2063952328428424,
+        "max_abs_roll_pitch_deg": [
+          1.4177118314229067,
+          0.8494840473190305
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.004161376599715938,
+          0.0018875313591515397
+        ],
+        "peak_torque_nm": 7.879834028192633,
+        "peak_joint_speed_rad_s": 0.20294778243913747,
+        "min_joint_limit_margin_rad": 0.5078007752913238,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      },
+      "forward": {
+        "command": [
+          0.4,
+          0.0,
+          0.0
+        ],
+        "steps": 500,
+        "end_xyz_m": [
+          3.916186806884946,
+          -0.17952535386055182,
+          0.3027046538697907
+        ],
+        "mean_body_twist": [
+          0.40082503652450274,
+          0.009576955211732997,
+          -0.009739525159544175
+        ],
+        "rmse_twist": [
+          0.01040582823101139,
+          0.02536601862368819,
+          0.043906717631181764
+        ],
+        "z_min_mean_max_m": [
+          0.2989475542498513,
+          0.3037369117573454,
+          0.30618374795969905
+        ],
+        "steady_z_std_mm": 1.3075772682764968,
+        "max_abs_roll_pitch_deg": [
+          1.105961281342519,
+          1.7729494381279767
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.2223669015050531,
+          0.16643538613788178
+        ],
+        "peak_torque_nm": 17.512537746912827,
+        "peak_joint_speed_rad_s": 4.877587751901247,
+        "min_joint_limit_margin_rad": 0.3432255499122605,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      },
+      "stop": {
+        "command": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "steps": 200,
+        "end_xyz_m": [
+          3.981278592887373,
+          -0.1836737755628162,
+          0.303019397371989
+        ],
+        "mean_body_twist": [
+          0.002066455894004026,
+          -0.00010747428069496745,
+          -0.00010774795290059061
+        ],
+        "rmse_twist": [
+          0.003114062681542013,
+          0.00014446552383895846,
+          0.0007932904518572426
+        ],
+        "z_min_mean_max_m": [
+          0.2999456378633313,
+          0.3040132556623023,
+          0.30709975550599017
+        ],
+        "steady_z_std_mm": 0.4665414704964125,
+        "max_abs_roll_pitch_deg": [
+          1.5768049299938118,
+          1.035434544323369
+        ],
+        "max_steady_delta_roll_pitch_deg": [
+          0.005181637820220297,
+          0.006380757415332727
+        ],
+        "peak_torque_nm": 11.089804655003377,
+        "peak_joint_speed_rad_s": 2.4971923141433163,
+        "min_joint_limit_margin_rad": 0.39393253459769517,
+        "checks": {
+          "height": true,
+          "attitude": true,
+          "jitter": true,
+          "torque_and_limits": true,
+          "tracking": true
+        }
+      }
+    },
+    "steps_before_reset": 900,
+    "reset_first_step_exact": true,
+    "physics_warnings_before_reset": 0,
+    "camera_frames": 450,
+    "min_valid_fraction": 0.7352213541666667,
+    "video": "reports/videos/robocon2027_rgbd_preview.mp4"
   }
 }

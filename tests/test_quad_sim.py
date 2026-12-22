@@ -20,7 +20,10 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 import mujoco
 import numpy as np
 import pytest
+import yaml
 
+from scripts.analyze_inputs import extract_xz2_literals
+from scripts.run_sim2sim import make_runner
 from quad_sim.control import KeyboardTeleop, MotionController
 from quad_sim.policy import (
     XZ2_EXACT_ACTION_OFFSET,
@@ -100,8 +103,7 @@ def test_himloco_policy_step_and_phase_gating() -> None:
 @pytest.mark.parametrize("weight", [POLICY_ONNX, XZ2_ONNX])
 def test_bit_exact_parity_with_nazarite_native_xz2_sim2sim(weight, monkeypatch) -> None:
     """验证独立开发的 MuJoCoSim2SimRunner 与控制组原仓库 XZ2IO 在 100 控制步 (2.0s) 上逐拍轨迹完全一致！"""
-    if not NAZARITE_TRAIN_DIR.exists():
-        pytest.skip("third_party/Nazarite-mjlab not present")
+    assert DEFAULT_XZ2_XML.is_file(), "请按 DEPLOY.md 获取控制组模型"
 
     monkeypatch.syspath_prepend(str(NAZARITE_TRAIN_DIR))
 
@@ -113,16 +115,15 @@ def test_bit_exact_parity_with_nazarite_native_xz2_sim2sim(weight, monkeypatch) 
     native_policy = HIMPolicy(weight, joint_names=JOINT_NAMES)
     native_builder = HIMObservationBuilder()
 
-    runner = MuJoCoSim2SimRunner(
-        onnx_path=weight,
-        robot_xml_path=DEFAULT_XZ2_XML,
-        scene="robocon2027",
-        sim_timestep=0.005,
-        control_decimation=4,
-        spawn_pos=(0.0, 0.0, 0.306),
-        enable_camera=True,
-        enable_gt_evaluation=True,
-    )
+    cfg = yaml.safe_load((REPO_ROOT / "configs/sim2sim_xz2.yaml").read_text())
+    runner = make_runner(cfg, "robocon2027", CameraConfig(), onnx_path=weight)
+    np.testing.assert_array_equal(runner.model.jnt_range, native_io.model.jnt_range)
+    np.testing.assert_array_equal(runner.model.jnt_axis, native_io.model.jnt_axis)
+    np.testing.assert_array_equal(runner.model.actuator_gainprm, native_io.model.actuator_gainprm)
+    np.testing.assert_array_equal(runner.model.actuator_biasprm, native_io.model.actuator_biasprm)
+    np.testing.assert_array_equal(runner.model.actuator_forcerange, native_io.model.actuator_forcerange)
+    np.testing.assert_array_equal(runner.model.dof_armature, native_io.model.dof_armature)
+    assert runner.control_dt == CONTROL_DT and runner.model.opt.timestep == native_io.model.opt.timestep
     commands = [(0., 0., 0.), (.4, 0., 0.), (.1, -.3, .2), (0., 0., -.4), (0., 0., 0.)]
 
     try:
@@ -341,3 +342,46 @@ def test_sensor_and_eval_toggle_preserves_control():
     finally:
         a.close()
         b.close()
+
+
+def test_training_source_literals_and_deployment_yaml():
+    # 不依赖未入库的 logs/.../params/env.yaml。只核对当前提交中可查到的任务代码。
+    src = NAZARITE_TRAIN_DIR / "Nazarite-src/nazarite"
+    task = extract_xz2_literals(src / "HIM/xz2/env_cfg.py")
+    robot = extract_xz2_literals(src / "config/robot_config/xz2_cfg.py")
+    cfg = yaml.safe_load((REPO_ROOT / "configs/sim2sim_xz2.yaml").read_text())
+    meta = OnnxPolicyMetadata.from_onnx(POLICY_ONNX)
+    assert cfg["simulation"]["timestep"] == task["XZ2_HIM_PHYSICS_DT"]
+    assert cfg["simulation"]["control_decimation"] == task["XZ2_HIM_DECIMATION"]
+    assert cfg["gait_phase"]["period_s"] == task["XZ2_HIM_GAIT_PERIOD"]
+    assert cfg["gait_phase"]["stand_vel_threshold"] == task["XZ2_HIM_GAIT_COMMAND_THRESHOLD"]
+    assert cfg["actuator"]["armature"] == robot["XZ2_OUTPUT_INERTIA"]
+    assert cfg["actuator"]["torque_limit_nm"] == robot["XZ2_MOTOR_TORQUE_LIMIT"]
+    assert cfg["policy"]["onnx_path"] == "inputs/policy.onnx"
+    init = robot["XZ2_INIT_STATE"]
+    np.testing.assert_array_equal(cfg["robot"]["spawn_pos"], init["pos"])
+    np.testing.assert_array_equal(cfg["robot"]["spawn_quat_wxyz"], init["rot"])
+    for i, name in enumerate(meta.joint_names):
+        joint = "SHANK" if "shank" in name else "HIP_THIGH"
+        assert meta.joint_stiffness[i] == robot[f"XZ2_{joint}_STIFFNESS"]
+        assert meta.joint_damping[i] == robot[f"XZ2_{joint}_DAMPING"]
+        assert cfg["actuator"]["default_joint_pos"][i] == init["joint_pos"][name]
+        offset = init["joint_pos"][name] + task["XZ2_HIM_STANCE_PRECOMPENSATION"][name]
+        assert cfg["actuator"]["action_offset"][i] == pytest.approx(offset, abs=1e-9)
+
+
+def test_repeated_terrain_geometry():
+    model = SceneComposer().compose("flat", extra_obstacles=[
+        ("stairs", (1, 0, 0)), ("stairs", (5, 0, 0))
+    ]).mj_model
+    assert model.ngeom == 11
+    assert model.body("terrain0_ext_stairs").pos[0] == 1
+    assert model.body("terrain1_ext_stairs").pos[0] == 5
+
+
+def test_phase_threshold_and_running_clock():
+    phase = GaitPhaseClock()
+    phase.advance(.15)
+    np.testing.assert_array_equal(phase.current_obs([.06, 0., .06]), [0., 0.])
+    np.testing.assert_allclose(phase.current_obs([.1, 0., 0.]), [1., 0.], atol=1e-7)
+    np.testing.assert_allclose(phase.current_obs([.08, .08, 0.]), [1., 0.], atol=1e-7)

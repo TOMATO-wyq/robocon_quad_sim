@@ -18,6 +18,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+if "--headless" in sys.argv or "--scene-only" in sys.argv:
+    os.environ.setdefault("MUJOCO_GL", "egl")
+
 import cv2
 import mujoco
 import numpy as np
@@ -58,10 +61,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cam-fovy", type=float, default=None, help="覆盖深度相机垂直 FOV (度)")
     parser.add_argument("--cam-mount-z", type=float, default=None, help="覆盖相机相对机身安装高度 z (m)")
     parser.add_argument("--cam-pitch", type=float, default=None, help="覆盖相机向下俯仰角 (度)")
+    parser.add_argument("--no-camera", action="store_true", help="关闭相机及离屏渲染")
     parser.add_argument("--show-depth", action="store_true", help="交互模式下同时打开深度伪彩色实时预览窗口")
     parser.add_argument("--scene-only", action="store_true", help="仅加载场地与前向深度相机模块")
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "reports" / "latest_run", help="无头运行输出目录")
     args = parser.parse_args()
+    if args.no_camera and (args.scene_only or args.show_depth):
+        parser.error("--no-camera 与 --scene-only、--show-depth 不可同时使用")
     if not np.isfinite(args.duration) or args.duration < 0:
         parser.error("duration 必须是非负有限值")
     return args
@@ -145,9 +151,50 @@ def run_scene_only_preview(args: argparse.Namespace, cam_cfg: CameraConfig) -> i
     return 0
 
 
+def make_runner(sim_cfg: dict, scene, cam_cfg: CameraConfig | None, *,
+                onnx_path=None, robot_path=None, extra_obstacles=None) -> MuJoCoSim2SimRunner:
+    """命令行与验收使用同一配置入口。"""
+    onnx_path = onnx_path or REPO_ROOT / sim_cfg["policy"]["onnx_path"]
+    robot_path = robot_path or REPO_ROOT / sim_cfg["robot"]["mjcf_path"]
+    g_cfg = sim_cfg.get("gait_phase", {})
+    phase_clock = GaitPhaseClock(
+        period_s=float(g_cfg.get("period_s", 0.60)),
+        order=str(g_cfg.get("order", "sin_cos")),
+        zero_when_stand=bool(g_cfg.get("zero_when_stand", True)),
+        stand_vel_threshold=float(g_cfg.get("stand_vel_threshold", 0.10)),
+    )
+    c_cfg = sim_cfg.get("command", {})
+    controller = MotionController(
+        vx_range=tuple(c_cfg.get("vx_range", [-1.0, 1.0])),
+        vy_range=tuple(c_cfg.get("vy_range", [-1.0, 1.0])),
+        wz_range=tuple(c_cfg.get("wz_range", [-1.0, 1.0])),
+        deadband=float(c_cfg.get("deadband", 0.0)),
+    )
+
+    act_cfg = sim_cfg.get("actuator", {})
+    return MuJoCoSim2SimRunner(
+        onnx_path=onnx_path,
+        robot_xml_path=robot_path,
+        scene=scene,
+        sim_timestep=float(sim_cfg["simulation"]["timestep"]),
+        control_decimation=int(sim_cfg["simulation"]["control_decimation"]),
+        torque_limit_nm=float(act_cfg.get("torque_limit_nm", 31.7)),
+        armature=float(act_cfg.get("armature", 0.025392063)),
+        default_joint_pos_override=act_cfg.get("default_joint_pos"),
+        action_offset_override=act_cfg.get("action_offset"),
+        phase_clock=phase_clock,
+        controller=controller,
+        camera_cfg=cam_cfg,
+        enable_camera=cam_cfg is not None,
+        extra_obstacles=extra_obstacles,
+        spawn_pos=tuple(sim_cfg["robot"].get("spawn_pos", [0.0, 0.0, 0.306])),
+        spawn_quat_wxyz=tuple(sim_cfg["robot"].get("spawn_quat_wxyz", [1.0, 0.0, 0.0, 0.0])),
+    )
+
+
 def main() -> int:
     args = parse_args()
-    cam_cfg = build_camera_config(args)
+    cam_cfg = None if args.no_camera else build_camera_config(args)
 
     if args.scene_only:
         return run_scene_only_preview(args, cam_cfg)
@@ -165,50 +212,15 @@ def main() -> int:
         )
         return 2
 
-    if args.headless:
-        os.environ.setdefault("MUJOCO_GL", "egl")
-
-    g_cfg = sim_cfg.get("gait_phase", {})
-    phase_clock = GaitPhaseClock(
-        period_s=float(g_cfg.get("period_s", 0.60)),
-        order=str(g_cfg.get("order", "sin_cos")),
-        zero_when_stand=bool(g_cfg.get("zero_when_stand", True)),
-        stand_vel_threshold=float(g_cfg.get("stand_vel_threshold", 0.10)),
-    )
-    c_cfg = sim_cfg.get("command", {})
-    controller = MotionController(
-        vx_range=tuple(c_cfg.get("vx_range", [-1.0, 1.0])),
-        vy_range=tuple(c_cfg.get("vy_range", [-1.0, 1.0])),
-        wz_range=tuple(c_cfg.get("wz_range", [-1.0, 1.0])),
-        deadband=float(c_cfg.get("deadband", 0.0)),
-    )
-    controller.set_command(args.vx, args.vy, args.wz)
-
-    act_cfg = sim_cfg.get("actuator", {})
-    runner = MuJoCoSim2SimRunner(
-        onnx_path=onnx_path,
-        robot_xml_path=robot_path,
-        scene=args.scene,
-        sim_timestep=float(sim_cfg["simulation"]["timestep"]),
-        control_decimation=int(sim_cfg["simulation"]["control_decimation"]),
-        torque_limit_nm=float(act_cfg.get("torque_limit_nm", 31.7)),
-        armature=float(act_cfg.get("armature", 0.025392063)),
-        default_joint_pos_override=act_cfg.get("default_joint_pos"),
-        action_offset_override=act_cfg.get("action_offset"),
-        phase_clock=phase_clock,
-        controller=controller,
-        camera_cfg=cam_cfg,
-        extra_obstacles=parse_extra_obstacles(args.obstacles),
-        spawn_pos=tuple(sim_cfg["robot"].get("spawn_pos", [0.0, 0.0, 0.306])),
-        spawn_quat_wxyz=tuple(sim_cfg["robot"].get("spawn_quat_wxyz", [1.0, 0.0, 0.0, 0.0])),
-    )
-
+    runner = make_runner(sim_cfg, args.scene, cam_cfg, onnx_path=onnx_path, robot_path=robot_path,
+                         extra_obstacles=parse_extra_obstacles(args.obstacles))
     try:
+        runner.set_command(args.vx, args.vy, args.wz)
         if not args.headless:
             runner.run_interactive_viewer(
                 duration_s=args.duration if args.duration > 0 else None,
                 show_depth_window=args.show_depth,
-                keyboard_step=tuple(c_cfg["keyboard_step"][axis] for axis in ("vx", "vy", "wz")),
+                keyboard_step=tuple(sim_cfg["command"]["keyboard_step"][axis] for axis in ("vx", "vy", "wz")),
             )
         else:
             duration = args.duration if args.duration > 0 else 6.0
@@ -234,6 +246,7 @@ def main() -> int:
             summary = {
                 "scene": runner.composed.scene_name,
                 "onnx": str(Path(onnx_path).name),
+                "command": runner.controller.get_command_array().astype(float).round(6).tolist(),
                 "control_steps": total_ctrl_steps,
                 "physics_steps": runner.control_decimation * total_ctrl_steps,
                 "sim_time_s": round(float(runner.data.time), 4),

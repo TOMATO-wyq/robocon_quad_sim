@@ -11,7 +11,7 @@ WARNING: Attaching a spec with an empty prefix may prevent the model from being 
 [KEY S] 后退调速 -> vx=0.00, vy=0.00, wz=0.00
 [KEY A] 左移调速 -> vx=0.00, vy=0.20, wz=0.00
 [KEY D] 右移调速 -> vx=0.00, vy=0.00, wz=0.00
-[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.05,+0.03,0.303)
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.05,+0.02,0.305)
 [KEY Q] 左转调速 -> vx=0.00, vy=0.00, wz=0.35
 [KEY E] 右转调速 -> vx=0.00, vy=0.00, wz=0.00
 [KEY W] 前进调速 -> vx=0.25, vy=0.00, wz=0.00

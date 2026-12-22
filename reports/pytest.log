@@ -1,0 +1,17 @@
+.....................                                                    [100%]
+=============================== warnings summary ===============================
+tests/test_quad_sim.py::test_bit_exact_parity_with_nazarite_native_xz2_sim2sim[weight0]
+tests/test_quad_sim.py::test_bit_exact_parity_with_nazarite_native_xz2_sim2sim[weight1]
+  /home/tomato/code/robocon_quad_sim/third_party/Nazarite-mjlab/Train/Nazarite/sim2sim/xz2/him/main.py:102: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+    self.model = spec.compile()
+
+tests/test_quad_sim.py::test_bit_exact_parity_with_nazarite_native_xz2_sim2sim[weight0]
+tests/test_quad_sim.py::test_bit_exact_parity_with_nazarite_native_xz2_sim2sim[weight1]
+tests/test_quad_sim.py::test_reset_clears_state_and_small_command_preserved
+tests/test_quad_sim.py::test_moving_rgbd_imu_and_ground_truth_sync
+tests/test_quad_sim.py::test_sensor_and_eval_toggle_preserves_control
+  /home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+    mj_model = scene_spec.compile()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+21 passed, 7 warnings in 3.81s

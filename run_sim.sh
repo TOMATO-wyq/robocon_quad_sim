@@ -5,18 +5,24 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONDA_PY="/home/tomato/miniconda3/envs/robocon_quad_sim/bin/python"
+CONDA_PY="${QUAD_SIM_PYTHON:-$HOME/miniconda3/envs/robocon_quad_sim/bin/python}"
 
 if [[ ! -x "${CONDA_PY}" ]]; then
     echo "[ERROR] 未找到独立 Conda 环境 Python: ${CONDA_PY}" >&2
     echo "请先按照 DEPLOY.md 创建环境：" >&2
-    echo "  /home/tomato/miniconda3/bin/conda env create -f ${SCRIPT_DIR}/environment.yml" >&2
+    echo "  $HOME/miniconda3/bin/conda env create -f ${SCRIPT_DIR}/environment.yml" >&2
     exit 1
 fi
 
 # 关键隔离：清除 ~/.bashrc 中可能加载的 /opt/ros/humble PYTHONPATH，防止混合系统与 Conda 包
 unset PYTHONPATH
 export PYTHONNOUSERSITE=1
+export PYTHONDONTWRITEBYTECODE=1
+
+if [[ -z "${DISPLAY:-}" && " $* " != *" --headless "* && " $* " != *" --scene-only "* ]]; then
+    echo "[INFO] 没有 DISPLAY，切换为无头仿真。" >&2
+    set -- --headless "$@"
+fi
 
 # 若无图形显示环境变量或显式传入 --headless / --scene-only，默认启用 EGL GPU 离屏渲染
 if [[ -z "${DISPLAY:-}" ]] || [[ " $* " == *" --headless "* ]] || [[ " $* " == *" --scene-only "* ]]; then

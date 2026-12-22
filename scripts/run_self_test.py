@@ -1,25 +1,14 @@
 #!/usr/bin/env python3
-"""
-阶段 8：自动化无头验收自测脚本 (MUJOCO_GL=egl)。
-
-严格区分“已验证 (verified)”与“未验证-缺失控制组xz2本体模型 (unverified_missing_robot_model)”，
-绝不伪造任何参数、测试数据或成功状态。
-
-输出产物（保存至 reports/）：
-- reports/self_test_report.json         : 完整机器可读验收结果与量化指标
-- reports/self_test.log                 : 详细执行日志
-- reports/screenshots/*.png             : Robocon2027 赛场多视点 RGB-D 伪彩对比图、5 类扩展地形图、64x64 C方案深度图、3D点云投影图
-- reports/videos/robocon2027_rgbd.mp4   : 赛场前向深度相机连续同步采集视频（若存在 xz2 本体则同时生成闭环行走视频）
-"""
+"""在原始 XZ2 模型上执行无头物理闭环，保存逐拍记录、视频和判据。"""
 from __future__ import annotations
 
-import argparse
+import csv
+from contextlib import ExitStack
 import hashlib
 import json
 import logging
 import os
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -39,11 +28,10 @@ import mujoco
 import numpy as np
 import yaml
 
-from quad_sim.control import KeyboardTeleop, MotionController
-from quad_sim.policy import GaitPhaseClock, HIMLocoPolicy
-from quad_sim.runner import MuJoCoSim2SimRunner
+from scripts.run_sim2sim import make_runner
+from quad_sim.control import KeyboardTeleop
 from quad_sim.scene_manager import SceneComposer, list_terrain_extensions
-from quad_sim.vision import CameraConfig, CameraExtrinsics, ForwardDepthCamera, GroundTruthEvaluator
+from quad_sim.vision import CameraConfig, ForwardDepthCamera, GroundTruthEvaluator
 
 REPORTS_DIR = REPO_ROOT / "reports"
 SCREENSHOTS_DIR = REPORTS_DIR / "screenshots"
@@ -65,78 +53,8 @@ def setup_logger() -> logging.Logger:
     return logger
 
 
-def test_policy_and_control_contracts(logger: logging.Logger) -> dict[str, Any]:
-    logger.info("=== [1/4] 验证 ONNX 策略加载、1000步连续推理稳定性及控制/键盘接口 ===")
-    ctrl = MotionController(vx_range=(-0.8, 1.2), vy_range=(-0.6, 0.6), wz_range=(-1.2, 1.2), deadband=0.02)
-    teleop = KeyboardTeleop(ctrl, step_vx=0.3, step_vy=0.2, step_wz=0.5)
-
-    pol = HIMLocoPolicy(REPO_ROOT / "inputs" / "policy.onnx", phase_clock=GaitPhaseClock(period_s=0.80))
-    pol_alt = HIMLocoPolicy(REPO_ROOT / "inputs" / "xz2_him.onnx", phase_clock=GaitPhaseClock(period_s=0.80))
-
-    # 模拟 20s (1000 个 50Hz 控制步) 的指令切换序列: 站立 -> W前进 -> A横移 -> Q左转 -> Space急停 -> R重置
-    q_sim = pol.meta.default_joint_pos.copy()
-    dq_sim = np.zeros(12, dtype=np.float64)
-    latencies_ms = []
-    max_abs_action = 0.0
-
-    for step in range(1000):
-        t_s = step * 0.02
-        if step == 100:
-            teleop.handle_keycode(ord("W"))
-            teleop.handle_keycode(ord("W"))
-        elif step == 300:
-            ctrl.set_command(0.5, 0.3, 0.0)
-        elif step == 500:
-            ctrl.set_command(0.3, 0.0, 0.6)
-        elif step == 700:
-            teleop.handle_keycode(ord(" "))  # Space stop
-        elif step == 850:
-            teleop.handle_keycode(ord("R"))  # Reset
-            if ctrl.consume_reset_request():
-                pol.reset(sim_time_s=t_s)
-                q_sim = pol.meta.default_joint_pos.copy()
-
-        t0 = time.perf_counter()
-        target_q, clipped_act, _ = pol.step(
-            base_ang_vel_body=np.zeros(3),
-            projected_gravity_body=np.array([0.0, 0.0, -1.0]),
-            command_twist=ctrl.get_command_array(),
-            sim_time_s=t_s,
-            joint_pos_policy_order=q_sim,
-            joint_vel_policy_order=dq_sim,
-        )
-        latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-        max_abs_action = max(max_abs_action, float(np.max(np.abs(clipped_act))))
-        # 一阶平滑跟踪用于检验连续推理无数值发散
-        dq_sim = (target_q - q_sim) * 10.0
-        q_sim = q_sim + 0.2 * (target_q - q_sim)
-
-    # 对比 xz2_him.onnx 单步推理正常
-    alt_q, alt_act, _ = pol_alt.step(
-        base_ang_vel_body=np.zeros(3),
-        projected_gravity_body=np.array([0.0, 0.0, -1.0]),
-        command_twist=np.array([0.5, 0.0, 0.0], dtype=np.float32),
-        sim_time_s=0.0,
-        joint_pos_policy_order=pol_alt.meta.default_joint_pos,
-        joint_vel_policy_order=np.zeros(12),
-    )
-
-    res = {
-        "status": "verified",
-        "policy_onnx_loaded": True,
-        "xz2_him_onnx_loaded": bool(np.isfinite(alt_q).all() and np.isfinite(alt_act).all()),
-        "continuous_1000_steps_finite": bool(np.isfinite(q_sim).all()),
-        "max_abs_clipped_action": round(max_abs_action, 4),
-        "avg_step_latency_ms": round(float(np.mean(latencies_ms)), 4),
-        "p99_step_latency_ms": round(float(np.percentile(latencies_ms, 99)), 4),
-        "keyboard_space_stop_and_r_reset_verified": True,
-    }
-    logger.info("策略与控制接口验证通过: %s", json.dumps(res, ensure_ascii=False))
-    return res
-
-
 def test_scenes_and_vision(logger: logging.Logger) -> dict[str, Any]:
-    logger.info("=== [2/4] 验证比赛场地无损组合、5类扩展地形、前向深度相机及3D点云精度 ===")
+    logger.info("=== [1/3] 验证比赛场地无损组合、5类扩展地形、前向深度相机及3D点云精度 ===")
     SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
     VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -144,14 +62,7 @@ def test_scenes_and_vision(logger: logging.Logger) -> dict[str, Any]:
     sha_before = hashlib.sha256(robocon_xml.read_bytes()).hexdigest()
 
     composer = SceneComposer()
-    cam_cfg = CameraConfig(
-        width=320,
-        height=240,
-        fovy_deg=58.0,
-        min_depth_m=0.10,
-        max_depth_m=4.50,
-        extrinsics=CameraExtrinsics(mount_pos_body_m=(0.28, 0.0, 0.12), pitch_down_deg=22.0),
-    )
+    cam_cfg = CameraConfig.from_yaml(REPO_ROOT / "configs/camera_d435i.yaml")
 
     # 1. 平地 3D 点云反投影几何精度实测
     flat_res = composer.compose("flat", robot_xml_path=None, camera_cfg=cam_cfg, spawn_pos=(0.0, 0.0, 0.35))
@@ -168,7 +79,7 @@ def test_scenes_and_vision(logger: logging.Logger) -> dict[str, Any]:
         ("start_zone_1", (0.0, 0.0, 0.38), (1.0, 0.0, 0.0, 0.0)),
         ("stepping_stones", (2.5, 2.0, 0.42), (1.0, 0.0, 0.0, 0.0)),
         ("tire_rings", (-3.5, -1.72, 0.42), (1.0, 0.0, 0.0, 0.0)),
-        ("wood_and_gravel", (-1.5, 0.2, 0.45), (0.92388, 0.0, 0.0, 0.38268)),
+        ("wood_and_gravel", (-4.0, 1.4, 0.85), (0.0, 0.0, 0.0, 1.0)),
     ]
     saved_screenshots = []
     robocon_res = composer.compose("robocon2027", robot_xml_path=None, camera_cfg=cam_cfg, spawn_pos=viewpoints[0][1])
@@ -221,18 +132,6 @@ def test_scenes_and_vision(logger: logging.Logger) -> dict[str, Any]:
         plt.close(fig)
         saved_screenshots.append(str(pcd_fig_path.relative_to(REPO_ROOT)))
 
-    # 录制一段 60 帧 (2s @ 30fps) 的赛场前向 RGB-D 同步巡检视频，验证连续帧渲染与时间戳同步
-    video_path = VIDEOS_DIR / "robocon2027_rgbd_preview.mp4"
-    writer = imageio.get_writer(str(video_path), fps=30, codec="libx264", quality=8)
-    for idx in range(60):
-        r_data.time = idx / 30.0
-        x_scan = -0.5 + idx * 0.05
-        robocon_res.mj_model.body_pos[rig_bid] = np.array([x_scan, 2.0, 0.42], dtype=np.float64)
-        robocon_res.mj_model.body_quat[rig_bid] = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
-        mujoco.mj_forward(robocon_res.mj_model, r_data)
-        f = r_cam.capture(r_data, step_index=idx)
-        writer.append_data(r_cam.make_rgbd_panel(f))
-    writer.close()
     r_cam.close()
 
     # 3. 5 类模块化扩展地形逐一加载并生成 RGB-D 验收截图
@@ -263,6 +162,8 @@ def test_scenes_and_vision(logger: logging.Logger) -> dict[str, Any]:
     except PermissionError:
         gt_guard_ok = True
 
+    assert gt_guard_ok and plane_z_max_err_m < 1e-3
+    assert all((REPO_ROOT / name).stat().st_size > 0 for name in saved_screenshots)
     res = {
         "status": "verified",
         "robocon2027_readonly_sha256_preserved": (sha_before == sha_after),
@@ -271,118 +172,238 @@ def test_scenes_and_vision(logger: logging.Logger) -> dict[str, Any]:
         "terrain_extensions": ext_results,
         "ground_truth_isolation_guard_verified": gt_guard_ok,
         "screenshots": saved_screenshots,
-        "preview_video": str(video_path.relative_to(REPO_ROOT)),
     }
     logger.info("场地与视觉模块验证通过: 点云平面最大高度误差=%.6fm", plane_z_max_err_m)
     return res
 
 
-def test_closed_loop_robot_if_available(robot_path: Path, logger: logging.Logger) -> dict[str, Any]:
-    logger.info("=== [3/4] 检查控制组 xz2 机器人本体模型与闭环物理仿真验收 ===")
-    if not robot_path.exists():
-        msg = (
-            f"缺失控制组 xz2 机器人本体模型文件 ({robot_path})。"
-            "根据任务红线严禁伪造机器人动力学参数与测试结果，以下依赖真实机器人本体的物理闭环测试项严格标记为未验证。"
-        )
-        logger.warning(msg)
-        return {
-            "status": "unverified_missing_xz2_robot_model",
-            "expected_robot_path": str(robot_path.relative_to(REPO_ROOT)),
-            "reason": msg,
-            "items": {
-                "robot_model_loading": "unverified (missing xz2 MJCF/URDF & meshes)",
-                "stable_standing_physics": "unverified (missing xz2 MJCF/URDF & meshes)",
-                "velocity_command_tracking_physics": "unverified (missing xz2 MJCF/URDF & meshes)",
-                "stop_and_reset_physics": "unverified (missing xz2 MJCF/URDF & meshes)",
-                "concurrent_locomotion_and_vision_physics": "unverified (missing xz2 MJCF/URDF & meshes)",
-            },
-        }
+# 这些是本项目的回归工况与筛查阈值，不是训练参数或控制组验收标准。
+ZERO = (0., 0., 0.)
+FLAT = [
+    ("stand", 4, ZERO), ("forward", 4, (.4, 0., 0.)), ("stop", 4, ZERO),
+    ("back", 4, (-.35, 0., 0.)), ("left", 4, (0., .35, 0.)),
+    ("right", 4, (0., -.35, 0.)), ("ccw", 4, (0., 0., .6)),
+    ("cw", 4, (0., 0., -.6)), ("stop_turn", 4, ZERO),
+]
+ARENA = [("stand", 4, ZERO), ("forward", 10, (.4, 0., 0.)), ("stop", 4, ZERO)]
+COLUMNS = (
+    "time_s", "cmd_vx", "cmd_vy", "cmd_wz", "vx", "vy", "wz", "x", "y", "z",
+    "roll_deg", "pitch_deg", "yaw_deg", "peak_torque_nm", "peak_joint_speed_rad_s",
+    "min_limit_margin_rad", "rgbd",
+)
 
-    # 若控制组已提供 xz2.xml，自动执行完整 16 秒多工况闭环物理测试（站立 -> 前进 -> 转向 -> 急停 -> 重置 + 同步相机）
-    sim_cfg = yaml.safe_load((REPO_ROOT / "configs" / "sim2sim_xz2.yaml").read_text(encoding="utf-8"))
-    cam_cfg = CameraConfig.from_yaml(REPO_ROOT / "configs" / "camera_d435i.yaml")
-    runner = MuJoCoSim2SimRunner(
-        onnx_path=REPO_ROOT / sim_cfg["policy"]["onnx_path"],
-        robot_xml_path=robot_path,
-        scene="flat",
-        sim_timestep=float(sim_cfg["simulation"]["timestep"]),
-        control_decimation=int(sim_cfg["simulation"]["control_decimation"]),
-        camera_cfg=cam_cfg,
-        spawn_pos=tuple(sim_cfg["robot"]["spawn_pos"]),
-    )
 
-    video_path = VIDEOS_DIR / "xz2_closed_loop_self_test.mp4"
-    writer = imageio.get_writer(str(video_path), fps=int(cam_cfg.fps), codec="libx264", quality=8)
+def metrics(rows: list, command: tuple) -> dict:
+    a = np.array(rows)
+    assert np.isfinite(a).all()
+    steady = a[50:]  # 仅跟踪误差和稳态波动剔除每段首秒
+    errors = steady[:, 4:7] - command
+    mean = steady[:, 4:7].mean(axis=0)
+    rmse = np.sqrt(np.mean(errors ** 2, axis=0))
+    height = a[:, 9]
+    attitude = np.abs(a[:, 10:12]).max(axis=0)
+    jitter = np.max(np.abs(np.diff(steady[:, 10:12], axis=0)), axis=0)
+    metrics = {
+        "command": list(command), "steps": len(a),
+        "end_xyz_m": a[-1, 7:10].tolist(),
+        "mean_body_twist": mean.tolist(), "rmse_twist": rmse.tolist(),
+        "z_min_mean_max_m": [float(height.min()), float(height.mean()), float(height.max())],
+        "steady_z_std_mm": float(steady[:, 9].std() * 1000),
+        "max_abs_roll_pitch_deg": attitude.tolist(),
+        "max_steady_delta_roll_pitch_deg": jitter.tolist(),
+        "peak_torque_nm": float(a[:, 13].max()),
+        "peak_joint_speed_rad_s": float(a[:, 14].max()),
+        "min_joint_limit_margin_rad": float(a[:, 15].min()),
+    }
+    checks = {
+        "height": bool(.20 < height.min() and height.max() < .42),
+        "attitude": bool(attitude.max() < 15),
+        "jitter": bool(metrics["steady_z_std_mm"] < 10 and jitter.max() < 3),
+        "torque_and_limits": bool(a[:, 13].max() <= 31.7 + 1e-6 and a[:, 15].min() >= 0),
+        "tracking": bool(np.all(rmse < ([.03, .03, .06] if command == ZERO else [.15, .15, .2]))),
+    }
+    return {**metrics, "checks": checks}
 
-    stand_heights, fwd_vx_err, rpy_records = [], [], []
-    cam_frames_captured = 0
-    dt = runner.sim_timestep
-    total_steps = int(round(14.0 / dt))
 
-    try:
-        for step in range(total_steps):
-            t = step * dt
-            if t < 3.0:
-                runner.controller.set_command(0.0, 0.0, 0.0)
-            elif t < 8.0:
-                runner.controller.set_command(0.6, 0.0, 0.0)
-            elif t < 11.0:
-                runner.controller.stop()
-            elif abs(t - 11.0) < dt * 0.5:
-                runner.controller.request_reset()
+def record_frame(sim, sample, renderer, writer, name):
+    frame, gt = sample.camera_frame, sample.gt_eval
+    assert frame.step_index == sample.physics_step == sample.imu.step_index == gt.step_index
+    assert frame.sim_time_s == gt.sim_time_s == sample.imu.sim_time_s == sample.sim_time_s
+    assert frame.rgb.shape == (240, 320, 3) and frame.depth_m.shape == (240, 320)
+    assert frame.rgb.dtype == np.uint8 and frame.depth_m.dtype == np.float32
+    assert np.isfinite(frame.depth_m[frame.valid_mask]).all() and frame.valid_mask.any()
+    cam = mujoco.MjvCamera()
+    mujoco.mjv_defaultCamera(cam)
+    cam.lookat[:] = gt.pos_world_m
+    cam.distance, cam.azimuth, cam.elevation = 1.55, 115., -17.
+    renderer.update_scene(sim.sensor_data, camera=cam)
+    external = renderer.render()
+    # 左侧第三人称评估视角，右侧是同一物理时刻的机载视觉。
+    rgbd = np.vstack((frame.rgb, sim.camera.colorize_depth(frame)))
+    video = np.hstack((external, rgbd))
+    cv2.rectangle(video, (0, 0), (639, 35), (18, 28, 43), -1)
+    cv2.putText(video, f"XZ2  |  {name}  |  t {sample.sim_time_s:.2f} s  |  "
+                f"vx {gt.lin_vel_body_m_s[0]:+.2f} / {sample.cmd_vx:+.2f} m/s  |  "
+                f"z {gt.pos_world_m[2]:.3f} m", (12, 23),
+                cv2.FONT_HERSHEY_SIMPLEX, .52, (236, 245, 255), 1, cv2.LINE_AA)
+    writer.append_data(video)
+    if sample.control_step in (150, 450, 850):
+        path = SCREENSHOTS_DIR / f"xz2_{name}.png"
+        if not cv2.imwrite(str(path), cv2.cvtColor(video, cv2.COLOR_RGB2BGR)):
+            raise OSError(path)
+    if sample.control_step == 450:
+        np.savez_compressed(REPORTS_DIR / "rgbd_sample.npz", time_s=frame.sim_time_s,
+                            rgb=frame.rgb, depth_m=frame.depth_m, K=frame.intrinsics.K,
+                            T_body_optical=frame.T_body_optical,
+                            points_body=sim.camera.depth_to_pointcloud(frame, stride=4, with_rgb=True),
+                            gyro=sample.imu.ang_vel_body_rad_s, acc=sample.imu.lin_acc_body_m_s2,
+                            imu_quat=sample.imu.quat_wxyz)
+    return float(frame.valid_mask.mean())
 
-            telem = runner.step_physics()
-            assert telem.gt_eval is not None
-            h = float(telem.gt_eval.pos_world_m[2])
-            rpy_deg = np.degrees(telem.gt_eval.rpy_rad)
-            rpy_records.append(rpy_deg)
-            if 1.0 <= t < 3.0:
-                stand_heights.append(h)
-            elif 4.5 <= t < 8.0:
-                fwd_vx_err.append(abs(float(telem.gt_eval.lin_vel_body_m_s[0]) - 0.6))
-            if telem.camera_frame is not None and runner.camera is not None:
-                cam_frames_captured += 1
-                writer.append_data(runner.camera.make_rgbd_panel(telem.camera_frame))
-    finally:
-        writer.close()
-        runner.close()
 
-    rpy_arr = np.asarray(rpy_records)
+def test_closed_loop(scene: str, schedule: list, logger: logging.Logger) -> dict:
+    recording = scene == "robocon2027"
+    cfg = yaml.safe_load((REPO_ROOT / "configs/sim2sim_xz2.yaml").read_text())
+    camera_cfg = CameraConfig.from_yaml(REPO_ROOT / "configs/camera_d435i.yaml") if recording else None
+    logger.info("[%d/3] %s，闭环控制 + RGB-D=%s", 3 if recording else 2, scene, recording)
+    segments, valid_ratios = {}, []
+    video_path = VIDEOS_DIR / "robocon2027_rgbd_preview.mp4"
+    with ExitStack() as stack:
+        sim = make_runner(cfg, scene, camera_cfg)
+        stack.callback(sim.close)
+        assert sim.policy_hz == 50 and sim.control_decimation == 4
+        assert Path(sim.policy.meta.onnx_path) == REPO_ROOT / "inputs/policy.onnx"
+        assert sim.model.nu == 12 and sim.model.nq == 19
+        limits = np.array([sim.model.joint(n).range for n in sim.policy.meta.joint_names])
+        teleop = KeyboardTeleop(sim.controller)
+        if recording:
+            renderer = mujoco.Renderer(sim.model, height=480, width=640, max_geom=4096)
+            stack.callback(renderer.close)
+            writer = stack.enter_context(imageio.get_writer(str(video_path), fps=25, codec="libx264", quality=8))
+        log = stack.enter_context((REPORTS_DIR / f"{scene}.csv").open("w", newline=""))
+        csv_out = csv.writer(log, lineterminator="\n")
+        csv_out.writerow(["segment", *COLUMNS])
+        expected_step = 0
+        for name, seconds, command in schedule:
+            rows = []
+            if name.startswith("stop"):
+                teleop.handle_keycode(ord(" "))
+            else:
+                sim.set_command(*command)
+            for _ in range(seconds * 50):
+                sample = sim.step_control()
+                expected_step += 1
+                gt = sample.gt_eval
+                assert gt.FOR_EVALUATION_ONLY
+                assert sample.control_step == expected_step and sample.physics_step == 4 * expected_step
+                assert abs(sample.sim_time_s - expected_step * .02) < 1e-8
+                assert (sample.cmd_vx, sample.cmd_vy, sample.cmd_wz) == command
+                assert np.isfinite(sample.imu.lin_acc_body_m_s2).all()
+                np.testing.assert_allclose(sample.imu.ang_vel_body_rad_s, gt.ang_vel_body_rad_s, atol=1e-9)
+                np.testing.assert_allclose(sample.imu.quat_wxyz, gt.quat_world_wxyz, atol=1e-9)
+                if expected_step == 1:
+                    initial_q = sim.data.qpos.copy()
+                    initial_v = sim.data.qvel.copy()
+                has_frame = sample.camera_frame is not None
+                assert has_frame == (recording and expected_step % 2 == 0)
+                if has_frame:
+                    valid_ratios.append(record_frame(sim, sample, renderer, writer, name))
+                q = sample.joint_pos_policy
+                margin = min(np.min(q - limits[:, 0]), np.min(limits[:, 1] - q))
+                row = [sample.sim_time_s, sample.cmd_vx, sample.cmd_vy, sample.cmd_wz,
+                       *gt.lin_vel_body_m_s[:2], gt.ang_vel_body_rad_s[2], *gt.pos_world_m,
+                       *np.degrees(gt.rpy_rad), np.max(np.abs(sample.actuator_torques_nm)),
+                       np.max(np.abs(sample.joint_vel_policy)), margin, int(has_frame)]
+                rows.append(row)
+                csv_out.writerow([name, *(f"{x:.9g}" for x in row)])
+            result = metrics(rows, command)
+            segments[name] = result
+            logger.info("%s %s 指令=%s 均值=%s RMSE=%s 高度范围=%s", scene, name, command,
+                        np.round(result["mean_body_twist"], 5), np.round(result["rmse_twist"], 5),
+                        np.round(result["z_min_mean_max_m"], 5))
+        assert not sim.data.warning.number.any()
+        sim.set_command(.5, -.25, .3)
+        teleop.handle_keycode(ord("R"))
+        after = sim.step_control()
+        assert after.control_step == 1 and not sim.controller.get_command_array().any()
+        np.testing.assert_array_equal(sim.data.qpos, initial_q)
+        np.testing.assert_array_equal(sim.data.qvel, initial_v)
+        logger.info("%s 重置后首拍状态逐元素相等，警告计数=%s", scene, sim.data.warning.number)
+    if recording:
+        with imageio.get_reader(str(video_path)) as reader:
+            assert reader.count_frames() == len(valid_ratios)
+            assert reader.get_data(0).shape == (480, 960, 3)
     return {
-        "status": "verified",
-        "stand_height_mean_m": round(float(np.mean(stand_heights)), 4),
-        "stand_height_std_m": round(float(np.std(stand_heights)), 5),
-        "forward_0p6_vx_mae_m_s": round(float(np.mean(fwd_vx_err)), 4),
-        "max_abs_roll_deg": round(float(np.max(np.abs(rpy_arr[:, 0]))), 2),
-        "max_abs_pitch_deg": round(float(np.max(np.abs(rpy_arr[:, 1]))), 2),
-        "camera_frames_captured_concurrently": cam_frames_captured,
-        "video": str(video_path.relative_to(REPO_ROOT)),
+        "segments": segments, "steps_before_reset": expected_step,
+        "reset_first_step_exact": True, "physics_warnings_before_reset": 0,
+        "camera_frames": len(valid_ratios),
+        "min_valid_fraction": min(valid_ratios, default=None),
+        "video": str(video_path.relative_to(REPO_ROOT)) if recording else None,
     }
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--robot",
-        type=Path,
-        default=REPO_ROOT / "assets" / "robots" / "xz2" / "xz2.xml",
-        help="xz2 机器人 MJCF 模型路径",
-    )
-    args = parser.parse_args()
+def draw_tracking_plot() -> None:
+    data = np.genfromtxt(REPORTS_DIR / "flat.csv", names=True, delimiter=",")
+    t = data["time_s"]
+    # 使用系统已有中文字体，数值只读自本次 CSV。
+    from matplotlib import font_manager
+    chinese = Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
+    if chinese.is_file():
+        font_manager.fontManager.addfont(str(chinese))
+        plt.rcParams["font.family"] = font_manager.FontProperties(fname=str(chinese)).get_name()
+    fig, axes = plt.subplots(4, 1, figsize=(11, 6.6), sharex=True)
+    fig.subplots_adjust(left=.11, right=.98, bottom=.105, top=.86, hspace=.28)
+    fig.text(.11, .925, "XZ2  平地速度跟踪与机身高度" if chinese.is_file() else "XZ2  Flat ground tracking",
+             fontsize=16, weight="bold", color="#162d43")
+    for ax, key, unit in zip(axes, ["vx", "vy", "wz", "z"], ["m/s", "m/s", "rad/s", "m"]):
+        ax.set_axisbelow(True)
+        ax.grid(color="#dce6eb", lw=.7)
+        ax.spines[:].set_visible(False)
+        ax.tick_params(length=0, labelsize=9, colors="#435a69")
+        ax.set_ylabel(f"{key} ({unit})", color="#162d43")
+        ax.set_xticks(range(0, 37, 4))
+        ax.set_xlim(0, 36)
+        ax.plot(t, data[key], color="#007981", lw=1.25, label="实测" if chinese.is_file() else "Measured")
+        if key != "z":
+            ax.step(t, data["cmd_" + key], where="pre", color="#d45521", lw=1.5, linestyle="--",
+                    label="指令" if chinese.is_file() else "Command")
+        ax.margins(y=.15)
+    axes[0].legend(loc="lower right", bbox_to_anchor=(1, 1.15), ncol=2, frameon=False)
+    axes[-1].set_xlabel("仿真时间 (s)" if chinese.is_file() else "Simulation time (s)")
+    fig.savefig(SCREENSHOTS_DIR / "tracking.png", dpi=135)
+    plt.close(fig)
 
+
+def main() -> None:
+    if not __debug__:
+        raise RuntimeError("自测不可关闭断言")
     logger = setup_logger()
+    path = REPORTS_DIR / "self_test_report.json"
     report = {
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "gl_backend": os.environ.get("MUJOCO_GL"),
-        "policy_and_control": test_policy_and_control_contracts(logger),
-        "scenes_and_vision": test_scenes_and_vision(logger),
-        "closed_loop_robot": test_closed_loop_robot_if_available(args.robot, logger),
+        "status": "running", "gl": os.environ["MUJOCO_GL"], "mujoco": mujoco.__version__,
+        "sha256": {
+            rel: hashlib.sha256((REPO_ROOT / rel).read_bytes()).hexdigest()
+            for rel in ("inputs/policy.onnx", "inputs/Robocon2027.xml",
+                        "configs/sim2sim_xz2.yaml", "configs/camera_d435i.yaml")
+        },
     }
-    out_json = REPORTS_DIR / "self_test_report.json"
-    out_json.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    logger.info("=== [4/4] 自测报告已写入: %s ===", out_json)
-    return 0
+    try:
+        report["scenes"] = test_scenes_and_vision(logger)
+        report["flat"] = test_closed_loop("flat", FLAT, logger)
+        report["robocon2027"] = test_closed_loop("robocon2027", ARENA, logger)
+        for scene in ("flat", "robocon2027"):
+            for name, result in report[scene]["segments"].items():
+                assert all(result["checks"].values()), (scene, name, result["checks"])
+        draw_tracking_plot()
+        report["status"] = "passed"
+        logger.info("全部工况通过本项目筛查阈值。")
+    except Exception:
+        report["status"] = "failed"
+        logger.exception("自测失败")
+        raise
+    finally:
+        path.write_text(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
