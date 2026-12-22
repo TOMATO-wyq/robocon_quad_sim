@@ -1,0 +1,41 @@
+# xz2 (行者二代) MuJoCo Sim2Sim 部署配置
+# 说明：
+# - 凡在 policy.onnx metadata_props 中已嵌入的参数（joint_names, default_joint_pos,
+#   joint_stiffness, joint_damping, action_scale, history 维度与裁剪等），运行器均直接从
+#   ONNX 文件自动解析并做一致性校验，绝不手写篡改。
+# - 下方仅配置未嵌入 ONNX 的仿真运行时参数，并明确标注“未确认（待控制组仓库核实）”项。
+
+policy:
+  onnx_path: "inputs/policy.onnx"
+  alt_onnx_path: "inputs/xz2_him.onnx"
+  device: "cpu"  # 282->12 MLP 单步 CPU 推理 < 0.05 ms，无主机-GPU 拷贝开销
+
+simulation:
+  # [未确认 - 待控制组训练配置确认] 物理步长与控制分频（主流 HIMLoco / mjlab 默认 50Hz 控制频率）
+  timestep: 0.002
+  control_decimation: 10  # policy_dt = 0.002 * 10 = 0.02s (50 Hz)
+
+gait_phase:
+  # [未确认 - 待控制组训练配置确认] 单帧观测 [9:11] 的 2 维步态相位时钟参数
+  # ONNX 归一化统计量已证实 std ≈ [0.7015, 0.7009] ≈ 1/sqrt(2)，6 帧均值呈 [sin(phi), cos(phi)] 旋转特征
+  period_s: 0.80          # 步态周期 T (s)，待控制组确认
+  order: "sin_cos"        # "sin_cos" -> [sin(2*pi*t/T), cos(2*pi*t/T)]
+  zero_when_stand: false  # 零速指令时是否将相位冻结/置零，待控制组确认
+
+command:
+  # [未确认 - 待控制组训练配置确认] 期望速度指令 twist = (vx, vy, wz) 限制范围
+  # 参考 ONNX obs_normalizer 统计分布 (mean=[0.18, 0.0, 0.01], std=[0.55, 0.47, 0.39]) 设定安全默认限幅
+  vx_range: [-0.8, 1.2]   # m/s (机体系 +X 前向)
+  vy_range: [-0.6, 0.6]   # m/s (机体系 +Y 左向)
+  wz_range: [-1.2, 1.2]   # rad/s (机体系 +Z 逆时针偏航)
+  deadband: 0.02
+  keyboard_step:
+    vx: 0.6               # W/S 默认速度 (m/s)
+    vy: 0.4               # A/D 默认速度 (m/s)
+    wz: 0.8               # Q/E 默认角速度 (rad/s)
+
+robot:
+  # 控制组提供 xz2 模型后填入路径；缺失时运行器将明确报错并提示缺失清单，绝不伪造机器人参数
+  mjcf_path: "assets/robots/xz2/xz2.xml"
+  spawn_pos: [0.0, 0.0, 0.38]       # Robocon2027 启动区 1 中心 (0, 0) 上方
+  spawn_quat_wxyz: [1.0, 0.0, 0.0, 0.0]
