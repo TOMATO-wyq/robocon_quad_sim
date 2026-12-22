@@ -1,59 +1,54 @@
-# 实测验收报告 (`TEST_REPORT.md`)
+# XZ2 A 方案实测报告
 
-本文档记录在目标主机上使用独立 Conda 环境 `robocon_quad_sim` 实际执行环境检测、单元测试及无头自动化自测（`MUJOCO_GL=egl`）的真实结果。
+2026-12-22，本机 Ubuntu 22.04.5，独立环境 robocon_quad_sim，MuJoCo 3.17.0，EGL。控制组版本 `bbb06a39685ef08670da1c658ae3b29e795f38b7`。命令见 [DEPLOY.md](DEPLOY.md)，原始策略、本体和场地的哈希见[项目分析 JSON](reports/project_analysis.json)。
 
-所有数据均可由以下命令完整复现：
-```bash
-cd /home/tomato/code/robocon_quad_sim
-env -u PYTHONPATH PYTHONNOUSERSITE=1 /home/tomato/miniconda3/envs/robocon_quad_sim/bin/python scripts/analyze_inputs.py
-env -u PYTHONPATH PYTHONNOUSERSITE=1 MUJOCO_GL=egl /home/tomato/miniconda3/envs/robocon_quad_sim/bin/python scripts/verify_env.py
-env -u PYTHONPATH PYTHONNOUSERSITE=1 MUJOCO_GL=egl /home/tomato/miniconda3/envs/robocon_quad_sim/bin/pytest -v
-env -u PYTHONPATH PYTHONNOUSERSITE=1 MUJOCO_GL=egl /home/tomato/miniconda3/envs/robocon_quad_sim/bin/python scripts/run_self_test.py
-```
+**本项目 21 项测试通过，指定策略完成平地 36 秒和赛场 18 秒物理闭环。** 上游额外测试另有 1 项失败和 1 项跳过，原因是缺少训练归档。验证范围仅为当前模型和下述工况，无实机、全场越障或定位验收。
 
----
+## 运行证据
 
-## 1. 已验证 / 未验证总览清单（严格区分，零伪造）
+| 项目 | 实测结果 |
+|---|---|
+| 独立环境 | pip check 无冲突，Python 3.10.22 路径未混入 ROS。PyTorch 2.7.1+cu128 包含 sm_120，RTX 5060 实际矩阵乘和 ELU 输出有限。nvidia-smi 报告 8151 MiB，Torch 报告 7679.6 MiB，差异原因未确认。[环境记录](reports/env_verification.json) |
+| 推理 | 两份 ONNX 均通过 checker，CPU ORT 1.23.2 单输入 282、输出 12。零输入预热后各 1000 次，平均 0.0228 和 0.0239 ms，仅代表该次前向计时。 |
+| 原生入口 | 原始 Robocon2027，从初始状态直接给 vx=0.4，10 秒后指定策略世界坐标 (3.96126, -0.06488, 0.30372) m，另一份 (3.79122, -0.07746, 0.31165) m。[原生双策略日志](reports/native_sim2sim.log) |
+| 独立入口 | 同工况默认策略，无相机，500 个控制步、2000 个物理步，末坐标 (3.9613, -0.0649, 0.3037) m，全程平均机体系 vx=0.3964 m/s。[命令行结果](reports/cli_reference.json) |
+| 逐拍回归 | 两份权重各 100 拍，依次站立、前行、复合指令、右转、停止。每一拍历史、动作、ctrl、qpos 和 qvel 与上游原生结果逐元素相等。并检查关节轴、限位、伺服、armature 和任务源码常量。[本项目测试](reports/pytest.log) |
+| 键盘与显示 | 在独立 Xvfb 下启动 MuJoCo Viewer 及 OpenCV 深度窗口，xdotool 触发 W/S/A/D/Q/E/Space/R，日志包含所有回调。未在用户桌面进行人工手感测试。[窗口记录](reports/viewer.log) |
+| 场地 | 原场地仅含 world，1084 个几何体。组合 XZ2 后 nq=19、nv=18、nu=12。平地、赛场、五个专项扩展均能加载，场地哈希未变。截图中的独立场地预览只用于查看几何和相机效果。 |
 
-| 验收大项 | 具体检查子项 | 状态 | 实测指标 / 证据文件 |
-|---|---|---|---|
-| **1. 环境与硬件加速** | Python 独立环境与 ROS 2 `PYTHONPATH` 零泄漏 | **已验证** | `isolated_ok=true` ([reports/env_verification.json](file:///home/tomato/code/robocon_quad_sim/reports/env_verification.json)) |
-| **1. 环境与硬件加速** | RTX 5060 Laptop (`sm_120`) PyTorch CUDA 算子执行 | **已验证** | `torch 2.7.1+cu128`, `sm_120_supported=true`, ELU/MatMul 核函数通过 |
-| **1. 环境与硬件加速** | MuJoCo `3.17.0` EGL 离屏渲染与米制深度绝对精度 | **已验证** | `1.500 m` 标定靶面实测 `1.500 m`，中心绝对误差 `0.0 m` |
-| **2. ONNX 策略与推理** | `inputs/policy.onnx` 与 `inputs/xz2_him.onnx` 加载与元数据解析 | **已验证** | 自动提取 20 项 `metadata_props`、12 关节名、$K_p/K_d$、默认关节角 |
-| **2. ONNX 策略与推理** | `6×47=282` 帧主序 (`frame_major_current_first`) 1000 步连续推理稳定性 | **已验证** | 全部输出有限（无 `NaN/Inf`），单步平均延迟 `0.019 ~ 0.062 ms`（远小于 50Hz 的 20 ms 预算） |
-| **3. 运动控制接口** | `set_command(vx, vy, wz)` 死区过滤、范围钳位、非法值拦截 | **已验证** | `pytest` `test_motion_controller_and_keyboard_teleop` 通过 |
-| **3. 运动控制接口** | 键盘 `W/S`、`A/D`、`Q/E`、`Space` 停止、`R` 重置状态机 | **已验证** | 单元测试 + 1000 步连续指令切换测试通过 |
-| **4. 独立视觉与传感器** | 前向相机 RGB、米制深度、内参 `K`、相对机身外参 `T_body_optical` | **已验证** | 在线重配置（`320×240` → `64×64`、高度、俯仰角、FOV）测试通过 |
-| **4. 独立视觉与传感器** | 米制深度反投影机体系 3D 点云几何精度 | **已验证** | 关闭离屏 MSAA 后，4 m 视场平地点云最大高度误差仅 **`0.000023 m` (0.023 mm)**；梅花桩 `10 cm` 桩顶与地面高差在机体系点云中精确还原 (`-0.42 m` vs `-0.32 m`) |
-| **4. 独立视觉与传感器** | C 方案预留 `64×64` 深度图输出 & Ground Truth 评估门禁隔离 | **已验证** | 非 `evaluation_only` 调用触发 `PermissionError` 拦截已验证 |
-| **5. 场地独立管理** | 只读无损组合 `inputs/Robocon2027.xml`（1084 个赛场几何体） | **已验证** | 前后 SHA256 哈希 100% 一致，多区域巡检截图与视频已生成 |
-| **5. 场地独立管理** | 平地场景 + 5 类扩展地形（独木桥/斜坡/楼梯/梅花桩/跨栏）加载 | **已验证** | 全部编译通过并生成对应 RGB-D 截图 |
-| **6. 安全红线检查** | 核心包零实机串口 / CAN / 电机 SDK 依赖 | **已验证** | AST 静态扫描测试 `test_zero_real_robot_hardware_imports` 通过 |
-| **7. 机器人闭环物理运动** | `xz2` 本体加载、平地稳定站立、机身高度与姿态角统计 | **未验证（待提供本体）** | 缺少控制组 `xz2`（含 `FL_shank_joint` 等 12 关节）的 URDF/MJCF 及网格文件；严禁伪造本体参数 |
-| **7. 机器人闭环物理运动** | `xz2` 物理引擎闭环速度跟踪误差、急停与重置动态响应、行走时同步视觉采集 | **未验证（待提供本体）** | `MuJoCoSim2SimRunner` 与自测分支已完整实现就绪，放入 `assets/robots/xz2/xz2.xml` 后重跑 `scripts/run_self_test.py` 即可自动产出实测指标与行走视频 |
+## 指定策略闭环
 
----
+[逐拍平地 CSV](reports/flat.csv) · [逐拍赛场 CSV](reports/robocon2027.csv) · [工况指标和判据](reports/self_test_report.json) · [执行日志](reports/self_test.log)
 
-## 2. 实测产出证据索引 (`reports/`)
+平地各段依表连续运行 4 秒，段间不重置。跟踪以机体系 vx、vy 和角速度 wz 对指令计算，单位为 m/s、m/s、rad/s。下表列出主轴均值和均方根误差，剔除各段首秒过渡过程。三轴完整结果见 JSON。范围和姿态峰值包含过渡过程。
 
-1. **结构化报告与日志**：
-   - 原始文件与主机检测证据：[reports/project_analysis.json](file:///home/tomato/code/robocon_quad_sim/reports/project_analysis.json)
-   - GPU / PyTorch (`sm_120`) / MuJoCo / ONNXRuntime 验证结果：[reports/env_verification.json](file:///home/tomato/code/robocon_quad_sim/reports/env_verification.json)
-   - 自动化自测指标报告：[reports/self_test_report.json](file:///home/tomato/code/robocon_quad_sim/reports/self_test_report.json)
-   - 自测运行日志：[reports/self_test.log](file:///home/tomato/code/robocon_quad_sim/reports/self_test.log)
-2. **比赛场地与前向深度相机截图（左 RGB + 右米制深度伪彩）**：
-   - 启动区 1 视角：[robocon2027_start_zone_1_rgbd.png](file:///home/tomato/code/robocon_quad_sim/reports/screenshots/robocon2027_start_zone_1_rgbd.png)
-   - 梅花桩阵视角：[robocon2027_stepping_stones_rgbd.png](file:///home/tomato/code/robocon_quad_sim/reports/screenshots/robocon2027_stepping_stones_rgbd.png)
-   - 梅花桩机体系 3D 点云与俯视高程投影图：[robocon2027_stepping_stones_pointcloud.png](file:///home/tomato/code/robocon_quad_sim/reports/screenshots/robocon2027_stepping_stones_pointcloud.png)
-   - 轮胎阵视角：[robocon2027_tire_rings_rgbd.png](file:///home/tomato/code/robocon_quad_sim/reports/screenshots/robocon2027_tire_rings_rgbd.png)
-   - 砾石与斜木桩区视角：[robocon2027_wood_and_gravel_rgbd.png](file:///home/tomato/code/robocon_quad_sim/reports/screenshots/robocon2027_wood_and_gravel_rgbd.png)
-   - C 方案预留 `64×64` 深度图预览：[c_scheme_reserved_64x64_depth.png](file:///home/tomato/code/robocon_quad_sim/reports/screenshots/c_scheme_reserved_64x64_depth.png)
-3. **5 类模块化预留扩展地形 RGB-D 截图**：
-   - 独木桥：[terrain_ext_narrow_bridge_rgbd.png](file:///home/tomato/code/robocon_quad_sim/reports/screenshots/terrain_ext_narrow_bridge_rgbd.png)
-   - 斜坡：[terrain_ext_ramp_rgbd.png](file:///home/tomato/code/robocon_quad_sim/reports/screenshots/terrain_ext_ramp_rgbd.png)
-   - 楼梯：[terrain_ext_stairs_rgbd.png](file:///home/tomato/code/robocon_quad_sim/reports/screenshots/terrain_ext_stairs_rgbd.png)
-   - 梅花桩：[terrain_ext_stepping_stones_rgbd.png](file:///home/tomato/code/robocon_quad_sim/reports/screenshots/terrain_ext_stepping_stones_rgbd.png)
-   - 跨栏：[terrain_ext_hurdles_rgbd.png](file:///home/tomato/code/robocon_quad_sim/reports/screenshots/terrain_ext_hurdles_rgbd.png)
-4. **连续帧 RGB-D 同步巡检视频**：
-   - [robocon2027_rgbd_preview.mp4](file:///home/tomato/code/robocon_quad_sim/reports/videos/robocon2027_rgbd_preview.mp4)（60 帧 @ 30 FPS）
+| 平地工况 | 主轴指令 | 主轴均值 | 主轴 RMSE | 机身高度范围 m |
+|---|---:|---:|---:|---:|
+| 站立 vx | 0 | 0.00062 | 0.00075 | 0.30274–0.30592 |
+| 前进 vx | 0.40 | 0.40077 | 0.01048 | 0.29895–0.30618 |
+| Space 停止 vx | 0 | 0.00206 | 0.00310 | 0.29996–0.30718 |
+| 后退 vx | -0.35 | -0.28891 | 0.06251 | 0.30336–0.31639 |
+| 左移 vy | 0.35 | 0.31411 | 0.03988 | 0.30556–0.31417 |
+| 右移 vy | -0.35 | -0.30618 | 0.04531 | 0.30712–0.31315 |
+| 左转 wz | 0.60 | 0.55848 | 0.06050 | 0.30326–0.31186 |
+| 右转 wz | -0.60 | -0.53300 | 0.08194 | 0.30524–0.30919 |
+| Space 停转 wz | 0 | -0.00058 | 0.00194 | 0.30023–0.30578 |
+
+![平地 36 秒指令和实测曲线](reports/screenshots/tracking.png)
+
+**赛场同步试验**先站立 4 秒，再给 0.4 m/s 前进 10 秒，最后 Space 停止 4 秒。前进段稳态 vx 平均 0.40083，RMSE 0.01041。前进结束世界坐标 (3.9162, -0.1795, 0.3027) m，停稳后 (3.9813, -0.1837, 0.3030) m。停止段稳态 vx 的 RMSE 为 0.00311。与上方原生基准的起步时刻和步态相位不同。该测试未加路线纠偏，直行存在侧向偏移。另在两个场景结束后触发 R，均回到零指令，重置后第一拍的 qpos 和 qvel 与初次站立第一拍相等。
+
+![赛场 9 秒时的 XZ2 和同步图像](reports/screenshots/xz2_forward.png)
+
+[闭环录像](reports/videos/robocon2027_rgbd_preview.mp4) · [站立截图](reports/screenshots/xz2_stand.png) · [停止截图](reports/screenshots/xz2_stop.png) · [9 秒原始 RGB-D/标定/点云/IMU 样本](reports/rgbd_sample.npz)
+
+- 共 450 帧，25 Hz、18 秒。已用解码器检查帧数和首帧 960×480 尺寸。左侧随动评估视图，右侧为同拍机载 RGB 和深度。机载分辨率 320×240，有效深度比例最低 73.52%。相机、IMU、评估数据的时间戳和物理步一致，IMU 姿态与角速度和同刻评估值匹配。
+- 1.500 m 校准墙中心读数 1.500 m，独立平面反投影最大高度误差约 0.000022 m。另测运动中 30 Hz 采样 1 秒得到 30 帧，回投世界地面最大误差小于 1 mm。切换相机和评估器后相同指令下的 50 拍状态逐元素一致。64×64 仅为预览。
+- 本次工况未见非有限状态或 MuJoCo 物理警告。两场景实测合计高度 0.29895–0.31639 m，绝对横滚与俯仰峰值 2.674°、3.011°。各段稳态高度标准差最大 2.184 mm，相邻控制拍横滚/俯仰最大变化 0.538°/0.332°以内。控制边界采样最大绝对力矩 18.252 N·m，最小关节限位余量约 0.341 rad。
+- 本项目采用以下回归筛查条件，非控制组给定指标。高度在 (0.20,0.42) m，横滚/俯仰绝对值低于 15°，稳态高度标准差低于 10 mm、相邻控制拍角度变化低于 3°。采样力矩不超 31.7 N·m，关节限位余量非负。运动段三轴 RMSE 分别小于 (0.15,0.15,0.20)，静止段小于 (0.03,0.03,0.06)。抖动按 50 Hz 采样筛查，不能排除高频子步波动。每个物理步另外检查警告及 qpos、qvel、qacc 的有限性。
+
+## 未验证项和后续建议
+
+1. [上游附加检查](reports/upstream_tests.log) 为 3 通过、1 失败、1 跳过。键盘单测通过。test_xz2_io_matches_robot_and_training_control_contract 读取缺失的 `params/env.yaml` 时失败，test_checkpoint_matches_saved_onnx_export 缺归档而跳过。补验需控制组提供 `Train/Nazarite/logs/rsl_rl/xz2_him_complex/2026-12-17_18-51-21/` 内的上述配置、`model_86000.pt` 和同批 `policy.onnx`。另需两份输入哈希对应的导出记录才能确定训练轮次。未将同名文件当作归档补入上游。
+2. 限幅内不保证完全跟踪。后退、侧移和转向存在不同程度的欠跟踪。后续建议在固定出生点和多种起步相位下扫速，分别报告稳态误差和路线偏移。不要用评估真值修正指令。
+3. 仅验证启动区附近直行，未验证五类扩展的全程通过、完整比赛、长期极端工况、实物传感器误差、视觉定位、C 方案策略或实机。组合时的空前缀提示涉及另存模型，未验证合并 MJCF 的再导出。

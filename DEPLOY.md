@@ -1,114 +1,100 @@
-# 环境部署与一键运行指南 (`DEPLOY.md`)
+# XZ2 MuJoCo Sim2Sim 部署说明
 
-本文档说明如何在不改动系统 Python、ROS 2 Humble、NVIDIA 驱动、系统 CUDA 及其他 Conda 环境的前提下，独立部署并运行 ROBOCON 四足机器人强化学习运动控制 MuJoCo Sim2Sim 系统（A 方案）。
+本机路径为 `/home/tomato/code/robocon_quad_sim`。已存在可用的独立 Conda 环境和只读控制组仓库。以下命令均从本项目根目录执行。所有入口只运行本地仿真，未使用 ROS 节点、实机驱动或电机控制程序。
 
----
-
-## 1. 已验证主机硬件与系统基线
-
-- **操作系统**：Ubuntu 22.04.5 LTS (`x86_64`, Kernel `7.3.10-zabbly+`)
-- **CPU / 内存**：AMD Ryzen AI 9 HX 370（12C/24T），32 GB 内存（30 GiB 可用）
-- **GPU / 驱动**：NVIDIA GeForce RTX 5060 Laptop GPU（8 GB，Blackwell 架构 `sm_120`，Compute Capability `12.0`），驱动 `595.112.07`，系统 `nvcc` `13.0.88`
-- **ROS 2**：`/opt/ros/humble`（保持原样，不修改）
-- **Miniconda**：`/home/tomato/miniconda3`（系统 `/usr/bin/python3` 保持干净，未安装 `mujoco`/`onnx`/`torch`）
-
----
-
-## 2. 独立 Conda 环境安装步骤与排障说明
-
-### 2.1 一键创建独立环境
+## 直接启动
 
 ```bash
-cd /home/tomato/code/robocon_quad_sim
-
-# 方式 A：通过 conda-forge 创建纯净 Python 3.10 环境并按 requirements.txt 安装（推荐，已实测）
-/home/tomato/miniconda3/bin/conda create -n robocon_quad_sim -c conda-forge --override-channels python=3.10 -y
-env -u PYTHONPATH PYTHONNOUSERSITE=1 \
-  /home/tomato/miniconda3/envs/robocon_quad_sim/bin/pip install -r requirements.txt
-
-# 方式 B：使用 environment.yml 创建
-/home/tomato/miniconda3/bin/conda env create -f environment.yml -c conda-forge --override-channels
-```
-
-### 2.2 实际部署中排查并解决的三个关键环境问题
-
-1. **Anaconda 默认频道 ToS 非交互阻塞 (`CondaToSNonInteractiveError`)**：
-   - 现象：直接运行 `conda create` 会因 `repo.anaconda.com/pkgs/main` 未交互签署商业条款报错退出。
-   - 解决：显式指定开源频道 `-c conda-forge --override-channels`，无需修改用户全局 `~/.condarc`。
-2. **ROS 2 Humble `PYTHONPATH` 跨环境污染**：
-   - 现象：宿主机默认 shell 加载了 `/opt/ros/humble/setup.bash`，导致 `PYTHONPATH=/opt/ros/humble/lib/python3.10/site-packages:...` 注入 Conda Python，引发系统 `numpy`/`setuptools` 与虚拟环境包混用。
-   - 解决：所有安装与运行入口（包括 `./run_sim.sh`）均自动执行 `unset PYTHONPATH` 与 `export PYTHONNOUSERSITE=1`，实现 100% 路径隔离。
-3. **RTX 5060 Laptop (Blackwell `sm_120`) PyTorch 架构支持**：
-   - 现象：旧版 CUDA 11.8 / 12.1 / 12.4 预编译的 PyTorch 不含 `sm_120` 核函数，在 RTX 5060 上执行 GPU 张量运算会报错。
-   - 解决：固定采用 `--extra-index-url https://download.pytorch.org/whl/cu128` 安装 `torch==2.7.1+cu128`（内含 `['sm_75', 'sm_80', 'sm_86', 'sm_90', 'sm_100', 'sm_120', 'compute_120']`），实测 GPU 核函数与 EGL 离屏渲染全部正常。
-
-### 2.3 运行环境完整性验证
-
-```bash
-chmod +x run_sim.sh
-env -u PYTHONPATH PYTHONNOUSERSITE=1 \
-  /home/tomato/miniconda3/envs/robocon_quad_sim/bin/python scripts/verify_env.py
-```
-
-该脚本会自动检验 Python 路径隔离、RTX 5060 `sm_120` CUDA 算子执行、MuJoCo `3.17.0` EGL 离屏 RGB/米制深度几何校准（1.500 m 标准靶面误差 `< 1 mm`）、`inputs/Robocon2027.xml` 加载及 `inputs/policy.onnx` / `inputs/xz2_him.onnx` 1000 次前向推理延迟，并将结果写入 [reports/env_verification.json](file:///home/tomato/code/robocon_quad_sim/reports/env_verification.json)。
-
----
-
-## 3. 原训练框架与 MuJoCo Sim2Sim 的关系及迁移说明
-
-根据对 `inputs/policy.onnx` 与 `inputs/xz2_him.onnx` 的解析（详见 [docs/PROJECT_ANALYSIS.md](file:///home/tomato/code/robocon_quad_sim/docs/PROJECT_ANALYSIS.md)）：
-- **上游训练环境**：策略由 `PyTorch 2.11.0` 导出，采用 **HIMLoco（Hybrid Internal Model）** 算法与 `mjlab` / `IsaacLab` 风格管理器导出格式（携带完整 `metadata_props` 与图内 `obs_normalizer`）。训练阶段在大规模 GPU 并行仿真器中完成，**本仓库不进行任何重新训练**，直接加载控制组导出的 ONNX 策略做前向推理。
-- **Sim2Sim 迁移对齐关键点**：
-  1. **归一化对齐**：图内已编译 `Max/Min` 裁剪与 `obs_normalizer`（`(obs - mean) / std`），且 `observation_terms_scale = [1,1,1,1,1,1,1]`，因此 MuJoCo 侧必须直接输入**原始物理量纲**（`rad/s`、`m/s`、`rad`），严禁重复乘以旧版 `0.25` / `0.05` 外部缩放因子；
-  2. **历史帧顺序对齐**：严格遵循 `frame_major_current_first`，最新帧置于 `obs_history[0, 0:47]`；
-  3. **关节映射对齐**：通过 `mj_name2id` 按 ONNX `joint_names`（顺时针 `FL, FR, RR, RL`，小腿关节名为 `*_shank_joint`）动态绑定 `qpos`、`qvel` 与 `<motor>` 执行器索引，消除不同仿真器默认关节重排（如 IsaacGym 按字典序重排 `FL, FR, RL, RR`）带来的错位隐患；
-  4. **执行器对齐**：在每个物理步（如 `500 Hz`）按 ONNX 内嵌的 $K_p = [32.5, 32.5, 35.5]$、$K_d = [1.9, 1.9, 1.8]$ 实时闭环计算关节 PD 力矩 $\tau = K_p(q_{\text{des}} - q) - K_d\dot{q}$ 驱动 MuJoCo 刚体动力学。
-
----
-
-## 4. 一键启动与常用命令
-
-### 4.1 接入控制组 `xz2` 机器人本体后的完整闭环运行
-
-将控制组提供的 `xz2` MJCF 模型及 `meshes/` 放入 `assets/robots/xz2/xz2.xml`（或通过 `--robot` 指定路径）后：
-
-```bash
-# 1. 启动 ROBOCON 2027 比赛场地 + MuJoCo 3D 交互窗口 + 键盘遥控 (W/S/A/D/Q/E/Space/R)
 ./run_sim.sh --scene robocon2027 --show-depth
-
-# 2. 在平地场景测试策略站立与指令跟踪
-./run_sim.sh --scene flat
-
-# 3. 叠加专项扩展地形（独木桥 / 斜坡 / 楼梯 / 梅花桩 / 跨栏）
-./run_sim.sh --scene flat --obstacles ramp,stairs,stepping_stones
-
-# 4. 切换对比另一份策略权重 xz2_him.onnx
-./run_sim.sh --onnx inputs/xz2_him.onnx --scene flat
-
-# 5. 无头模式（服务器 / CI / 自动化指标录制）
-./run_sim.sh --headless --scene flat --vx 0.5 --duration 8.0
 ```
 
-### 4.2 无需机器人本体的场地与独立前向深度相机测试模式
-
-在等待控制组提供 `xz2.xml` 本体期间，可直接使用 `--scene-only` 验证比赛场地组合、各扩展障碍地形、可配置前向深度相机渲染及 3D 点云反投影：
+默认使用 `inputs/policy.onnx`，从启动区 1 中心 (0,0,0.306) m 朝向 +X 站立。聚焦 MuJoCo 窗口，按 W/S 增减前向速度、A/D 增减横向速度、Q/E 增减左转角速度。松开保持，Space 清零指令，R 重置。关闭 Viewer 退出。交互模式按墙钟节拍尝试 50 Hz，不保证实时性。无 DISPLAY 时脚本自动切换为无头模式。
 
 ```bash
-# 在 ROBOCON 2027 赛场采集 RGB-D 伪彩图与机体系 3D 点云
-./run_sim.sh --scene-only --scene robocon2027 --cam-width 320 --cam-height 240 --cam-pitch 25
-
-# 自定义相机分辨率（如 C 方案 64x64）、安装高度与 FOV
-./run_sim.sh --scene-only --scene stepping_stones --cam-width 64 --cam-height 64 --cam-mount-z 0.15 --cam-fovy 58
+# 平地，2 秒内从初始状态直接给前进指令
+./run_sim.sh --scene flat --headless --duration 2 --vx 0.4
+# 与原生 10 秒基准对照，跳过相机
+./run_sim.sh --headless --duration 10 --vx 0.4 --no-camera
+# 显式切换另一份 ONNX
+./run_sim.sh --headless --duration 10 --vx 0.4 --onnx inputs/xz2_him.onnx
+# 无机器人场地预览，可单独使用
+./run_sim.sh --scene-only --scene stairs --cam-width 64 --cam-height 64
+# 独立调整视觉参数
+./run_sim.sh --headless --scene flat --obstacles ramp,stairs --cam-pitch 30 --cam-mount-z 0.09 --cam-fovy 65
 ```
 
-### 4.3 运行自动化单元测试与验收自测套件
+无头默认 6 个仿真秒，时长四舍五入至控制周期，至少 1 步。默认写入 `reports/latest_run/`，可用 `--output-dir` 分开各次结果。闭环生成 run_summary.json，有图像时保存最后一帧 headless_rgbd_last.png。纯场地模式保存 RGB-D 和机身系点云。用 `./run_sim.sh --help` 查看全部参数。
+
+## 在新工作区重建
+
+1. 保留 inputs 内三份文件。third_party 被 Git 忽略，**新克隆需另取机器人资产**。下面脚本只在目标目录不存在时获取并切到指定的上游提交，已有目录只校验版本。
 
 ```bash
-# 运行模块契约单元测试
-env -u PYTHONPATH PYTHONNOUSERSITE=1 \
-  /home/tomato/miniconda3/envs/robocon_quad_sim/bin/pytest -v
-
-# 运行脚本化自测并输出日志、截图与指标到 reports/
-env -u PYTHONPATH PYTHONNOUSERSITE=1 MUJOCO_GL=egl \
-  /home/tomato/miniconda3/envs/robocon_quad_sim/bin/python scripts/run_self_test.py
+REF=third_party/Nazarite-mjlab
+REV=bbb06a39685ef08670da1c658ae3b29e795f38b7
+if [ ! -d "$REF" ]; then
+  git clone --no-checkout https://github.com/HAOZI2007/Nazarite-mjlab.git "$REF" &&
+    git -C "$REF" checkout --detach "$REV"
+fi
+git -C "$REF" rev-parse HEAD
+test "$(git -C "$REF" rev-parse HEAD)" = "$REV"
+git -C "$REF" status --short
+sha256sum inputs/*
 ```
+
+2. 仅在还没有该环境时执行创建。environment.yml 和 requirements.txt 均固定直接依赖版本，二选一即可。本机复用了已建环境，实际版本、GPU 和导入状态见[验证输出](reports/env_verification.json)，未在另一台空白主机重建。
+
+```bash
+unset PYTHONPATH
+export PYTHONNOUSERSITE=1
+"$HOME/miniconda3/bin/conda" env create -f environment.yml
+```
+
+也可在独立的 Python 3.10.22 环境内执行 `python -m pip install -r requirements.txt`，并设置 `QUAD_SIM_PYTHON` 为该环境解释器的绝对路径。启动器默认调用 `$HOME/miniconda3/envs/robocon_quad_sim/bin/python`。verify_env.py 专门核验本机约定的环境名和 sm_120 支持。无需修改系统 Python、ROS 2、驱动或 CUDA。PyTorch 使用 cu128 wheel，应用策略推理采用 CPUExecutionProvider。EGL 负责离屏渲染。
+
+## 复现验收
+
+在同一 Bash 会话依次执行。复测会更新 reports 下同名证据，运行时间和推理耗时可能变化。
+
+```bash
+unset PYTHONPATH
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+PY="$HOME/miniconda3/envs/robocon_quad_sim/bin/python"
+TRAIN="$PWD/third_party/Nazarite-mjlab/Train/Nazarite"
+"$PY" -m pip check
+MUJOCO_GL=egl "$PY" scripts/analyze_inputs.py
+MUJOCO_GL=egl "$PY" scripts/verify_env.py
+set -o pipefail
+for policy in policy xz2_him; do
+  PYTHONPATH="$TRAIN" MUJOCO_GL=egl "$PY" -m sim2sim.xz2.him.main \
+    --headless --scene inputs/Robocon2027.xml --policy "inputs/$policy.onnx" --duration 10 --vx 0.4
+done 2>&1 | tee reports/native_sim2sim.log
+./run_sim.sh --headless --duration 10 --vx 0.4 --no-camera | tee reports/cli_reference.json
+MUJOCO_GL=egl "$PY" -m pytest -q --tb=short | tee reports/pytest.log
+MUJOCO_GL=egl "$PY" scripts/run_self_test.py
+git diff --exit-code -- inputs
+git -C "$TRAIN" status --short
+```
+
+控制组原生部署入口可直接使用显式 ONNX，无需启动训练框架。自测脚本输出两份逐拍 CSV、机器可读报告、相机样本、截图、同步视频和控制曲线。平地 36 秒，比赛场地 18 秒。工况与判据详见 [TEST_REPORT.md](TEST_REPORT.md)。
+
+可选窗口检查使用本机现有的 Xvfb、xdotool 和 GLFW，在单独的虚拟显示器发送按键，检查日志中八个绑定。
+
+```bash
+scripts/check_viewer.sh 2>&1 | tee reports/viewer.log
+for key in W S A D Q E Space R; do grep -F "[KEY $key]" reports/viewer.log; done
+```
+
+以下是单独的上游附加检查。当前快照缺训练日志，预期返回非零，详见[上游输出](reports/upstream_tests.log)。不要自行生成缺失的训练配置。
+
+```bash
+PYTHONPATH="$TRAIN" MUJOCO_GL=egl "$PY" -m pytest -p no:cacheprovider -q -rs --tb=short \
+  "$TRAIN"/sim2sim/tests/{test_keyboard,test_xz2_him}.py 2>&1 | tee reports/upstream_tests.log
+```
+
+## 常见问题
+
+- 缺少 xz2.xml 或 STL 时核对上游提交及 `Train/Nazarite/MJCF-Manager/Robots/XZ2/xmls/meshes`。不要替换成其他型号或反向关节模型。
+- MuJoCo 3.17.0 提示空前缀可能影响模型另存。原生和本项目均为保留关节名而在内存中组合，不使用另存的合并 MJCF。该编译提示可出现在 MUJOCO_LOG.TXT，和数值发散警告分别记录。
+- 使用图形桌面时若会话此前设置了 EGL，可运行 `MUJOCO_GL=glfw ./run_sim.sh --show-depth`。无图形桌面请使用 --headless。仅需物理控制时可加 --no-camera。
+- 详细接口参见[运动控制](docs/CONTROL_API.md)和[相机](docs/CAMERA_API.md)。A 方案没有视觉定位或深度策略输入。

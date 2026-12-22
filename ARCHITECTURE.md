@@ -1,96 +1,71 @@
-# 系统架构设计文档 (`ARCHITECTURE.md`)
+# XZ2 Sim2Sim 架构
 
-本文档说明 ROBOCON 四足机器人强化学习运动控制 MuJoCo Sim2Sim 部署系统（A 方案）的模块划分、控制闭环数据流、视觉与真值解耦隔离设计，以及当前问题与后续演进建议。
+## 数据流
 
----
-
-## 1. 总体分层架构
-
-系统遵循**“只读保护上游资产、控制与视觉严格解耦、真值仅限评估隔离、机器人与场地独立组合”**四大原则：
-
-```mermaid
-flowchart TD
-    subgraph ReadonlyInputs["只读原始输入 (inputs/)"]
-        ONNX["policy.onnx / xz2_him.onnx\n(内嵌 20 项 metadata + obs_normalizer)"]
-        ARENA["Robocon2027.xml\n(1084 个赛场几何体，无机器人)"]
-    end
-
-    subgraph SceneLayer["独立场地与本体组合层 (quad_sim.scene_manager)"]
-        FLAT["assets/scenes/flat_ground.xml"]
-        EXT["扩展地形注册表\n独木桥 / 斜坡 / 楼梯 / 梅花桩 / 跨栏"]
-        ROBOT["assets/robots/xz2/xz2.xml\n(独立机器人本体模型)"]
-        COMP["SceneComposer\n(内存无损合并 MJCF + 动态挂载前向相机)"]
-    end
-
-    subgraph ControlLoop["RL 运动控制闭环 (A 方案，50 Hz 策略 + 500 Hz PD)"]
-        CTRL["MotionController & KeyboardTeleop\nset_command(vx, vy, wz) | W/S/A/D/Q/E/Space/R"]
-        IMU["ImuReader\n(角速度 ω_B + 重力投影 g_B，同步时间戳)"]
-        POL["HIMLocoPolicy\n(6×47 帧主序缓存 -> ONNX 推理 -> 期望关节角)"]
-        PD["关节名对齐 PD 力矩控制器\nτ = Kp(q_des - q) - Kd·dq"]
-        MJ["MuJoCo 物理引擎 (mj_step)"]
-    end
-
-    subgraph VisionEval["独立解耦视觉与离线评估层 (quad_sim.vision)"]
-        CAM["ForwardDepthCamera\n(RGB + 米制深度 + 内外参 + 3D 点云 + 64×64 C方案预留)"]
-        GT["GroundTruthEvaluator\n(FOR_EVALUATION_ONLY=True，显式构造门禁隔离)"]
-    end
-
-    ARENA --> COMP
-    FLAT --> COMP
-    EXT --> COMP
-    ROBOT --> COMP
-    COMP --> MJ
-
-    ONNX --> POL
-    CTRL -->|"twist (vx, vy, wz)"| POL
-    MJ -->|"关节 q, dq"| POL
-    MJ --> IMU -->|"ω_B, g_B"| POL
-    POL -->|"q_target [12]"| PD -->|"关节力矩 ctrl"| MJ
-
-    MJ -->|"时间同步采样"| CAM
-    MJ -.->|"仅限自测报告统计"| GT
+```text
+Python set_command / Viewer 键盘
+            ↓
+  MotionController ─────→ 机体系 twist
+                             ↓
+IMU 角速度、投影重力、关节反馈、相位、上一动作
+                             ↓
+                  6 × 47 历史观测
+                             ↓
+               ONNX Runtime CPU 推理
+                             ↓
+           12 维动作 × 0.25 + 伺服偏置
+                             ↓
+        MuJoCo 内置位置伺服 → 4 次 mj_step
+                             ↓
+             更新主状态，供下一次控制
+                             └─→ 独立 MjData 副本 → mj_forward
+                                     ├─ IMU / RGB-D / 点云
+                                     └─ 真值评估 / 记录 / 可视化
 ```
 
----
+## 代码和边界
 
-## 2. 核心模块职责说明
+| 位置 | 责任 |
+|---|---|
+| inputs/ | 只读比赛场地与两份 ONNX，默认 policy.onnx |
+| third_party/Nazarite-mjlab/ | 固定上游版本。运行时读取 XZ2 的 XML 和 STL，只有对照测试导入原生 Python 仿真模块 |
+| configs/ | 独立维护 XZ2 部署参数和相机参数 |
+| assets/scenes/flat_ground.xml | 独立平地 |
+| quad_sim/scene_manager.py | 用 MjSpec 在内存组合地形、机器人、执行器和相机 |
+| quad_sim/control.py | 线程安全的速度指令、键盘步进和复位请求 |
+| quad_sim/policy.py | 检查 XZ2 HIM 元数据及输入输出类型，构建相位与历史，执行推理 |
+| quad_sim/runner.py | reset、按名字绑定关节和执行器、控制周期、遥测、Viewer |
+| quad_sim/vision.py | 针孔相机、深度反投影、IMU、只供评估的真值读取器 |
+| scripts/、tests/、reports/ | 启动、配置与环境分析、对照试验和证据 |
 
-| 模块文件 | 核心类 / 函数 | 设计职责与边界 |
-|---|---|---|
-| [quad_sim/policy.py](file:///home/tomato/code/robocon_quad_sim/quad_sim/policy.py) | `OnnxPolicyMetadata`, `FrameMajorHistoryBuffer`, `GaitPhaseClock`, `HIMLocoPolicy` | 直接从 ONNX `metadata_props` 解析关节名、$K_p/K_d$、默认关节角、动作缩放与历史切片；维护 `6×47` 帧主序缓冲并执行 CPU 低延迟（`< 0.05 ms`）推理 |
-| [quad_sim/control.py](file:///home/tomato/code/robocon_quad_sim/quad_sim/control.py) | `MotionController`, `KeyboardTeleop` | 提供线程安全 `set_command(vx, vy, wz)` 接口（含死区过滤、有限值校验与范围限幅），并适配 `W/S/A/D/Q/E/Space/R` 键盘控制 |
-| [quad_sim/vision.py](file:///home/tomato/code/robocon_quad_sim/quad_sim/vision.py) | `ForwardDepthCamera`, `ImuReader`, `GroundTruthEvaluator` | 独立离屏渲染 RGB 与米制深度、计算精确内外参、支持在线调参、伪彩可视化与相机系/机体系 3D 点云转换；通过构造门禁隔离真值评估器 |
-| [quad_sim/scene_manager.py](file:///home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py) | `SceneComposer`, `TERRAIN_EXTENSION_REGISTRY` | 将只读场地与机器人 MJCF 在内存中无损组合，重写相对网格路径，并提供 5 类专项越障地形扩展位 |
-| [quad_sim/runner.py](file:///home/tomato/code/robocon_quad_sim/quad_sim/runner.py) | `MuJoCoSim2SimRunner` | 串联策略分频推理、高频 PD 力矩闭环、`mj_step` 物理推进、数值发散检测以及时间同步相机采样 |
+## 闭环时序
 
----
+训练端 mjlab 使用 MuJoCo-Warp。部署参照 `Train/Nazarite/sim2sim/xz2/him/main.py`，使用原生 MuJoCo 和导出策略。对照对象是该提交的 XZ2IO、HIMObservationBuilder 和 HIMPolicy。没有复现训练期间的并行环境、随机化、课程、观测或执行器随机延迟，也不运行训练用 critic。
 
-## 3. 安全红线与物理一致性保障
+1. 组合时保留本体的质量、惯性、碰撞及关节轴向、物理限位，按原生 XZ2IO 在内存替换 MJCF 默认伺服。顺序为 FL、FR、RR、RL，各腿 hip、thigh、shank。按名字分别解析 qpos、qvel 和 actuator 地址。原生位置执行器使用固定增益与仿射偏置，等效力矩为 `clip(Kp*(q_target-q)-Kd*dq, -31.7, 31.7)` N·m。按原模型交给物理求解器处理关节限位。
+2. 仅初始化或重置时设置出生位置、姿态、关节角和初始 ctrl。清空 6 帧历史及上一动作。每个控制步先采样指令、imu_ang_vel、机体系重力投影、关节位置和速度，形成 47 维 float32 帧。相对角先用 MuJoCo 双精度关节角减 DEFAULT_Q 再转 float32。首帧复制六次，之后最新帧在前。静止时相位输出为零，内部时钟仍按 0.6 秒周期推进。
+3. ONNX 内部裁剪、归一化并输出动作。下一帧历史保存缩放前的裁剪动作。目标角使用含静态预补偿的 ACTION_OFFSET，与观测使用的 DEFAULT_Q 分开。每 20 ms 推理一次，目标保持 4 个 5 ms 物理步。每个物理步检查有限性和 MuJoCo 警告。正常行走只写 ctrl，状态由 mj_step 推进。
+4. MuJoCo 的 mj_step 在积分前计算传感器值。为复现原生行为，策略使用该缓存的陀螺仪和当前基座四元数投影出的重力方向。只将重力投影提供给网络，不传世界位置、完整姿态或真实线速度。对外遥测在积分后的独立副本上调用 mj_forward，保持 IMU、相机和评估状态同拍，避免改写主仿真的传感器缓存或求解器状态。
+5. 评估器独立读取位姿及机体系速度，用于日志、测试指标、跟随视图。显式 purpose 检查和可关闭开关表明使用边界，Python 对象本身不提供权限隔离。命令和策略不依赖评估值。启用图像时渲染和物理在同一线程顺序执行，渲染成本可能降低墙钟速度，仿真时间步不变。
 
-1. **纯物理引擎驱动，禁止改位姿伪造行走**：
-   - 在 `MuJoCoSim2SimRunner.step_physics()` 全链路中，仅向 `mj_data.ctrl` 写入 12 路关节 PD 力矩并调用 `mujoco.mj_step()`；`qpos` 仅在 `reset()` 初始化出生姿态时赋值。
-2. **严禁连接真实机器人或发送硬件指令**：
-   - 代码库零导入任何串口（`serial`）、CAN 总线（`can`）、电机驱动或厂商实机 SDK（已纳入 `tests/test_quad_sim.py::test_zero_real_robot_hardware_imports` AST 静态扫描测试强制守护）。
-3. **Ground Truth 严格隔离**：
-   - `HIMLocoPolicy` 仅接收机载 IMU 角速度、重力方向投影、关节编码器角度/角速度与控制指令，完全不接触世界坐标或世界线速度；`GroundTruthEvaluator` 要求显式传入 `purpose="evaluation_only"`，否则直接拒绝构造。
+[完整参数、数值和依据](docs/PROJECT_ANALYSIS.md) · [控制接口](docs/CONTROL_API.md) · [相机接口](docs/CAMERA_API.md)
 
----
+## 场地管理
 
-## 4. 当前已知问题与后续演进建议
+`--scene` 支持 flat、robocon2027、独木桥 narrow_bridge、斜坡 ramp、楼梯 stairs、梅花桩 stepping_stones、跨栏 hurdles 或自定义场地 XML。建议使用静态场地，提供 z=0 的无障碍出生区，避免与机器人命名冲突。地形扩展示例的几何尺寸用于接口测试，未标定为完整比赛设施。
 
-### 4.1 当前问题（阻塞项与待确认参数）
+```python
+from quad_sim import MuJoCoSim2SimRunner
 
-1. **缺失 `xz2`（行者二代）机器人本体 MJCF/URDF 及网格文件**：
-   - `inputs/` 中仅给出了场地 `Robocon2027.xml` 与策略 `policy.onnx` / `xz2_him.onnx`。策略元数据要求 12 个驱动关节名为 `FL/FR/RR/RL_{hip,thigh,shank}_joint` 且默认站立角为 `[0.000, 0.978, -1.849/-1.837/-1.841]`。
-   - 本机已有仓库中的旧版 `dog_robocon.xml`（`*_calf_joint`、左右腿轴向相反、`Kp=40`）与 `proof-loco-main.zip`（标准 Unitree Go2）均非 `xz2` 本体。遵循“绝不伪造参数”原则，待控制组提供 `xz2` 本体文件后放入 `assets/robots/xz2/` 即可立即运行完整机器人闭环测试。
-2. **ONNX 未嵌入的三项训练运行时超参数待核实**：
-   - 物理步长 `timestep` 与 `control_decimation`（当前默认配置为 `0.002 s × 10 = 50 Hz`）；
-   - 单帧观测 `[9:11]` 的 2 维 `phase` 时钟周期 `period_s` 及静止时是否冻结/置零；
-   - `twist` 指令 `(vx, vy, wz)` 训练采样精确上下限。
+sim = MuJoCoSim2SimRunner(
+    onnx_path="inputs/policy.onnx", scene="flat",
+    extra_obstacles=[("stairs", (1.5, 0., 0.)), ("ramp", (1.5, 2., 0.))],
+    enable_camera=False,
+)
+try:
+    sim.step_control()
+finally:
+    sim.close()
+```
 
-### 4.2 后续演进建议（从 A 方案平滑升级至 B / C 方案）
-
-1. **对接本机视觉组 ROS 2 高程图 / 深度流水线（B 方案）**：
-   - 可在独立桥接脚本中把 `ForwardDepthCamera.capture()` 输出的 `depth_m`、`intrinsics.K` 与 `ImuReader` 输出封装为 ROS 2 `sensor_msgs/Image`、`CameraInfo` 和 `Imu` 话题，直接无缝接入本机已有的 `/home/tomato/code/gouzi_dev/d435i_depth` 或 `/home/tomato/code/local_heightmap` 进行仿真感知联调。
-2. **平滑升级端到端视觉策略（C 方案）**：
-   - `ForwardDepthCamera` 已内置 `frame.depth_64x64_c_scheme`（`64×64` 米制深度重采样出口）与在线 `reconfigure()` 接口；后续控制组导出带视觉编码器的 C 方案 ONNX 模型后，仅需新增一个 `VisionPolicyAdapter` 将 `frame.depth_64x64_c_scheme` 送入视觉分支，无需改动底层物理运行器、场地管理器与控制接口。
+新增地形时可用 `quad_sim.scene_manager.register_terrain_extension(name, builder_fn)` 注册函数。builder_fn 接收 ElementTree 的 worldbody 和 (x,y,z) 原点，在其下添加静态 body/geom，弧度制。每个扩展以独立前缀 attach，可以重复实例化。场地文件直接从原路径解析以保留资源相对路径。机器人作为单独的 MjSpec 挂接，运行器 reset 时设置初始位姿。--scene-only 只添加固定相机架，预览与真实闭环证据分开。

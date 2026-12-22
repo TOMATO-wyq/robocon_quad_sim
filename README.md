@@ -1,32 +1,16 @@
-# ROBOCON 四足机器人强化学习运动控制 MuJoCo Sim2Sim 部署（A 方案）
+# ROBOCON XZ2 四足机器人 · MuJoCo Sim2Sim
 
-独立开发的 ROBOCON 2027 四足机器人强化学习策略 MuJoCo 物理仿真部署系统，实现**机器人本体与场地模型独立组合、HIMLoco ONNX 策略精确契约对齐、标准速度控制与键盘交互接口、以及与 RL 控制完全解耦的可配置前向深度相机模块**。
+A 方案用 `inputs/policy.onnx` 在 XZ2 的 MuJoCo 本体模型上执行 50 Hz 闭环速度控制。RGB-D 由独立的仿真相机采集。无实机连接，无重新训练。
 
-> **只读约束**：`inputs/` 目录保存控制组原始文件（`Robocon2027.xml`、`policy.onnx`、`xz2_him.onnx`），全程严格只读，零修改。
-
----
-
-## 核心文档导航
-
-- **部署与一键启动指南**：[DEPLOY.md](file:///home/tomato/code/robocon_quad_sim/DEPLOY.md)
-- **系统架构与演进设计**：[ARCHITECTURE.md](file:///home/tomato/code/robocon_quad_sim/ARCHITECTURE.md)
-- **实测验收报告（已验证 / 未验证清单）**：[TEST_REPORT.md](file:///home/tomato/code/robocon_quad_sim/TEST_REPORT.md)
-- **主机检测、场地与双 ONNX 深度对比分析**：[docs/PROJECT_ANALYSIS.md](file:///home/tomato/code/robocon_quad_sim/docs/PROJECT_ANALYSIS.md)
-- **运动控制 API 与键盘映射说明**：[docs/CONTROL_API.md](file:///home/tomato/code/robocon_quad_sim/docs/CONTROL_API.md)
-- **独立前向深度相机、IMU 与真值隔离接口说明**：[docs/CAMERA_API.md](file:///home/tomato/code/robocon_quad_sim/docs/CAMERA_API.md)
-
----
-
-## 快速使用
+本机已准备独立 Conda 环境和控制组仓库。新工作区先按 [DEPLOY.md](DEPLOY.md) 获取固定版本的机器人模型。
 
 ```bash
-# 1. 环境与 GPU (RTX 5060 sm_120) / MuJoCo / ONNX 验证
-env -u PYTHONPATH PYTHONNOUSERSITE=1 MUJOCO_GL=egl \
-  /home/tomato/miniconda3/envs/robocon_quad_sim/bin/python scripts/verify_env.py
-
-# 2. 比赛场地 + 前向深度相机预览（无需机器人本体即可运行）
-./run_sim.sh --scene-only --scene robocon2027
-
-# 3. 放入控制组提供的 assets/robots/xz2/xz2.xml 后一键启动完整物理闭环与键盘遥控
 ./run_sim.sh --scene robocon2027 --show-depth
+./run_sim.sh --scene flat --headless --duration 6 --vx 0.4
 ```
+
+聚焦 MuJoCo 窗口后，W/S、A/D、Q/E 分别增减前向、横向和转向指令。松开保持，Space 清零，R 重置。
+
+[实测结果和限制](TEST_REPORT.md) · [仿真录像](reports/videos/robocon2027_rgbd_preview.mp4) · [架构](ARCHITECTURE.md) · [参数来源](docs/PROJECT_ANALYSIS.md) · [控制 API](docs/CONTROL_API.md) · [相机 API](docs/CAMERA_API.md)
+
+![实测赛场行走及同步 RGB-D](reports/screenshots/xz2_forward.png)
