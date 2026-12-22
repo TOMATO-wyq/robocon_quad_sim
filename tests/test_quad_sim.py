@@ -293,3 +293,51 @@ def test_reset_clears_state_and_small_command_preserved():
         assert not runner.controller.get_command_array().any()
     finally:
         runner.close()
+
+
+def test_moving_rgbd_imu_and_ground_truth_sync():
+    sim = MuJoCoSim2SimRunner(onnx_path=POLICY_ONNX, scene="flat",
+                              camera_cfg=CameraConfig(width=160, height=120, fps=30))
+    try:
+        sim.set_command(.45, .05, .1)
+        images = 0
+        for _ in range(50):
+            t = sim.step_control()
+            gt = t.gt_eval
+            assert t.imu.sim_time_s == gt.sim_time_s == t.sim_time_s
+            np.testing.assert_allclose(t.imu.quat_wxyz, gt.quat_world_wxyz, atol=1e-10)
+            np.testing.assert_allclose(t.imu.ang_vel_body_rad_s, gt.ang_vel_body_rad_s, atol=1e-10)
+            f = t.camera_frame
+            if f is None:
+                continue
+            assert f.sim_time_s == t.sim_time_s
+            assert f.step_index == t.imu.step_index == gt.step_index == t.physics_step
+            images += 1
+            points = sim.camera.depth_to_pointcloud(f, stride=4)
+            assert len(points) > 100
+            # 仅在测试中利用真值将机身点云变换至世界系，地面应落在 z=0。
+            rotation = np.empty(9)
+            mujoco.mju_quat2Mat(rotation, gt.quat_world_wxyz)
+            z = points @ rotation.reshape(3, 3)[2] + gt.pos_world_m[2]
+            assert np.max(np.abs(z)) < 1e-3
+        assert images == 30
+    finally:
+        sim.close()
+
+
+def test_sensor_and_eval_toggle_preserves_control():
+    a = MuJoCoSim2SimRunner(onnx_path=POLICY_ONNX, scene="flat", enable_camera=False,
+                            enable_gt_evaluation=False)
+    b = MuJoCoSim2SimRunner(onnx_path=POLICY_ONNX, scene="flat")
+    try:
+        for sim in (a, b):
+            sim.set_command(.4, .2, -.2)
+        for i in range(50):
+            t = a.step_control()
+            assert t.gt_eval is t.camera_frame is None
+            assert (b.step_control().camera_frame is not None) == (i % 2 == 1)
+            np.testing.assert_array_equal(a.data.qpos, b.data.qpos)
+            np.testing.assert_array_equal(a.data.qvel, b.data.qvel)
+    finally:
+        a.close()
+        b.close()

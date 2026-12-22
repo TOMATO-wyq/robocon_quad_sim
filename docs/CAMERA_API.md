@@ -1,71 +1,39 @@
-# 独立视觉与传感器接口说明 (`quad_sim.vision`)
+# 前向 RGB-D、IMU 与评估接口
 
-本模块与 RL 运动控制回路**完全解耦**（A 方案策略仅读取本体感知，绝不将深度图送入 `policy.onnx`），为上层视觉感知、局部高程图、越障规划以及未来 C 方案（`64×64` 深度图端到端策略）提供标准化仿真传感器接口。源码位于 [quad_sim/vision.py](file:///home/tomato/code/robocon_quad_sim/quad_sim/vision.py)，默认配置位于 [configs/camera_d435i.yaml](file:///home/tomato/code/robocon_quad_sim/configs/camera_d435i.yaml)。
-
----
-
-## 1. 坐标系约定与内外参定义
-
-1. **机器人机体系（Body Frame `B`）**：原点位于机器人浮动基座中心，`+X` 朝前、`+Y` 朝左、`+Z` 朝上。
-2. **相机光学系（Camera Optical Frame `O`）**：严格遵循 OpenCV / ROS `camera_depth_optical_frame` 标准，`+X` 朝图像右侧（列 `u` 递增）、`+Y` 朝图像下方（行 `v` 递增）、`+Z` 沿镜头光轴朝前。
-3. **相对机身外参 `CameraExtrinsics`**：
-   - `mount_pos_body_m = (x, y, z)`：镜头光心在机体系下的安装位置（单位 `m`），其中 `z`（`extrinsics.mount_height_m`）即为相对机身参考点的**安装高度**；
-   - `roll_deg`, `pitch_down_deg`, `yaw_deg`：相对水平前视方向的安装姿态角（`pitch_down_deg > 0` 表示镜头向下俯视地面）；
-   - `T_body_optical`（`4×4 float64`）：满足 $p_{\text{body}} = T_{\text{body}\leftarrow\text{optical}} \, p_{\text{optical}}$。
-4. **针孔相机内参 `CameraIntrinsics`**：
-   - 由图像宽高 `(width, height)` 与垂直视场角 `fovy_deg` 精确导出正方形像素焦距 $f_x = f_y = \frac{H/2}{\tan(\text{fovy}/2)}$，主点 $(c_x, c_y) = (\frac{W-1}{2}, \frac{H-1}{2})$，以及 $3\times 3$ 矩阵 `intrinsics.K`。
-
----
-
-## 2. 前向深度相机 API 使用示例
+`configs/camera_d435i.yaml` 配置虚拟针孔相机。默认 320×240、垂直视场 58°、量程 0.10–3.50 m、25 Hz，相对 base_link 的光心位置 (0.24, 0, 0.06) m，下俯 22°。这些是应用选值，未模拟 D435i 的标定、双目噪声、延迟或畸变。XYZ 分别向前、向左、向上。安装高度相对机身原点，非离地高度。
 
 ```python
-from quad_sim.vision import CameraConfig, ForwardDepthCamera
+from quad_sim import CameraConfig, MuJoCoSim2SimRunner
 
-# 1. 从 YAML 加载配置（或直接构造 CameraConfig）
-cam_cfg = CameraConfig.from_yaml("configs/camera_d435i.yaml")
-camera = ForwardDepthCamera(mj_model, cam_cfg)
-
-# 2. 与物理引擎当前时刻同步采集 RGB + 米制深度
-frame = camera.capture(mj_data, step_index=step)
-rgb = frame.rgb              # uint8 [H, W, 3], RGB
-depth_m = frame.depth_m      # float32 [H, W], 单位: 米 (m)，超量程像素严格为 NaN
-K = frame.intrinsics.K       # float64 [3, 3] 内参矩阵
-T_bo = frame.T_body_optical  # float64 [4, 4] 相对机身外参
-t_sim = frame.sim_time_s     # float, 与 mj_data.time 完全一致的仿真时间戳
-
-# 3. 深度伪彩色可视化与实时窗口显示
-depth_color = camera.colorize_depth(frame)      # uint8 [H, W, 3]
-rgbd_panel = camera.make_rgbd_panel(frame)      # uint8 [H, 2*W, 3] 左RGB+右深度
-# camera.show_realtime_window(frame)            # 桌面环境下实时弹窗预览
-
-# 4. 米制深度图反投影为 3D 点云（支持 "optical" 相机系或 "body" 机体系）
-pcd_optical = camera.depth_to_pointcloud(frame, target_frame="optical")             # float32 [N, 3]
-pcd_body_rgb = camera.depth_to_pointcloud(frame, target_frame="body", with_rgb=True)# float32 [N, 6]
-
-# 5. 运行时在线重配置分辨率、安装高度、俯仰角与 FOV（无需重新编译 XML）
-camera.reconfigure(width=64, height=64, fovy_deg=58.0, mount_height_m=0.12, pitch_down_deg=30.0)
+cfg = CameraConfig.from_yaml("configs/camera_d435i.yaml")
+sim = MuJoCoSim2SimRunner(onnx_path="inputs/policy.onnx", camera_cfg=cfg,
+                           enable_gt_evaluation=False)
+try:
+    sim.set_command(0.4, 0, 0)
+    for i in range(100):
+        if i == 50:
+            sim.camera.reconfigure(width=160, height=120, mount_height_m=0.09,
+                                   pitch_down_deg=30, fovy_deg=65)
+        t = sim.step_control()
+        imu = t.imu
+        frame = t.camera_frame
+        if frame is None:
+            continue
+        assert frame.sim_time_s == imu.sim_time_s
+        rgb, depth = frame.rgb, frame.depth_m
+        K, T = frame.intrinsics.K, frame.T_body_optical
+        points = sim.camera.depth_to_pointcloud(frame, target_frame="body",
+                                                 stride=2, with_rgb=True)
+        panel = sim.camera.make_rgbd_panel(frame)
+        # 有图形桌面时可调用 sim.camera.show_realtime_window(frame)
+finally:
+    sim.close()
 ```
 
-> **面向 C 方案的扩展预留**：当 `c_scheme_enabled=True` 时，`frame.depth_64x64_c_scheme` 会同步产出 `float32 [64, 64]` 的紧凑截断米制深度图；在当前 A 方案中该字段仅供感知调试与下游接口预对齐，**不会输入运动控制策略网络**。
+## 数据约定
 
----
-
-## 3. 机载 IMU 与时间戳同步接口
-
-`ImuReader` 从机器人基座 `imu` 站点同步读取：
-- `imu.sim_time_s`：物理引擎精确仿真时间 `mj_data.time`（与同一步 `CameraFrame.sim_time_s` 零误差同步）；
-- `imu.ang_vel_body_rad_s`：机体系三轴角速度 $(\omega_x, \omega_y, \omega_z)$ (`rad/s`)；
-- `imu.lin_acc_body_m_s2`：机体系三轴比力加速度 (`m/s²`)；
-- `imu.quat_wxyz` 与 `imu.projected_gravity_body`：姿态四元数及机体系重力单位投影向量。
-
----
-
-## 4. Ground Truth 位姿读取与严格隔离规范
-
-> **安全与架构红线**：`GroundTruthEvaluator` 获取的世界系三维坐标 `pos_world_m`、欧拉角 `rpy_rad` 及真实机身线速度 `lin_vel_body_m_s` **仅允许用于离线验收报告与速度跟踪误差评估**，严禁接入视觉定位（SLAM/里程计）、状态估计或 RL 策略观测/控制指令生成！
-
-代码层实施了三重强隔离措施：
-1. **构造门禁**：实例化 `GroundTruthEvaluator(mj_model, base_name, purpose="evaluation_only")` 必须显式传入关键字参数 `purpose="evaluation_only"`，传入任何其他用途字符串直接抛出 `PermissionError`；
-2. **数据标记**：返回的 `GroundTruthEvalSnapshot` 带有只读常量 `FOR_EVALUATION_ONLY = True`；
-3. **单向依赖**：`quad_sim/policy.py` 与 `quad_sim/control.py` 不持有 `GroundTruthEvaluator` 的任何引用或参数入口。
+- 每次 step_control 推进 4 个物理子步。sim_time_s 是仿真秒，step_index 对应 physics_step，重置后重新计数。相机在控制边界按累计目标帧数采样，默认第 2、4、6…步出图。非整除频率存在一个控制周期以内的采样量化，最高 50 Hz。capture_camera_override=True/False 只强制本次采集或跳过，不改变时钟。
+- RGB 为 uint8 [H,W,3]。depth_raw_m 是 MuJoCo 光轴深度，depth_m 为 float32 [H,W]，超范围或无效像素置 NaN，由 valid_mask 标识。depth_64x64_c_scheme 默认将原始深度截断到 0.10–2.00 m 再面积重采样，仅预览。A 方案网络不读取任何图像。
+- fx=fy=H/(2 tan(fovy/2))，cx=(W-1)/2，cy=(H-1)/2。光学系 X 向右、Y 向下、Z 向前。点坐标为 ((u-cx)Z/fx, (v-cy)Z/fy, Z)。T_body_optical 将该齐次点转换至机身系。安装旋转使用 Rz(yaw) Ry(pitch_down) Rx(roll) 再乘固定光学轴变换。点云只保留有效像素，target_frame 可为 optical 或 body，返回 float32 [N,3]，开启颜色后为 [N,6]，后三列 RGB 在 [0,1]。
+- IMU 每控制步读取 imu_ang_vel、imu_acc、imu_quat。ang_vel_body_rad_s 为三轴角速度，lin_acc_body_m_s2 为比力，quat_wxyz 为姿态，projected_gravity_body 为重力单位向量的机体系投影。直接调用相机时须保证传入数据已在采样状态做过 mj_forward，运行器为此维护独立副本。
+- 如需评估，可启用 enable_gt_evaluation（默认开启）。t.gt_eval 包含 pos_world_m、quat_world_wxyz、rpy_rad、lin_vel_world_m_s、lin_vel_body_m_s 和 ang_vel_body_rad_s。直接构造 GroundTruthEvaluator 须给 purpose="evaluation_only"。**仅评估和展示可用，不得接入视觉定位、状态估计、策略或指令生成。** 关闭后 t.gt_eval 为 None。

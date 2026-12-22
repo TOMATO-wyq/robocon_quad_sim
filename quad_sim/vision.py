@@ -7,7 +7,7 @@
    - 米制光轴深度图输出 (float32 [H, W]，单位 m，超量程严格置 NaN)
    - 精确针孔相机内参 K 与水平/垂直 FOV 计算
    - 相对机身 6-DoF 外参 (T_body_optical，支持安装位置/高度、俯仰角、FOV、分辨率配置与在线重配)
-   - 深度实时伪彩可视化 (colorize_depth / show_realtime_preview)
+   - 深度实时伪彩可视化 (colorize_depth / show_realtime_window)
    - 深度转 3D 点云 (支持 optical 相机光学系与 body 机体系，可选带 RGB 颜色)
    - C 方案预留接口 (64×64 低分辨率深度图重采样输出，A 方案绝不输入策略网络)
 2. 机载 IMU 读取器 (ImuReader):
@@ -108,9 +108,9 @@ class CameraIntrinsics:
 class CameraExtrinsics:
     """相机相对机器人机身的 6-DoF 安装外参。"""
 
-    mount_pos_body_m: tuple[float, float, float] = (0.28, 0.0, 0.10)
+    mount_pos_body_m: tuple[float, float, float] = (0.24, 0.0, 0.06)
     roll_deg: float = 0.0
-    pitch_down_deg: float = 25.0
+    pitch_down_deg: float = 22.0
     yaw_deg: float = 0.0
 
     @property
@@ -168,12 +168,22 @@ class CameraConfig:
     fovy_deg: float = 58.0
     min_depth_m: float = 0.10
     max_depth_m: float = 3.50
-    fps: float = 30.0
+    fps: float = 25.0
     extrinsics: CameraExtrinsics = field(default_factory=CameraExtrinsics)
     c_scheme_enabled: bool = True
     c_scheme_width: int = 64
     c_scheme_height: int = 64
     c_scheme_clip_max_m: float = 2.0
+
+    def __post_init__(self) -> None:
+        CameraIntrinsics.from_fovy(self.width, self.height, self.fovy_deg)
+        if not 0 < self.min_depth_m < self.max_depth_m < math.inf:
+            raise ValueError("深度范围须为正、有限、递增")
+        if not 0 < self.fps < math.inf:
+            raise ValueError("fps 必须为正有限数")
+        if self.c_scheme_enabled and (min(self.c_scheme_width, self.c_scheme_height) < 1
+                                      or self.c_scheme_clip_max_m <= self.min_depth_m):
+            raise ValueError("无效的 C 方案预览分辨率或深度上限")
 
     @classmethod
     def from_yaml(cls, yaml_path: str | Path) -> "CameraConfig":
@@ -181,7 +191,7 @@ class CameraConfig:
         cam = raw.get("camera", raw)
         ext = cam.get("extrinsics", {})
         c_cfg = cam.get("c_scheme_preview", {})
-        pos = tuple(float(x) for x in ext.get("mount_pos_body_m", [0.28, 0.0, 0.10]))
+        pos = tuple(float(x) for x in ext.get("mount_pos_body_m", [0.24, 0.0, 0.06]))
         return cls(
             name=str(cam.get("name", "front_depth_cam")),
             width=int(cam.get("width", 320)),
@@ -189,11 +199,11 @@ class CameraConfig:
             fovy_deg=float(cam.get("fovy_deg", 58.0)),
             min_depth_m=float(cam.get("min_depth_m", 0.10)),
             max_depth_m=float(cam.get("max_depth_m", 3.50)),
-            fps=float(cam.get("fps", 30.0)),
+            fps=float(cam.get("fps", 25.0)),
             extrinsics=CameraExtrinsics(
                 mount_pos_body_m=(pos[0], pos[1], pos[2]),
                 roll_deg=float(ext.get("roll_deg", 0.0)),
-                pitch_down_deg=float(ext.get("pitch_down_deg", 25.0)),
+                pitch_down_deg=float(ext.get("pitch_down_deg", 22.0)),
                 yaw_deg=float(ext.get("yaw_deg", 0.0)),
             ),
             c_scheme_enabled=bool(c_cfg.get("enabled", True)),
@@ -239,6 +249,12 @@ class ForwardDepthCamera:
         self._renderer = mujoco.Renderer(self.model, height=self.cfg.height, width=self.cfg.width)
 
     def _apply_camera_params_to_model(self) -> None:
+        # MuJoCo 的近远裁剪面以场景 extent 为单位，原比赛场地近面可能超过 0.1 m。
+        vis = self.model.vis
+        vis.map.znear = min(vis.map.znear, self.cfg.min_depth_m * .5 / self.model.stat.extent)
+        vis.map.zfar = max(vis.map.zfar, self.cfg.max_depth_m * 2 / self.model.stat.extent)
+        vis.global_.offwidth = max(vis.global_.offwidth, self.cfg.width)
+        vis.global_.offheight = max(vis.global_.offheight, self.cfg.height)
         self.model.cam_pos[self.cam_id] = np.asarray(self.cfg.extrinsics.mount_pos_body_m, dtype=np.float64)
         self.model.cam_quat[self.cam_id] = self.cfg.extrinsics.to_mujoco_quat_wxyz()
         self.model.cam_fovy[self.cam_id] = float(self.cfg.fovy_deg)
@@ -361,10 +377,10 @@ class ForwardDepthCamera:
         hud = f"t={frame.sim_time_s:.2f}s | {frame.intrinsics.width}x{frame.intrinsics.height} | center={c_str} | valid={valid_pct:.0f}%"
         cv2.putText(
             rgb_vis,
-            hud,
+            hud if frame.intrinsics.width >= 160 else f"{frame.sim_time_s:.2f}s",
             (6, 16),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.38,
+            min(0.38, (frame.intrinsics.width - 8) / 970) if frame.intrinsics.width >= 160 else 0.22,
             (255, 255, 255),
             1,
             cv2.LINE_AA,
@@ -377,7 +393,7 @@ class ForwardDepthCamera:
         return np.concatenate([frame.rgb, depth_vis], axis=1)
 
     def show_realtime_window(self, frame: CameraFrame, window_name: str = "QuadSim Front RGB-D") -> None:
-        """在桌面环境下弹出 OpenCV 实时 RGB-D 可视化窗口（无头模式下安全跳过）。"""
+        """在桌面环境下弹出 OpenCV 实时 RGB-D 可视化窗口（需图形显示）。"""
         panel_rgb = self.make_rgbd_panel(frame)
         panel_bgr = cv2.cvtColor(panel_rgb, cv2.COLOR_RGB2BGR)
         cv2.imshow(window_name, panel_bgr)
@@ -457,9 +473,9 @@ class ImuReader:
         if self.base_body_id < 0:
             raise ValueError(f"未找到机器人基座 body: {base_body_name}")
 
-        self._gyro_adr = self._find_sensor_adr(mujoco.mjtSensor.mjSENS_GYRO)
-        self._acc_adr = self._find_sensor_adr(mujoco.mjtSensor.mjSENS_ACCELEROMETER)
-        self._quat_adr = self._find_sensor_adr(mujoco.mjtSensor.mjSENS_FRAMEQUAT)
+        self._gyro_adr = self._find_sensor_adr("imu_ang_vel", mujoco.mjtSensor.mjSENS_GYRO)
+        self._acc_adr = self._find_sensor_adr("imu_acc", mujoco.mjtSensor.mjSENS_ACCELEROMETER)
+        self._quat_adr = self._find_sensor_adr("imu_quat", mujoco.mjtSensor.mjSENS_FRAMEQUAT)
 
         # 查找浮动基座 freejoint 的 qpos / qvel 起始偏移
         jnt_adr = int(mj_model.body_jntadr[self.base_body_id])
@@ -468,11 +484,14 @@ class ImuReader:
         self._qpos_adr = int(mj_model.jnt_qposadr[jnt_adr])
         self._dof_adr = int(mj_model.jnt_dofadr[jnt_adr])
 
-    def _find_sensor_adr(self, sens_type: int) -> int:
-        for i in range(self.model.nsensor):
-            if self.model.sensor_type[i] == sens_type:
-                return int(self.model.sensor_adr[i])
-        return -1
+    def _find_sensor_adr(self, name: str, sens_type: int) -> int:
+        # 只读取本体传感器，不依赖自定义场地中其他传感器的插入顺序。
+        sid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, name)
+        if sid < 0:
+            return -1
+        if self.model.sensor_type[sid] != sens_type:
+            raise ValueError(f"传感器 {name} 类型不匹配")
+        return int(self.model.sensor_adr[sid])
 
     def read(self, mj_data: mujoco.MjData, step_index: int = 0) -> ImuReading:
         sim_time = float(mj_data.time)

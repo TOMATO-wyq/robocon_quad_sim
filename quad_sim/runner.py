@@ -107,6 +107,9 @@ class MuJoCoSim2SimRunner:
             armature=float(armature),
         )
         self.camera_cfg = camera_cfg if camera_cfg is not None else CameraConfig()
+        if enable_camera and self.camera_cfg.fps > self.policy_hz:
+            raise ValueError("同步相机帧率不能超过策略频率")
+        self._frames_per_step = self.camera_cfg.fps * self.control_dt
         self.composer = SceneComposer()
         self.composed: ComposedSceneResult = self.composer.compose(
             scene=scene,
@@ -144,10 +147,6 @@ class MuJoCoSim2SimRunner:
             if enable_gt_evaluation
             else None
         )
-
-        # 按 50Hz 控制步节拍换算相机采样间隔（例如 fps=25Hz -> 每 2 个控制步采 1 帧）
-        cam_period = 1.0 / max(1.0, self.camera_cfg.fps)
-        self._camera_control_interval = max(1, int(round(cam_period / self.control_dt)))
 
         self._control_step_count = 0
         self._physics_step_count = 0
@@ -266,11 +265,11 @@ class MuJoCoSim2SimRunner:
         mujoco.mj_copyData(self.sensor_data, self.model, self.data)
         mujoco.mj_forward(self.model, self.sensor_data)
         imu_post = self.imu_reader.read(self.sensor_data, step_index=self._physics_step_count)
-        should_cap = (
-            capture_camera_override
-            if capture_camera_override is not None
-            else (self.camera is not None and (self._control_step_count % self._camera_control_interval == 0))
-        )
+        # 只在控制周期边界采样；非整数分频使用累计帧数避免 30 Hz 被舍入到 25 Hz。
+        n = self._control_step_count
+        should_cap = int(n * self._frames_per_step + 1e-10) > int((n - 1) * self._frames_per_step + 1e-10)
+        if capture_camera_override is not None:
+            should_cap = capture_camera_override
         cam_frame: CameraFrame | None = None
         if should_cap and self.camera is not None:
             cam_frame = self.camera.capture(self.sensor_data, step_index=self._physics_step_count)
