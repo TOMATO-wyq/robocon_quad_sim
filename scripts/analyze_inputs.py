@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-ROBOCON 四足机器人 MuJoCo Sim2Sim — 原始输入文件与主机环境自动化分析脚本。
-严格只读读取 inputs/ 目录与系统信息，输出可复现的 JSON 结构化证据至 reports/project_analysis.json。
+ROBOCON 四足机器人 MuJoCo Sim2Sim — 原始输入文件、控制组 Nazarite-mjlab 仓库与主机环境自动化分析脚本。
+严格只读读取 inputs/、third_party/Nazarite-mjlab 与系统信息，输出可复现 JSON 证据至 reports/project_analysis.json。
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
-import os
 import platform
 import subprocess
 import sys
@@ -22,6 +22,7 @@ from onnx import numpy_helper
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INPUTS_DIR = REPO_ROOT / "inputs"
+NAZARITE_DIR = REPO_ROOT / "third_party" / "Nazarite-mjlab"
 REPORTS_DIR = REPO_ROOT / "reports"
 
 
@@ -33,9 +34,9 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def run_cmd(cmd: list[str]) -> str:
+def run_cmd(cmd: list[str], cwd: Path | None = None) -> str:
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+        res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=10, check=False)
         return (res.stdout or res.stderr).strip()
     except Exception as exc:
         return f"ERROR: {exc}"
@@ -73,6 +74,8 @@ def analyze_environment() -> dict[str, Any]:
         ),
         "nvcc_version": run_cmd(["nvcc", "--version"]),
         "memory_free_h": run_cmd(["free", "-h"]),
+        "ros_humble_cli_exists": Path("/opt/ros/humble/bin/ros2").is_file(),
+        "ros_humble_package": run_cmd(["dpkg-query", "-W", "ros-humble-ros2cli"]),
         "ros2_opt_dirs": sorted(p.name for p in Path("/opt/ros").iterdir()) if Path("/opt/ros").exists() else [],
         "miniconda_path": "/home/tomato/miniconda3",
         "miniconda_exists": Path("/home/tomato/miniconda3/bin/conda").exists(),
@@ -133,6 +136,99 @@ def analyze_mjcf(xml_path: Path) -> dict[str, Any]:
     }
 
 
+def extract_xz2_literals(path: Path) -> dict:
+    """静态提取可直接求值的常量，避免安装训练栈或执行外部代码。"""
+    result = {}
+    for node in ast.parse(path.read_text()).body:
+        if not isinstance(node, ast.Assign) or not isinstance(node.targets[0], ast.Name):
+            continue
+        key, value = node.targets[0].id, node.value
+        if key in ("DEFAULT_Q", "ACTION_OFFSET") and isinstance(value, ast.Call):
+            value = value.args[0]
+        if key == "XZ2_INIT_STATE":
+            result[key] = {arg.arg: ast.literal_eval(arg.value) for arg in value.keywords}
+        elif key.isupper():
+            try:
+                result[key] = ast.literal_eval(value)
+            except ValueError:
+                continue
+    return result
+
+
+def analyze_nazarite_repo() -> dict[str, Any]:
+    if not NAZARITE_DIR.exists():
+        return {"present": False}
+
+    xz2_xml = NAZARITE_DIR / "Train" / "Nazarite" / "MJCF-Manager" / "Robots" / "XZ2" / "xmls" / "xz2.xml"
+    repo_arena_xml = NAZARITE_DIR / "Train" / "Nazarite" / "sim2sim" / "assets" / "Robocon2027.xml"
+
+    m_xz2 = mujoco.MjModel.from_xml_path(str(xz2_xml))
+    joints_info = []
+    for j in range(m_xz2.njnt):
+        jname = mujoco.mj_id2name(m_xz2, mujoco.mjtObj.mjOBJ_JOINT, j)
+        joints_info.append(
+            {
+                "id": j,
+                "name": jname,
+                "type": int(m_xz2.jnt_type[j]),
+                "axis": [round(float(x), 6) for x in m_xz2.jnt_axis[j]],
+                "range_rad": [round(float(x), 6) for x in m_xz2.jnt_range[j]],
+            }
+        )
+    sensors_info = [
+        {
+            "name": mujoco.mj_id2name(m_xz2, mujoco.mjtObj.mjOBJ_SENSOR, s),
+            "type": int(m_xz2.sensor_type[s]),
+            "dim": int(m_xz2.sensor_dim[s]),
+        }
+        for s in range(m_xz2.nsensor)
+    ]
+
+    return {
+        "present": True,
+        "remote_url": run_cmd(["git", "remote", "get-url", "origin"], cwd=NAZARITE_DIR),
+        "commit_sha": run_cmd(["git", "rev-parse", "HEAD"], cwd=NAZARITE_DIR),
+        "git_status_clean": run_cmd(["git", "status", "--porcelain"], cwd=NAZARITE_DIR) == "",
+        "has_submodules": (NAZARITE_DIR / ".gitmodules").exists(),
+        "tracked_lfs_pointers": run_cmd(
+            ["git", "grep", "-Il", "^version https://git-lfs.github.com/spec/v1$"], NAZARITE_DIR
+        ).splitlines(),
+        "tracked_weights": run_cmd(
+            ["git", "ls-files", "*.onnx", "*.pt", "*.pth"], NAZARITE_DIR
+        ).splitlines(),
+        "gitlinks": [line for line in run_cmd(
+            ["git", "ls-files", "--stage"], NAZARITE_DIR
+        ).splitlines() if line.startswith("160000 ")],
+        "robocon2027_xml_sha256_matches_inputs": (
+            sha256_file(repo_arena_xml) == sha256_file(INPUTS_DIR / "Robocon2027.xml")
+        ),
+        "xz2_mjcf": {
+            "path": str(xz2_xml.relative_to(REPO_ROOT)),
+            "sha256": sha256_file(xz2_xml),
+            "total_mass_kg": round(float(np.sum(m_xz2.body_mass)), 5),
+            "nbody": int(m_xz2.nbody),
+            "njnt": int(m_xz2.njnt),
+            "nq": int(m_xz2.nq),
+            "nv": int(m_xz2.nv),
+            "nu": int(m_xz2.nu),
+            "ncam": int(m_xz2.ncam),
+            "nsensor": int(m_xz2.nsensor),
+            "mesh_count": len(list((xz2_xml.parent / "meshes").glob("*.stl"))),
+            "joints": joints_info,
+            "sensors": sensors_info,
+        },
+        "source_literals": {
+            path: extract_xz2_literals(NAZARITE_DIR / "Train/Nazarite" / path)
+            for path in (
+                "Nazarite-src/nazarite/HIM/xz2/env_cfg.py",
+                "Nazarite-src/nazarite/config/robot_config/xz2_cfg.py",
+                "sim2sim/xz2/him/main.py",
+                "sim2sim/shared/him/config.py",
+            )
+        },
+    }
+
+
 def analyze_onnx(onnx_path: Path) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     model = onnx.load(str(onnx_path))
     onnx.checker.check_model(model)
@@ -174,7 +270,7 @@ def analyze_onnx(onnx_path: Path) -> tuple[dict[str, Any], dict[str, np.ndarray]
             "slice": [s, e],
             "dim": e - s,
             "mean_frame0": [round(float(x), 6) for x in mean[0, s:e]],
-            "std_frame0": [round(float(x), 6) for x in std[0, s:e]],
+            "divisor_frame0": [round(float(x), 6) for x in std[0, s:e]],
         }
         for name, (s, e) in term_slices.items()
     }
@@ -226,6 +322,8 @@ def compare_onnx_pair(p1: Path, i1: dict[str, np.ndarray], p2: Path, i2: dict[st
     act_diff = np.abs(out1 - out2)
 
     return {
+        "same_nodes": onnx.load(str(p1)).graph.node == onnx.load(str(p2)).graph.node,
+        "same_metadata": s1.get_modelmeta().custom_metadata_map == s2.get_modelmeta().custom_metadata_map,
         "same_byte_length": len(b1) == len(b2),
         "byte_length": len(b1),
         "first_diff_byte_0based": diff_indices[0] if diff_indices else None,
@@ -246,6 +344,7 @@ def main() -> None:
 
     report = {
         "environment": analyze_environment(),
+        "nazarite_mjlab_repo": analyze_nazarite_repo(),
         "robocon2027_mjcf": analyze_mjcf(INPUTS_DIR / "Robocon2027.xml"),
         "policy_onnx": policy_info,
         "xz2_him_onnx": xz2_info,

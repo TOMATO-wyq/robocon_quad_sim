@@ -11,7 +11,9 @@
     },
     "gpu_nvidia_smi": "NVIDIA GeForce RTX 5060 Laptop GPU, 595.112.07, 8151 MiB, 12.0",
     "nvcc_version": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Wed_Aug_20_01:58:59_PM_PDT_2025\nCuda compilation tools, release 13.0, V13.0.88\nBuild cuda_13.0.r13.0/compiler.36424714_0",
-    "memory_free_h": "total        used        free      shared  buff/cache   available\n内存：       30Gi       6.5Gi       510Mi        61Mi        23Gi        23Gi\n交换：         0B          0B          0B",
+    "memory_free_h": "total        used        free      shared  buff/cache   available\n内存：       30Gi       7.3Gi       4.6Gi        64Mi        18Gi        22Gi\n交换：         0B          0B          0B",
+    "ros_humble_cli_exists": true,
+    "ros_humble_package": "ros-humble-ros2cli\t0.18.20-1jammy.20260907.215122",
     "ros2_opt_dirs": [
       "humble"
     ],
@@ -27,6 +29,491 @@
     },
     "active_conda_python": "/home/tomato/miniconda3/envs/robocon_quad_sim/bin/python",
     "active_python_version": "3.10.22 | packaged by conda-forge | (main, Oct  6 2026, 23:02:24) [GCC 14.4.0]"
+  },
+  "nazarite_mjlab_repo": {
+    "present": true,
+    "remote_url": "https://github.com/HAOZI2007/Nazarite-mjlab.git",
+    "commit_sha": "bbb06a39685ef08670da1c658ae3b29e795f38b7",
+    "git_status_clean": true,
+    "has_submodules": false,
+    "tracked_lfs_pointers": [],
+    "tracked_weights": [],
+    "gitlinks": [],
+    "robocon2027_xml_sha256_matches_inputs": true,
+    "xz2_mjcf": {
+      "path": "third_party/Nazarite-mjlab/Train/Nazarite/MJCF-Manager/Robots/XZ2/xmls/xz2.xml",
+      "sha256": "4c15a6334abc25a96764a0d3bdd4edfad47ba06c045489ba0ac8a30f7afad91b",
+      "total_mass_kg": 16.701,
+      "nbody": 20,
+      "njnt": 13,
+      "nq": 19,
+      "nv": 18,
+      "nu": 12,
+      "ncam": 0,
+      "nsensor": 5,
+      "mesh_count": 19,
+      "joints": [
+        {
+          "id": 0,
+          "name": "joint_0",
+          "type": 0,
+          "axis": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "range_rad": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "id": 1,
+          "name": "FL_hip_joint",
+          "type": 3,
+          "axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "range_rad": [
+            -0.523599,
+            1.047198
+          ]
+        },
+        {
+          "id": 2,
+          "name": "FL_thigh_joint",
+          "type": 3,
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "range_rad": [
+            -1.570796,
+            1.570796
+          ]
+        },
+        {
+          "id": 3,
+          "name": "FL_shank_joint",
+          "type": 3,
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "range_rad": [
+            -2.722714,
+            -0.689405
+          ]
+        },
+        {
+          "id": 4,
+          "name": "FR_hip_joint",
+          "type": 3,
+          "axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "range_rad": [
+            -1.047198,
+            0.523599
+          ]
+        },
+        {
+          "id": 5,
+          "name": "FR_thigh_joint",
+          "type": 3,
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "range_rad": [
+            -1.570796,
+            1.570796
+          ]
+        },
+        {
+          "id": 6,
+          "name": "FR_shank_joint",
+          "type": 3,
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "range_rad": [
+            -2.722714,
+            -0.689405
+          ]
+        },
+        {
+          "id": 7,
+          "name": "RR_hip_joint",
+          "type": 3,
+          "axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "range_rad": [
+            -1.047198,
+            0.523599
+          ]
+        },
+        {
+          "id": 8,
+          "name": "RR_thigh_joint",
+          "type": 3,
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "range_rad": [
+            -1.570796,
+            2.617994
+          ]
+        },
+        {
+          "id": 9,
+          "name": "RR_shank_joint",
+          "type": 3,
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "range_rad": [
+            -2.722714,
+            -0.689405
+          ]
+        },
+        {
+          "id": 10,
+          "name": "RL_hip_joint",
+          "type": 3,
+          "axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "range_rad": [
+            -0.523599,
+            1.047198
+          ]
+        },
+        {
+          "id": 11,
+          "name": "RL_thigh_joint",
+          "type": 3,
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "range_rad": [
+            -1.570796,
+            2.617994
+          ]
+        },
+        {
+          "id": 12,
+          "name": "RL_shank_joint",
+          "type": 3,
+          "axis": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "range_rad": [
+            -2.722714,
+            -0.689405
+          ]
+        }
+      ],
+      "sensors": [
+        {
+          "name": "imu_ang_vel",
+          "type": 3,
+          "dim": 3
+        },
+        {
+          "name": "imu_acc",
+          "type": 1,
+          "dim": 3
+        },
+        {
+          "name": "imu_quat",
+          "type": 27,
+          "dim": 4
+        },
+        {
+          "name": "frame_pos",
+          "type": 26,
+          "dim": 3
+        },
+        {
+          "name": "imu_lin_vel",
+          "type": 31,
+          "dim": 3
+        }
+      ]
+    },
+    "source_literals": {
+      "Nazarite-src/nazarite/HIM/xz2/env_cfg.py": {
+        "XZ2_HIM_NUM_ENVS": 750,
+        "XZ2_HIM_EPISODE_LENGTH_S": 20.0,
+        "XZ2_HIM_GAIT_PERIOD": 0.6,
+        "XZ2_HIM_GAIT_OFFSETS": [
+          0.0,
+          0.5,
+          0.0,
+          0.5
+        ],
+        "XZ2_HIM_GAIT_STANCE_FRACTION": 0.5,
+        "XZ2_HIM_GAIT_COMMAND_THRESHOLD": 0.1,
+        "XZ2_HIM_PHYSICS_DT": 0.005,
+        "XZ2_HIM_DECIMATION": 4,
+        "XZ2_HIM_SELF_COLLISION_WEIGHT": -1.5,
+        "XZ2_HIM_SELF_COLLISION_FORCE_THRESHOLD": 5.0,
+        "XZ2_HIM_LEG_CONTACT_SUSTAIN_CONTROL_STEPS": 2,
+        "XZ2_HIM_LEG_CONTACT_FORCE_THRESHOLD": 1.0,
+        "XZ2_HIM_BASE_CONTACT_FORCE_THRESHOLD": 5.0,
+        "XZ2_HIM_BASE_CONTACT_MIN_VERTICAL_FORCE_RATIO": 0.7,
+        "XZ2_HIM_BASE_CONTACT_HOLD_S": 0.2,
+        "XZ2_HIM_BASE_CONTACT_LOAD_S": 0.15,
+        "XZ2_HIM_OBS_DELAY_MAX_LAG": 2,
+        "XZ2_HIM_OBS_DELAY_HOLD_PROB": 0.3,
+        "XZ2_HIM_OBS_DELAY_UPDATE_PERIOD": 10,
+        "XZ2_HIM_STANCE_PRECOMPENSATION": {
+          "FL_hip_joint": -0.087352,
+          "FL_thigh_joint": 0.005355,
+          "FR_hip_joint": 0.079653,
+          "FR_thigh_joint": 0.002688,
+          "RR_hip_joint": 0.078949,
+          "RR_thigh_joint": 0.006271,
+          "RL_hip_joint": -0.085212,
+          "RL_thigh_joint": 0.003527,
+          "FL_shank_joint": 0.188226,
+          "FR_shank_joint": 0.172617,
+          "RR_shank_joint": 0.17587,
+          "RL_shank_joint": 0.185149
+        },
+        "XZ2_HIM_TERRAIN_PATCH": [
+          8.0,
+          8.0
+        ],
+        "XZ2_HIM_TERRAIN_ROWS": 10,
+        "XZ2_HIM_NARROW_WIDTH_RANGE": [
+          0.8,
+          0.8
+        ],
+        "XZ2_HIM_NARROW_SAMPLING_MINIMUMS": {
+          "narrow_stairs": 0.15,
+          "narrow_ramp": 0.1
+        },
+        "XZ2_HIM_HIP_OUTWARD_ALLOWANCE": 0.15,
+        "XZ2_HIM_HIP_INWARD_ALLOWANCE": 0.15,
+        "XZ2_HIM_HIP_SOFT_GAIN": 6.0,
+        "XZ2_HIM_HIP_BASE_GAIN": 0.25,
+        "XZ2_HIM_SUPPORT_EDGE_MARGIN": 0.03,
+        "XZ2_HIM_SUPPORT_EDGE_WEIGHT": -0.2,
+        "XZ2_HIM_ACTION_RATE_WEIGHT": -0.015,
+        "XZ2_HIM_POSE_WEIGHT": 0.2,
+        "XZ2_HIM_NEAR_ZERO_YAW_RATE_WEIGHT": -1.0,
+        "XZ2_HIM_NEAR_ZERO_YAW_RATE_COMMAND_THRESHOLD": 0.1,
+        "XZ2_HIM_POSE_STD_STANDING": {
+          ".*_hip_joint": 0.1,
+          ".*_thigh_joint": 0.2,
+          ".*_shank_joint": 0.3
+        },
+        "XZ2_HIM_POSE_STD_WALKING": {
+          ".*_hip_joint": 0.2,
+          ".*_thigh_joint": 0.6,
+          ".*_shank_joint": 0.8
+        },
+        "XZ2_HIM_POSE_STD_RUNNING": {
+          ".*_hip_joint": 0.25,
+          ".*_thigh_joint": 0.7,
+          ".*_shank_joint": 0.9
+        },
+        "XZ2_HIM_POSE_TERRAIN_TOLERANCE": {
+          ".*_hip_joint": 0.04,
+          ".*_thigh_joint": 0.2,
+          ".*_shank_joint": 0.3
+        },
+        "XZ2_HIM_STAIR_LEVELS": 6,
+        "XZ2_HIM_STAIR_WIDTH": 0.35,
+        "XZ2_HIM_STAIR_PLATFORM_WIDTH": 2.5,
+        "XZ2_HIM_GRID_CELL": 0.4,
+        "XZ2_HIM_GRID_MAX_HEIGHT": 0.1
+      },
+      "Nazarite-src/nazarite/config/robot_config/xz2_cfg.py": {
+        "XZ2_OUTPUT_INERTIA": 0.025392063,
+        "XZ2_HIP_JOINT_PATTERNS": [
+          ".*_hip_joint",
+          ".*_thigh_joint"
+        ],
+        "XZ2_SHANK_JOINT_PATTERNS": [
+          ".*_shank_joint"
+        ],
+        "XZ2_FOOT_GEOMS": [
+          "FL_foot_link_collision",
+          "FR_foot_link_collision",
+          "RR_foot_link_collision",
+          "RL_foot_link_collision"
+        ],
+        "XZ2_FOOT_BODIES": [
+          "FL_foot_link",
+          "FR_foot_link",
+          "RR_foot_link",
+          "RL_foot_link"
+        ],
+        "XZ2_HIP_BODIES": [
+          "FL_hip_link",
+          "FR_hip_link",
+          "RR_hip_link",
+          "RL_hip_link"
+        ],
+        "XZ2_THIGH_BODIES": [
+          "FL_thigh_link",
+          "FR_thigh_link",
+          "RR_thigh_link",
+          "RL_thigh_link"
+        ],
+        "XZ2_SHANK_BODIES": [
+          "FL_shank_link",
+          "FR_shank_link",
+          "RR_shank_link",
+          "RL_shank_link"
+        ],
+        "XZ2_BASE_BODY": "base_link",
+        "XZ2_FOOT_SITES": [
+          "FL",
+          "FR",
+          "RR",
+          "RL"
+        ],
+        "XZ2_MOTOR_TORQUE_LIMIT": 31.7,
+        "XZ2_HIP_THIGH_STIFFNESS": 32.5,
+        "XZ2_HIP_THIGH_DAMPING": 1.9,
+        "XZ2_SHANK_STIFFNESS": 35.5,
+        "XZ2_SHANK_DAMPING": 1.8,
+        "XZ2_ACTION_SCALE": {
+          ".*_hip_joint": 0.25,
+          ".*_thigh_joint": 0.25,
+          ".*_shank_joint": 0.25
+        },
+        "XZ2_INIT_JOINT_POS_BACKUP_2026_12_08": {
+          "FL_hip_joint": 0.0,
+          "FL_thigh_joint": 0.83,
+          "FR_hip_joint": 0.0,
+          "FR_thigh_joint": 0.83,
+          "RR_hip_joint": 0.0,
+          "RR_thigh_joint": 0.83,
+          "RL_hip_joint": 0.0,
+          "RL_thigh_joint": 0.83,
+          "FL_shank_joint": -1.870267263455,
+          "FR_shank_joint": -1.860488595511,
+          "RR_shank_joint": -1.870598527538,
+          "RL_shank_joint": -1.863542117261
+        },
+        "XZ2_INIT_STATE": {
+          "pos": [
+            0.0,
+            0.0,
+            0.306
+          ],
+          "rot": [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "lin_vel": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ang_vel": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "joint_pos": {
+            "FL_hip_joint": 0.0,
+            "FL_thigh_joint": 0.97798,
+            "FR_hip_joint": 0.0,
+            "FR_thigh_joint": 0.97798,
+            "RR_hip_joint": 0.0,
+            "RR_thigh_joint": 0.97798,
+            "RL_hip_joint": 0.0,
+            "RL_thigh_joint": 0.97798,
+            "FL_shank_joint": -1.84901,
+            "FR_shank_joint": -1.83671,
+            "RR_shank_joint": -1.84941,
+            "RL_shank_joint": -1.84096
+          },
+          "joint_vel": {
+            ".*": 0.0
+          }
+        }
+      },
+      "sim2sim/xz2/him/main.py": {
+        "DEFAULT_Q": [
+          0.0,
+          0.97798,
+          -1.84901,
+          0.0,
+          0.97798,
+          -1.83671,
+          0.0,
+          0.97798,
+          -1.84941,
+          0.0,
+          0.97798,
+          -1.84096
+        ],
+        "ACTION_OFFSET": [
+          -0.087352,
+          0.983335,
+          -1.660784,
+          0.079653,
+          0.980668,
+          -1.664093,
+          0.078949,
+          0.984251,
+          -1.67354,
+          -0.085212,
+          0.981507,
+          -1.655811
+        ],
+        "PHYSICS_DT": 0.005,
+        "DECIMATION": 4
+      },
+      "sim2sim/shared/him/config.py": {
+        "FRAME_DIM": 47,
+        "HISTORY_SIZE": 6,
+        "OBSERVATION_NAMES": [
+          "base_ang_vel",
+          "projected_gravity",
+          "command",
+          "phase",
+          "joint_pos",
+          "joint_vel",
+          "actions"
+        ],
+        "PHASE_PERIOD": 0.6,
+        "ACTION_DIM": 12,
+        "HIP_EFFORT": 23.7,
+        "CALF_EFFORT": 45.43
+      }
+    }
   },
   "robocon2027_mjcf": {
     "file": "inputs/Robocon2027.xml",
@@ -383,7 +870,7 @@
           0.000367,
           -0.002156
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.702938,
           0.543492,
           0.454566
@@ -400,7 +887,7 @@
           -0.004145,
           -0.990451
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.121809,
           0.097342,
           0.044442
@@ -417,7 +904,7 @@
           0.000811,
           0.010458
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.549265,
           0.468111,
           0.391396
@@ -433,7 +920,7 @@
           0.00694,
           0.00412
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.701532,
           0.700885
         ]
@@ -458,7 +945,7 @@
           0.012615,
           0.086499
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.174288,
           0.295474,
           0.292563,
@@ -493,7 +980,7 @@
           0.005458,
           -0.007752
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           2.023264,
           3.171247,
           4.076497,
@@ -528,7 +1015,7 @@
           0.005936,
           0.177192
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.845214,
           1.276553,
           1.585787,
@@ -830,7 +1317,7 @@
           0.000305,
           -0.002124
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.699998,
           0.541058,
           0.453821
@@ -847,7 +1334,7 @@
           -0.004378,
           -0.991251
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.116201,
           0.095875,
           0.043127
@@ -864,7 +1351,7 @@
           0.000971,
           0.010539
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.549121,
           0.467234,
           0.390761
@@ -880,7 +1367,7 @@
           0.006947,
           0.004122
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.701507,
           0.700858
         ]
@@ -905,7 +1392,7 @@
           0.025076,
           0.091445
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.172014,
           0.294099,
           0.292374,
@@ -940,7 +1427,7 @@
           0.006,
           -0.007345
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           1.998517,
           3.175795,
           4.069404,
@@ -975,7 +1462,7 @@
           0.027786,
           0.16209
         ],
-        "std_frame0": [
+        "divisor_frame0": [
           0.83325,
           1.270772,
           1.585077,
@@ -993,6 +1480,8 @@
     }
   },
   "onnx_comparison": {
+    "same_nodes": true,
+    "same_metadata": true,
     "same_byte_length": true,
     "byte_length": 994298,
     "first_diff_byte_0based": 4658,
