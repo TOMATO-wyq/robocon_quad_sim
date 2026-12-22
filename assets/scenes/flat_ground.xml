@@ -1,0 +1,19 @@
+<mujoco model="flat_ground">
+  <compiler angle="radian" coordinate="local"/>
+  <option gravity="0 0 -9.81" integrator="implicitfast" timestep="0.002"/>
+  <statistic center="0 0 0.3" extent="6.0"/>
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.35 0.35 0.35" specular="0.1 0.1 0.1"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="-135" elevation="-20"/>
+  </visual>
+  <asset>
+    <texture name="skybox" type="skybox" builtin="gradient" rgb1="0.30 0.50 0.72" rgb2="0.02 0.04 0.10" width="512" height="3072"/>
+    <texture name="grid_tex" type="2d" builtin="checker" mark="edge" rgb1="0.18 0.24 0.32" rgb2="0.26 0.34 0.44" markrgb="0.75 0.82 0.90" width="300" height="300"/>
+    <material name="grid_mat" texture="grid_tex" texuniform="true" texrepeat="4 4" reflectance="0.10"/>
+  </asset>
+  <worldbody>
+    <light name="sun" pos="0 0 8" dir="0 0 -1" directional="true"/>
+    <geom name="ground" type="plane" size="20 20 0.05" pos="0 0 0" material="grid_mat" friction="0.8 0.05 0.01" contype="1" conaffinity="1"/>
+  </worldbody>
+</mujoco>
