@@ -1,0 +1,69 @@
+{
+  "timestamp": "2026-12-22T22:25:44+0800",
+  "gl_backend": "egl",
+  "policy_and_control": {
+    "status": "verified",
+    "policy_onnx_loaded": true,
+    "xz2_him_onnx_loaded": true,
+    "continuous_1000_steps_finite": true,
+    "max_abs_clipped_action": 4.5571,
+    "avg_step_latency_ms": 0.0616,
+    "p99_step_latency_ms": 0.1181,
+    "keyboard_space_stop_and_r_reset_verified": true
+  },
+  "scenes_and_vision": {
+    "status": "verified",
+    "robocon2027_readonly_sha256_preserved": true,
+    "robocon2027_ngeom": 1084,
+    "flat_plane_pointcloud_max_z_error_m": 2.3e-05,
+    "terrain_extensions": {
+      "narrow_bridge": {
+        "loaded": true,
+        "ngeom": 4
+      },
+      "ramp": {
+        "loaded": true,
+        "ngeom": 4
+      },
+      "stairs": {
+        "loaded": true,
+        "ngeom": 6
+      },
+      "stepping_stones": {
+        "loaded": true,
+        "ngeom": 9
+      },
+      "hurdles": {
+        "loaded": true,
+        "ngeom": 4
+      }
+    },
+    "ground_truth_isolation_guard_verified": true,
+    "screenshots": [
+      "reports/screenshots/robocon2027_start_zone_1_rgbd.png",
+      "reports/screenshots/robocon2027_stepping_stones_rgbd.png",
+      "reports/screenshots/robocon2027_tire_rings_rgbd.png",
+      "reports/screenshots/robocon2027_wood_and_gravel_rgbd.png",
+      "reports/screenshots/c_scheme_reserved_64x64_depth.png",
+      "reports/screenshots/robocon2027_stepping_stones_pointcloud.png",
+      "reports/screenshots/terrain_ext_narrow_bridge_rgbd.png",
+      "reports/screenshots/terrain_ext_ramp_rgbd.png",
+      "reports/screenshots/terrain_ext_stairs_rgbd.png",
+      "reports/screenshots/terrain_ext_stepping_stones_rgbd.png",
+      "reports/screenshots/terrain_ext_hurdles_rgbd.png"
+    ],
+    "preview_video": "reports/videos/robocon2027_rgbd_preview.mp4"
+  },
+  "closed_loop_robot": {
+    "status": "unverified_missing_xz2_robot_model",
+    "expected_robot_path": "assets/robots/xz2/xz2.xml",
+    "reason": "缺失控制组 xz2 机器人本体模型文件 (/home/tomato/code/robocon_quad_sim/assets/robots/xz2/xz2.xml)。根据任务红线严禁伪造机器人动力学参数与测试结果，以下依赖真实机器人本体的物理闭环测试项严格标记为未验证。",
+    "items": {
+      "robot_model_loading": "unverified (missing xz2 MJCF/URDF & meshes)",
+      "stable_standing_physics": "unverified (missing xz2 MJCF/URDF & meshes)",
+      "velocity_command_tracking_physics": "unverified (missing xz2 MJCF/URDF & meshes)",
+      "stop_and_reset_physics": "unverified (missing xz2 MJCF/URDF & meshes)",
+      "concurrent_locomotion_and_vision_physics": "unverified (missing xz2 MJCF/URDF & meshes)"
+    }
+  }
+}

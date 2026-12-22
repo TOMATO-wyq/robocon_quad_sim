@@ -1,0 +1,7 @@
+2026-12-22 22:25:44,161 [INFO] === [1/4] 验证 ONNX 策略加载、1000步连续推理稳定性及控制/键盘接口 ===
+2026-12-22 22:25:44,238 [INFO] 策略与控制接口验证通过: {"status": "verified", "policy_onnx_loaded": true, "xz2_him_onnx_loaded": true, "continuous_1000_steps_finite": true, "max_abs_clipped_action": 4.5571, "avg_step_latency_ms": 0.0616, "p99_step_latency_ms": 0.1181, "keyboard_space_stop_and_r_reset_verified": true}
+2026-12-22 22:25:44,242 [INFO] === [2/4] 验证比赛场地无损组合、5类扩展地形、前向深度相机及3D点云精度 ===
+2026-12-22 22:25:45,697 [INFO] 场地与视觉模块验证通过: 点云平面最大高度误差=0.000023m
+2026-12-22 22:25:45,710 [INFO] === [3/4] 检查控制组 xz2 机器人本体模型与闭环物理仿真验收 ===
+2026-12-22 22:25:45,710 [WARNING] 缺失控制组 xz2 机器人本体模型文件 (/home/tomato/code/robocon_quad_sim/assets/robots/xz2/xz2.xml)。根据任务红线严禁伪造机器人动力学参数与测试结果，以下依赖真实机器人本体的物理闭环测试项严格标记为未验证。
+2026-12-22 22:25:45,710 [INFO] === [4/4] 自测报告已写入: /home/tomato/code/robocon_quad_sim/reports/self_test_report.json ===
