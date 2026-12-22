@@ -1,0 +1,31 @@
+# 独立前向深度相机与传感器模块配置（与 RL 控制完全解耦）
+# 默认参数参考本机视觉组 gouzi_dev/d435i_depth (Intel RealSense D435i) 规范，全部可动态配置
+
+camera:
+  name: "front_depth_cam"
+  # 输出图像分辨率（A 方案默认 320x240 兼顾可视化与点云精度；C 方案可一键切 64x64 或 120x64）
+  width: 320
+  height: 240
+  # 垂直视场角 (度)；D435i 标称深度视场约为 HFOV 87° x VFOV 58°
+  fovy_deg: 58.0
+  # 有效米制深度测量范围 (m)
+  min_depth_m: 0.10
+  max_depth_m: 3.50
+  # 采样帧率 (Hz)，与物理引擎时间戳严格同步
+  fps: 30.0
+
+  # 相对机身基座 (base/trunk) 安装外参：机体系 +X 前、+Y 左、+Z 上
+  extrinsics:
+    # [x_forward_m, y_left_m, z_up_m]（z_up_m 即相对机身中心的安装高度）
+    mount_pos_body_m: [0.28, 0.0, 0.10]
+    roll_deg: 0.0
+    # 向下俯仰角 (度)：正值表示镜头绕机体系 +Y 轴向下俯视前方地面/障碍
+    pitch_down_deg: 25.0
+    yaw_deg: 0.0
+
+  # C 方案预留输出：可同时从米制深度图重采样生成紧凑低分辨率深度图（不送入当前 A 方案网络）
+  c_scheme_preview:
+    enabled: true
+    width: 64
+    height: 64
+    clip_max_m: 2.0
