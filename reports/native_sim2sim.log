@@ -1,0 +1,18 @@
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/third_party/Nazarite-mjlab/Train/Nazarite/sim2sim/xz2/him/main.py:102: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  self.model = spec.compile()
+[XZ2 HIM] policy: inputs/policy.onnx
+[XZ2 HIM] scene: inputs/Robocon2027.xml
+[XZ2 HIM] 282 observations (47 x 6), FL/FR/RR/RL, 50 Hz control / 200 Hz physics
+[XZ2 HIM] left stick vx/vy; right X yaw; Start / R resets history
+[XZ2 HIM] simulated 10.00s; base=[ 3.96126306 -0.06487771  0.30371515]
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/third_party/Nazarite-mjlab/Train/Nazarite/sim2sim/xz2/him/main.py:102: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  self.model = spec.compile()
+[XZ2 HIM] policy: inputs/xz2_him.onnx
+[XZ2 HIM] scene: inputs/Robocon2027.xml
+[XZ2 HIM] 282 observations (47 x 6), FL/FR/RR/RL, 50 Hz control / 200 Hz physics
+[XZ2 HIM] left stick vx/vy; right X yaw; Start / R resets history
+[XZ2 HIM] simulated 10.00s; base=[ 3.79122205 -0.07745823  0.31164515]

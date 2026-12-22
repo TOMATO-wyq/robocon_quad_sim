@@ -2,21 +2,22 @@ name: robocon_quad_sim
 channels:
   - conda-forge
 dependencies:
-  - python=3.10
+  - python=3.10.22
   - pip
   - pip:
       - --extra-index-url https://download.pytorch.org/whl/cu128
       - torch==2.7.1+cu128
       - torchvision==0.22.1+cu128
-      - numpy>=1.26.0,<2.0.0
-      - mujoco>=3.17.0
-      - onnx>=1.23.0
-      - onnxruntime>=1.23.0
-      - pyyaml>=6.0.0
-      - scipy>=1.15.0
-      - opencv-python>=4.11.0
-      - matplotlib>=3.10.0
-      - imageio>=2.37.0
-      - imageio-ffmpeg>=0.6.0
-      - evdev>=1.9.0
-      - pytest>=8.0.0
+      - numpy==1.26.4
+      - mujoco==3.17.0
+      - onnx==1.23.2
+      - onnxruntime==1.23.2
+      - PyYAML==6.0.5
+      - scipy==1.15.3
+      - opencv-python==4.11.0.86
+      - matplotlib==3.10.9
+      - imageio==2.38.0
+      - imageio-ffmpeg==0.8.2
+      - evdev==1.9.3
+      - pynput==1.8.2
+      - pytest==9.2.0

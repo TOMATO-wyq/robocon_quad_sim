@@ -48,7 +48,7 @@ def verify_pytorch_blackwell() -> dict:
     arch_list = torch.cuda.get_arch_list()
     props = torch.cuda.get_device_properties(0)
 
-    # 实际在 RTX 5060 (sm_120) 上运行矩阵乘与卷积/激活核函数，验证无 PTX/sm_120 报错
+    # 实际在 RTX 5060 (sm_120) 上运行矩阵乘与 ELU 激活函数，验证无 PTX/sm_120 报错
     a = torch.randn(512, 512, device="cuda", dtype=torch.float32)
     b = torch.randn(512, 512, device="cuda", dtype=torch.float32)
     c = torch.nn.functional.elu(a @ b)
@@ -165,6 +165,11 @@ def main() -> None:
         "mujoco_egl": verify_mujoco_and_depth(),
         "onnxruntime": verify_onnxruntime(),
     }
+    if not (summary["python_isolation"]["isolated_ok"]
+            and summary["pytorch_gpu"]["gpu_kernel_test_passed"]
+            and summary["pytorch_gpu"]["sm_120_supported"]
+            and all(m["finite_output"] for m in summary["onnxruntime"]["models"].values())):
+        raise RuntimeError(f"环境验证失败: {summary}")
     out_file = REPORTS_DIR / "env_verification.json"
     out_file.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(summary, indent=2, ensure_ascii=False))
