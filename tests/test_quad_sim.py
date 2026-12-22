@@ -256,3 +256,40 @@ def test_zero_real_robot_hardware_imports() -> None:
             elif isinstance(node, ast.ImportFrom) and node.module:
                 root_mod = node.module
                 assert root_mod.split(".")[0] not in forbidden, f"{py_file.name} 导入了禁止的实机硬件模块: {root_mod}"
+
+
+@pytest.mark.parametrize("key,expected", [
+    ("w", (.25, 0, 0)), ("S", (-.25, 0, 0)),
+    ("A", (0, .2, 0)), ("d", (0, -.2, 0)),
+    ("Q", (0, 0, .35)), ("e", (0, 0, -.35)),
+])
+def test_default_keyboard_steps(key, expected):
+    controller = MotionController()
+    keys = KeyboardTeleop(controller)
+    assert keys.handle_keycode(ord(key))
+    np.testing.assert_allclose(controller.get_command_array(), expected)
+    assert keys.handle_keycode(ord(" "))
+    np.testing.assert_array_equal(controller.get_command_array(), np.zeros(3))
+
+
+def test_reset_clears_state_and_small_command_preserved():
+    runner = MuJoCoSim2SimRunner(onnx_path=POLICY_ONNX, scene="flat", enable_camera=False)
+    try:
+        first = runner.step_control()
+        runner.set_command(.01, .2, -.3)
+        runner.step_control()
+        np.testing.assert_allclose(runner.policy.history.get_batch()[0, 6:9], [.01, .2, -.3])
+        KeyboardTeleop(runner.controller).handle_keycode(ord("R"))
+        after = runner.step_control()
+        assert after.control_step == first.control_step == 1
+        assert after.sim_time_s == first.sim_time_s
+        np.testing.assert_array_equal(after.joint_pos_policy, first.joint_pos_policy)
+        np.testing.assert_array_equal(runner.controller.get_command_array(), np.zeros(3))
+        runner.set_command(2, -2, .5)
+        np.testing.assert_array_equal(runner.controller.get_command_array(), [1, -1, .5])
+        runner.reset()
+        assert runner.data.time == 0 and runner.policy.phase_clock.phase == 0
+        assert not runner.policy.history.get_batch().any()
+        assert not runner.controller.get_command_array().any()
+    finally:
+        runner.close()

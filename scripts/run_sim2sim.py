@@ -61,7 +61,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--show-depth", action="store_true", help="交互模式下同时打开深度伪彩色实时预览窗口")
     parser.add_argument("--scene-only", action="store_true", help="仅加载场地与前向深度相机模块")
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "reports" / "latest_run", help="无头运行输出目录")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not np.isfinite(args.duration) or args.duration < 0:
+        parser.error("duration 必须是非负有限值")
+    return args
 
 
 def build_camera_config(args: argparse.Namespace) -> CameraConfig:
@@ -177,7 +180,7 @@ def main() -> int:
         vx_range=tuple(c_cfg.get("vx_range", [-1.0, 1.0])),
         vy_range=tuple(c_cfg.get("vy_range", [-1.0, 1.0])),
         wz_range=tuple(c_cfg.get("wz_range", [-1.0, 1.0])),
-        deadband=float(c_cfg.get("deadband", 0.02)),
+        deadband=float(c_cfg.get("deadband", 0.0)),
     )
     controller.set_command(args.vx, args.vy, args.wz)
 
@@ -205,11 +208,12 @@ def main() -> int:
             runner.run_interactive_viewer(
                 duration_s=args.duration if args.duration > 0 else None,
                 show_depth_window=args.show_depth,
+                keyboard_step=tuple(c_cfg["keyboard_step"][axis] for axis in ("vx", "vy", "wz")),
             )
         else:
             duration = args.duration if args.duration > 0 else 6.0
             args.output_dir.mkdir(parents=True, exist_ok=True)
-            total_ctrl_steps = int(round(duration / runner.control_dt))
+            total_ctrl_steps = max(1, int(round(duration / runner.control_dt)))
             last_frame = None
             heights = []
             vx_list = []
@@ -226,7 +230,7 @@ def main() -> int:
                     str(args.output_dir / "headless_rgbd_last.png"),
                     cv2.cvtColor(panel, cv2.COLOR_RGB2BGR),
                 )
-            final_pos = runner.data.qpos[:3].tolist()
+            final_pos = telem.gt_eval.pos_world_m.tolist()
             summary = {
                 "scene": runner.composed.scene_name,
                 "onnx": str(Path(onnx_path).name),

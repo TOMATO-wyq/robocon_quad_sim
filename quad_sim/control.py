@@ -7,7 +7,7 @@
   - W / S : 前进 (+vx) / 后退 (-vx)
   - A / D : 左横移 (+vy) / 右横移 (-vy)
   - Q / E : 左旋转 (+wz) / 右旋转 (-wz)
-  - Space : 立即停止 (vx=0, vy=0, wz=0)
+  - Space : 清零目标速度 (vx=0, vy=0, wz=0)
   - R     : 触发环境与策略历史缓存重置
 """
 from __future__ import annotations
@@ -37,19 +37,20 @@ class MotionController:
 
     def __init__(
         self,
-        vx_range: tuple[float, float] = (-0.8, 1.2),
-        vy_range: tuple[float, float] = (-0.6, 0.6),
-        wz_range: tuple[float, float] = (-1.2, 1.2),
-        deadband: float = 0.02,
+        vx_range: tuple[float, float] = (-1.0, 1.0),
+        vy_range: tuple[float, float] = (-1.0, 1.0),
+        wz_range: tuple[float, float] = (-1.0, 1.0),
+        deadband: float = 0.0,
     ) -> None:
-        if vx_range[0] > vx_range[1] or vy_range[0] > vy_range[1] or wz_range[0] > wz_range[1]:
-            raise ValueError("速度范围下界不能大于上界")
+        for low, high in (vx_range, vy_range, wz_range):
+            if not -1.0 <= low <= 0 <= high <= 1.0:
+                raise ValueError("速度范围必须包含零且不超出 XZ2 HIM 的 [-1, 1]")
         self.vx_range = (float(vx_range[0]), float(vx_range[1]))
         self.vy_range = (float(vy_range[0]), float(vy_range[1]))
         self.wz_range = (float(wz_range[0]), float(wz_range[1]))
         self.deadband = float(max(0.0, deadband))
 
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._cmd = VelocityCommand(0.0, 0.0, 0.0)
         self._was_clamped = False
         self._reset_requested = False
@@ -83,10 +84,10 @@ class MotionController:
         """在当前速度指令基础上增量调节（用于键盘单次按键调速）。"""
         with self._lock:
             cur = self._cmd
-        return self.set_command(cur.vx + dvx, cur.vy + dvy, cur.wz + dwz)
+            return self.set_command(cur.vx + dvx, cur.vy + dvy, cur.wz + dwz)
 
     def stop(self) -> VelocityCommand:
-        """立即清零所有运动指令 (Space 急停)。"""
+        """立即清零所有运动指令 (Space 停止)。"""
         with self._lock:
             self._cmd = VelocityCommand(0.0, 0.0, 0.0)
             self._was_clamped = False
@@ -128,9 +129,7 @@ class KeyboardTeleop:
       Space : 停止 (速度归零)
       R     : 重置仿真与策略状态
 
-    同时支持两种输入后端：
-    1. MuJoCo Viewer `key_callback(keycode)`（无需 root / `/dev/input` 权限，开箱即用，按一次步进调速，Space 急停，R 重置）
-    2. 可选 Linux `evdev` 全局按键按住即走模式（当用户具备 `/dev/input/event*` 读取权限且显式开启时）
+    仅响应 MuJoCo Viewer 窗口回调。按一次步进调速，Space 清零，R 重置。
     """
 
     # GLFW / ASCII 大写键码（MuJoCo viewer key_callback 传入大写 ASCII 码）
@@ -148,22 +147,14 @@ class KeyboardTeleop:
         controller: MotionController,
         step_vx: float = 0.25,
         step_vy: float = 0.20,
-        step_wz: float = 0.40,
-        hold_vx: float = 0.60,
-        hold_vy: float = 0.40,
-        hold_wz: float = 0.80,
+        step_wz: float = 0.35,
         on_log: Callable[[str], None] | None = None,
     ) -> None:
         self.controller = controller
         self.step_vx = float(step_vx)
         self.step_vy = float(step_vy)
         self.step_wz = float(step_wz)
-        self.hold_vx = float(hold_vx)
-        self.hold_vy = float(hold_vy)
-        self.hold_wz = float(hold_wz)
         self.on_log = on_log
-        self._pressed: set[str] = set()
-        self._evdev_active = False
 
     def _emit(self, msg: str) -> None:
         if self.on_log is not None:
@@ -202,79 +193,11 @@ class KeyboardTeleop:
             self._emit(f"[KEY E] 右转调速 -> vx={cmd.vx:.2f}, vy={cmd.vy:.2f}, wz={cmd.wz:.2f}")
             return True
         if keycode == self.KEY_SPACE:
-            self._pressed.clear()
             self.controller.stop()
-            self._emit("[KEY Space] 急停 -> 指令清零 (0.00, 0.00, 0.00)")
+            self._emit("[KEY Space] 停止 -> 指令清零 (0.00, 0.00, 0.00)")
             return True
         if keycode == self.KEY_R:
-            self._pressed.clear()
             self.controller.request_reset()
             self._emit("[KEY R] 重置机器人位姿与策略历史缓存")
             return True
         return False
-
-    def try_start_evdev_listener(self) -> bool:
-        """可选启动 evdev 按住移动监听；若无权限则静默回退到 Viewer key_callback 模式。"""
-        try:
-            import evdev
-        except ImportError:
-            return False
-
-        key_map = {
-            evdev.ecodes.KEY_W: "w",
-            evdev.ecodes.KEY_S: "s",
-            evdev.ecodes.KEY_A: "a",
-            evdev.ecodes.KEY_D: "d",
-            evdev.ecodes.KEY_Q: "q",
-            evdev.ecodes.KEY_E: "e",
-            evdev.ecodes.KEY_SPACE: "space",
-            evdev.ecodes.KEY_R: "r",
-        }
-        devices = []
-        for path in evdev.list_devices():
-            try:
-                dev = evdev.InputDevice(path)
-                caps = dev.capabilities()
-                if evdev.ecodes.KEY_W in caps.get(evdev.ecodes.EV_KEY, []):
-                    devices.append(dev)
-            except Exception:
-                continue
-        if not devices:
-            return False
-
-        def _loop(device) -> None:
-            try:
-                for event in device.read_loop():
-                    if event.type != evdev.ecodes.EV_KEY:
-                        continue
-                    name = key_map.get(event.code)
-                    if not name:
-                        continue
-                    if name == "space" and event.value == 1:
-                        self._pressed.clear()
-                        self.controller.stop()
-                    elif name == "r" and event.value == 1:
-                        self._pressed.clear()
-                        self.controller.request_reset()
-                    else:
-                        if event.value == 1:
-                            self._pressed.add(name)
-                        elif event.value == 0:
-                            self._pressed.discard(name)
-                        vx = (self.hold_vx if "w" in self._pressed else 0.0) - (
-                            self.hold_vx if "s" in self._pressed else 0.0
-                        )
-                        vy = (self.hold_vy if "a" in self._pressed else 0.0) - (
-                            self.hold_vy if "d" in self._pressed else 0.0
-                        )
-                        wz = (self.hold_wz if "q" in self._pressed else 0.0) - (
-                            self.hold_wz if "e" in self._pressed else 0.0
-                        )
-                        self.controller.set_command(vx, vy, wz)
-            except Exception:
-                pass
-
-        for d in devices:
-            threading.Thread(target=_loop, args=(d,), daemon=True).start()
-        self._evdev_active = True
-        return True

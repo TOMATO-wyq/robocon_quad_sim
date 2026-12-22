@@ -20,7 +20,7 @@ from typing import Sequence
 import mujoco
 import numpy as np
 
-from .control import KeyboardTeleop, MotionController
+from .control import KeyboardTeleop, MotionController, VelocityCommand
 from .policy import GaitPhaseClock, HIMLocoPolicy
 from .scene_manager import DEFAULT_XZ2_XML, ActuatorContractCfg, ComposedSceneResult, SceneComposer
 from .vision import (
@@ -133,12 +133,7 @@ class MuJoCoSim2SimRunner:
         ) = self._build_name_aligned_mapping()
 
         # 4. 初始化运动控制器、机载 IMU、独立深度相机与隔离的真值评估器
-        self.controller = controller if controller is not None else MotionController(
-            vx_range=(-1.0, 1.0),
-            vy_range=(-1.0, 1.0),
-            wz_range=(-1.0, 1.0),
-            deadband=0.02,
-        )
+        self.controller = controller if controller is not None else MotionController()
         self._gyro = self.data.sensor("imu_ang_vel")
         self.imu_reader = ImuReader(self.model, self.base_body_name)
         self.camera: ForwardDepthCamera | None = (
@@ -186,6 +181,10 @@ class MuJoCoSim2SimRunner:
             np.asarray(dof_indices, dtype=np.int32),
             np.asarray(act_indices, dtype=np.int32),
         )
+
+    def set_command(self, vx: float, vy: float, wz: float) -> VelocityCommand:
+        """设置持续生效的机体系速度，单位为 m/s、m/s、rad/s。"""
+        return self.controller.set_command(vx, vy, wz)
 
     def reset(
         self,
@@ -303,14 +302,13 @@ class MuJoCoSim2SimRunner:
         self,
         duration_s: float | None = None,
         show_depth_window: bool = False,
+        keyboard_step: tuple[float, float, float] = (0.25, 0.20, 0.35),
     ) -> None:
         """启动原生 MuJoCo 3D 可视化交互窗口 + 键盘遥控 (W/S/A/D/Q/E/Space/R)。"""
         import mujoco.viewer
 
-        teleop = KeyboardTeleop(self.controller, on_log=print)
-        evdev_ok = teleop.try_start_evdev_listener()
-        mode_note = "evdev 按住移动 + Viewer 按键双模式" if evdev_ok else "Viewer 窗口按键步进调速模式"
-
+        teleop = KeyboardTeleop(self.controller, *keyboard_step, on_log=print)
+        mode_note = "Viewer 窗口按键步进调速模式"
         print("=" * 72)
         print(
             f"[XZ2 Sim2Sim] 场地: {self.composed.scene_name} | 策略: {self.policy_hz:.0f} Hz / "
