@@ -1,0 +1,330 @@
+START show-depth-1 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-1", "session": 95007, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.376}
+START show-depth-2 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-2", "session": 95176, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.466}
+START show-depth-3 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-3", "session": 95550, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.269}
+START show-depth-4 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-4", "session": 95809, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.301}
+START show-depth-5 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-5", "session": 96042, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.702}
+START show-depth-6 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-6", "session": 96280, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.385}
+START show-depth-7 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-7", "session": 96742, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.337}
+START show-depth-8 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-8", "session": 97212, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.82}
+START show-depth-9 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-9", "session": 97758, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.548}
+START show-depth-10 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-10", "session": 98018, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.444}
+START show-depth-11 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-11", "session": 98248, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.483}
+START show-depth-12 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-12", "session": 98479, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.684}
+START show-depth-13 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-13", "session": 98856, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.678}
+START show-depth-14 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-14", "session": 99329, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 5.216}
+START show-depth-15 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-15", "session": 99846, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.973}
+START no-camera-1 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-1", "session": 100318, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.142}
+START no-camera-2 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-2", "session": 100718, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.392}
+START no-camera-3 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-3", "session": 100997, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 4.467}
+START no-camera-4 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-4", "session": 101212, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.926}
+START no-camera-5 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-5", "session": 101417, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.953}
+START no-camera-6 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-6", "session": 101632, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.917}
+START no-camera-7 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-7", "session": 101841, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.877}
+START no-camera-8 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-8", "session": 102038, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.929}
+START no-camera-9 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-9", "session": 102258, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.944}
+START no-camera-10 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-10", "session": 102468, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.957}
+START no-camera-11 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-11", "session": 102671, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.886}
+START no-camera-12 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-12", "session": 102873, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.893}
+START no-camera-13 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-13", "session": 103103, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.838}
+START no-camera-14 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-14", "session": 103307, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.748}
+START no-camera-15 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "no-camera-15", "session": 103515, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.89}

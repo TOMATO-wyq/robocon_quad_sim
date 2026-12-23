@@ -78,12 +78,18 @@ git -C "$TRAIN" status --short
 
 控制组原生部署入口可直接使用显式 ONNX，无需启动训练框架。自测脚本输出两份逐拍 CSV、机器可读报告、相机样本、截图、同步视频和控制曲线。平地 36 秒，比赛场地 18 秒。工况与判据详见 [TEST_REPORT.md](TEST_REPORT.md)。
 
-可选窗口检查使用本机现有的 Xvfb、xdotool 和 GLFW，在单独的虚拟显示器发送按键，检查日志中八个绑定。
+可选窗口检查使用本机现有的 Xvfb、xdotool 和 GLFW。请同时检查程序退出码和八个绑定。下面的退出回归在独立 Linux 会话运行，逐次记录日志到 reports/viewer_regression，已有文件不会被覆盖。--extras 使用独立环境中的 python-xlib 发送关窗消息，并测试中断、异常和本机 NVIDIA GLX。
 
 ```bash
-scripts/check_viewer.sh 2>&1 | tee reports/viewer.log
-for key in W S A D Q E Space R; do grep -F "[KEY $key]" reports/viewer.log; done
+set -eo pipefail
+run_id=$(date +%Y%m%d-%H%M%S)
+scripts/check_viewer.sh 2>&1 | tee "reports/viewer-$run_id.log"
+for key in W S A D Q E Space R; do grep -F "[KEY $key]" "reports/viewer-$run_id.log"; done
+env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 scripts/check_viewer_exit.py --rounds 15 --log "timed-$run_id.log"
+env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 scripts/check_viewer_exit.py --extras --log "events-$run_id.log"
 ```
+
+Linux 图形入口使用锁定版本 MuJoCo 3.17.0 的内部被动渲染入口，显式持有本次线程。启动等待上限 10 秒，退出请求和线程回收共用 5 秒等待预算。超时或渲染异常会报错。升级 MuJoCo 后请复核该版本的 `viewer._launch_internal`、句柄回传和关闭协议，并重跑[窗口退出回归](reports/viewer_regression/README.md)。单次 Ctrl+C 仍会传播 KeyboardInterrupt，终端通常显示退出码 130。
 
 以下是单独的上游附加检查。当前快照缺训练日志，预期返回非零，详见[上游输出](reports/upstream_tests.log)。不要自行生成缺失的训练配置。
 

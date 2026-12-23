@@ -1,0 +1,214 @@
+START show-depth-1 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+Fatal Python error: Segmentation fault
+
+Current thread 0x00007f39debff640 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/mujoco/viewer.py", line 525 in _launch_internal
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 953 in run
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 1016 in _bootstrap_inner
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 973 in _bootstrap
+
+Thread 0x00007f3b8fa23480 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/glfw/__init__.py", line 836 in terminate
+
+Extension modules: numpy.core._multiarray_umath, numpy.core._multiarray_tests, numpy.linalg._umath_linalg, numpy.fft._pocketfft_internal, numpy.random._common, numpy.random.bit_generator, numpy.random._bounded_integers, numpy.random._mt19937, numpy.random.mtrand, numpy.random._philox, numpy.random._pcg64, numpy.random._sfc64, numpy.random._generator, yaml._yaml, google._upb._message (total: 15)
+Segmentation fault (core dumped)
+END {"case": "show-depth-1", "session": 84308, "rc": 139, "timeout": false, "residual": [], "errors": ["Fatal Python error: Segmentation fault", "Segmentation fault (core dumped)"], "missing": [], "ok": false, "seconds": 3.8}
+START show-depth-2 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+Fatal Python error: Segmentation fault
+
+Current thread 0x00007ff223fff640 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/mujoco/viewer.py", line 525 in _launch_internal
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 953 in run
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 1016 in _bootstrap_inner
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 973 in _bootstrap
+
+Thread 0x00007ff32f337480 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/glfw/__init__.py", line 836 in terminate
+
+Extension modules: numpy.core._multiarray_umath, numpy.core._multiarray_tests, numpy.linalg._umath_linalg, numpy.fft._pocketfft_internal, numpy.random._common, numpy.random.bit_generator, numpy.random._bounded_integers, numpy.random._mt19937, numpy.random.mtrand, numpy.random._philox, numpy.random._pcg64, numpy.random._sfc64, numpy.random._generator, yaml._yaml, google._upb._message (total: 15)
+Segmentation fault (core dumped)
+END {"case": "show-depth-2", "session": 84466, "rc": 139, "timeout": false, "residual": [], "errors": ["Fatal Python error: Segmentation fault", "Segmentation fault (core dumped)"], "missing": [], "ok": false, "seconds": 3.681}
+START show-depth-3 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-3", "session": 84627, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.694}
+START show-depth-4 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+Fatal Python error: Segmentation fault
+
+Current thread 0x00007f4b5bfff640 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/mujoco/viewer.py", line 525 in _launch_internal
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 953 in run
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 1016 in _bootstrap_inner
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 973 in _bootstrap
+
+Thread 0x00007f4cea0c2480 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/glfw/__init__.py", line 836 in terminate
+
+Extension modules: numpy.core._multiarray_umath, numpy.core._multiarray_tests, numpy.linalg._umath_linalg, numpy.fft._pocketfft_internal, numpy.random._common, numpy.random.bit_generator, numpy.random._bounded_integers, numpy.random._mt19937, numpy.random.mtrand, numpy.random._philox, numpy.random._pcg64, numpy.random._sfc64, numpy.random._generator, yaml._yaml, google._upb._message (total: 15)
+Segmentation fault (core dumped)
+END {"case": "show-depth-4", "session": 84810, "rc": 139, "timeout": false, "residual": [], "errors": ["Fatal Python error: Segmentation fault", "Segmentation fault (core dumped)"], "missing": [], "ok": false, "seconds": 3.754}
+START show-depth-5 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+END {"case": "show-depth-5", "session": 84969, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.791}
+START no-camera-1 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+Fatal Python error: Segmentation fault
+
+Current thread 0x00007fabe0ff9640 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/mujoco/viewer.py", line 525 in _launch_internal
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 953 in run
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 1016 in _bootstrap_inner
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 973 in _bootstrap
+
+Thread 0x00007fac5d790480 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/glfw/__init__.py", line 836 in terminate
+
+Extension modules: numpy.core._multiarray_umath, numpy.core._multiarray_tests, numpy.linalg._umath_linalg, numpy.fft._pocketfft_internal, numpy.random._common, numpy.random.bit_generator, numpy.random._bounded_integers, numpy.random._mt19937, numpy.random.mtrand, numpy.random._philox, numpy.random._pcg64, numpy.random._sfc64, numpy.random._generator, yaml._yaml, google._upb._message (total: 15)
+Segmentation fault (core dumped)
+END {"case": "no-camera-1", "session": 85228, "rc": 139, "timeout": false, "residual": [], "errors": ["Fatal Python error: Segmentation fault", "Segmentation fault (core dumped)"], "missing": [], "ok": false, "seconds": 3.234}
+START no-camera-2 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+Fatal Python error: Segmentation fault
+
+Current thread 0x00007f3980ff9640 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/mujoco/viewer.py", line 525 in _launch_internal
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 953 in run
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 1016 in _bootstrap_inner
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 973 in _bootstrap
+
+Thread 0x00007f3a145f8480 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/glfw/__init__.py", line 836 in terminate
+
+Extension modules: numpy.core._multiarray_umath, numpy.core._multiarray_tests, numpy.linalg._umath_linalg, numpy.fft._pocketfft_internal, numpy.random._common, numpy.random.bit_generator, numpy.random._bounded_integers, numpy.random._mt19937, numpy.random.mtrand, numpy.random._philox, numpy.random._pcg64, numpy.random._sfc64, numpy.random._generator, yaml._yaml, google._upb._message (total: 15)
+Segmentation fault (core dumped)
+END {"case": "no-camera-2", "session": 85440, "rc": 139, "timeout": false, "residual": [], "errors": ["Fatal Python error: Segmentation fault", "Segmentation fault (core dumped)"], "missing": [], "ok": false, "seconds": 3.285}
+START no-camera-3 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+Fatal Python error: Segmentation fault
+
+Current thread 0x00007f56097fa640 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/mujoco/viewer.py", line 525 in _launch_internal
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 953 in run
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 1016 in _bootstrap_inner
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 973 in _bootstrap
+
+Thread 0x00007f56c608b480 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/glfw/__init__.py", line 836 in terminate
+
+Extension modules: numpy.core._multiarray_umath, numpy.core._multiarray_tests, numpy.linalg._umath_linalg, numpy.fft._pocketfft_internal, numpy.random._common, numpy.random.bit_generator, numpy.random._bounded_integers, numpy.random._mt19937, numpy.random.mtrand, numpy.random._philox, numpy.random._pcg64, numpy.random._sfc64, numpy.random._generator, yaml._yaml, google._upb._message (total: 15)
+Segmentation fault (core dumped)
+END {"case": "no-camera-3", "session": 85648, "rc": 139, "timeout": false, "residual": [], "errors": ["Fatal Python error: Segmentation fault", "Segmentation fault (core dumped)"], "missing": [], "ok": false, "seconds": 3.244}
+START no-camera-4 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+Fatal Python error: Segmentation fault
+
+Current thread 0x00007febba7fc640 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/mujoco/viewer.py", line 525 in _launch_internal
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 953 in run
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 1016 in _bootstrap_inner
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 973 in _bootstrap
+
+Thread 0x00007fec7656d480 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/glfw/__init__.py", line 836 in terminate
+
+Extension modules: numpy.core._multiarray_umath, numpy.core._multiarray_tests, numpy.linalg._umath_linalg, numpy.fft._pocketfft_internal, numpy.random._common, numpy.random.bit_generator, numpy.random._bounded_integers, numpy.random._mt19937, numpy.random.mtrand, numpy.random._philox, numpy.random._pcg64, numpy.random._sfc64, numpy.random._generator, yaml._yaml, google._upb._message (total: 15)
+Segmentation fault (core dumped)
+END {"case": "no-camera-4", "session": 85863, "rc": 139, "timeout": false, "residual": [], "errors": ["Fatal Python error: Segmentation fault", "Segmentation fault (core dumped)"], "missing": [], "ok": false, "seconds": 3.286}
+START no-camera-5 GLX=unset ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--scene', 'robocon2027', '--duration', '2', '--no-camera']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+Fatal Python error: Segmentation fault
+
+Current thread 0x00007ff0057fa640 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/mujoco/viewer.py", line 525 in _launch_internal
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 953 in run
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 1016 in _bootstrap_inner
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/threading.py", line 973 in _bootstrap
+
+Thread 0x00007ff0c29a7480 (most recent call first):
+  File "/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/glfw/__init__.py", line 836 in terminate
+
+Extension modules: numpy.core._multiarray_umath, numpy.core._multiarray_tests, numpy.linalg._umath_linalg, numpy.fft._pocketfft_internal, numpy.random._common, numpy.random.bit_generator, numpy.random._bounded_integers, numpy.random._mt19937, numpy.random.mtrand, numpy.random._philox, numpy.random._pcg64, numpy.random._sfc64, numpy.random._generator, yaml._yaml, google._upb._message (total: 15)
+Segmentation fault (core dumped)
+END {"case": "no-camera-5", "session": 86074, "rc": 139, "timeout": false, "residual": [], "errors": ["Fatal Python error: Segmentation fault", "Segmentation fault (core dumped)"], "missing": [], "ok": false, "seconds": 3.307}

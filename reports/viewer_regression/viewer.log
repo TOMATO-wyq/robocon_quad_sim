@@ -1,0 +1,21 @@
+Virtual display :101
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: Viewer 窗口按键步进调速模式
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+6291462
+[KEY W] 前进调速 -> vx=0.25, vy=0.00, wz=0.00
+[KEY S] 后退调速 -> vx=0.00, vy=0.00, wz=0.00
+[KEY A] 左移调速 -> vx=0.00, vy=0.20, wz=0.00
+[KEY D] 右移调速 -> vx=0.00, vy=0.00, wz=0.00
+[KEY Q] 左转调速 -> vx=0.00, vy=0.00, wz=0.35
+[KEY E] 右转调速 -> vx=0.00, vy=0.00, wz=0.00
+[KEY W] 前进调速 -> vx=0.25, vy=0.00, wz=0.00
+[KEY Space] 停止 -> 指令清零 (0.00, 0.00, 0.00)
+[KEY R] 重置机器人位姿与策略历史缓存
+Viewer: all eight key callbacks observed
+key probe rc=0

@@ -12,7 +12,10 @@ MuJoCo Sim2Sim 物理闭环运行器 (MuJoCoSim2SimRunner)。
 """
 from __future__ import annotations
 
+import sys
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -32,6 +35,65 @@ from .vision import (
     ImuReader,
     ImuReading,
 )
+
+
+@contextmanager
+def _passive_viewer(model, data, key_callback):
+    """持有本次 Viewer 的渲染线程，在调用者释放相机或退出 Python 之前收回。"""
+    import mujoco.viewer
+
+    if sys.platform == "darwin":  # mjpython 使用专用 UI 调度器
+        with mujoco.viewer.launch_passive(model, data, key_callback=key_callback) as handle:
+            yield handle, handle.is_running
+        return
+
+    # MuJoCo 3.17 的 launch_passive 没有返回线程，Handle.close 只请求退出。
+    # 沿用该版本的被动渲染入口及句柄回传协议，避免按线程名或全局线程差集猜测所有权。
+    mujoco.mj_forward(model, data)
+    ready = threading.Event()
+    handle = None
+    failure = None
+
+    class Handoff:
+        def put_nowait(self, value):
+            nonlocal handle
+            handle = value
+            ready.set()
+
+    def render():
+        nonlocal failure
+        try:
+            mujoco.viewer._launch_internal(
+                model, data, run_physics_thread=False, handle_return=Handoff(),
+                key_callback=key_callback,
+            )
+        except BaseException as exc:
+            failure = exc  # 由主线程在 join 后重新抛出
+        finally:
+            ready.set()
+
+    thread = threading.Thread(target=render, name="QuadSim Viewer", daemon=True)
+    thread.start()
+    try:
+        if not ready.wait(timeout=10):
+            raise TimeoutError("MuJoCo Viewer 启动超时")
+        if handle is not None:
+            # 后台异常时底层句柄可能还处于 running 状态，不能让无限时长主循环继续。
+            yield handle, lambda: thread.is_alive() and handle.is_running()
+        elif failure is None:
+            raise RuntimeError("MuJoCo Viewer 在返回句柄前退出")
+    finally:
+        # 启动中收到 Ctrl+C 时也给刚创建的窗口机会交回句柄。
+        deadline = time.monotonic() + 5
+        try:
+            if ready.wait(timeout=5) and handle is not None:
+                handle.close()
+        finally:
+            thread.join(timeout=max(0, deadline - time.monotonic()))
+            if thread.is_alive():
+                raise TimeoutError("MuJoCo Viewer 渲染线程未在 5 秒内退出")
+            if failure is not None:
+                raise failure
 
 
 @dataclass
@@ -304,8 +366,6 @@ class MuJoCoSim2SimRunner:
         keyboard_step: tuple[float, float, float] = (0.25, 0.20, 0.35),
     ) -> None:
         """启动原生 MuJoCo 3D 可视化交互窗口 + 键盘遥控 (W/S/A/D/Q/E/Space/R)。"""
-        import mujoco.viewer
-
         teleop = KeyboardTeleop(self.controller, *keyboard_step, on_log=print)
         mode_note = "Viewer 窗口按键步进调速模式"
         print("=" * 72)
@@ -316,11 +376,11 @@ class MuJoCoSim2SimRunner:
         print("[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置")
         print("=" * 72)
 
-        with mujoco.viewer.launch_passive(
+        with _passive_viewer(
             self.model,
             self.sensor_data,
             key_callback=teleop.handle_keycode,
-        ) as viewer:
+        ) as (viewer, is_running):
             viewer.cam.lookat[:] = [self.spawn_pos[0], self.spawn_pos[1], self.spawn_pos[2]]
             viewer.cam.distance = 2.4
             viewer.cam.azimuth = 135.0
@@ -329,7 +389,7 @@ class MuJoCoSim2SimRunner:
 
             deadline = time.perf_counter()
             wall_t0 = deadline
-            while viewer.is_running():
+            while is_running():
                 if duration_s is not None and (time.perf_counter() - wall_t0) >= duration_s:
                     break
                 telem = self.step_control()

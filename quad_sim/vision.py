@@ -238,6 +238,7 @@ class ForwardDepthCamera:
     def __init__(self, mj_model: mujoco.MjModel, config: CameraConfig | None = None) -> None:
         self.model = mj_model
         self.cfg = config if config is not None else CameraConfig()
+        self._preview_windows: set[str] = set()
         self.cam_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, self.cfg.name)
         if self.cam_id < 0:
             raise ValueError(f"MuJoCo 模型中未找到相机 '{self.cfg.name}'，请通过 SceneComposer 自动挂载相机")
@@ -397,6 +398,7 @@ class ForwardDepthCamera:
         panel_rgb = self.make_rgbd_panel(frame)
         panel_bgr = cv2.cvtColor(panel_rgb, cv2.COLOR_RGB2BGR)
         cv2.imshow(window_name, panel_bgr)
+        self._preview_windows.add(window_name)
         cv2.waitKey(1)
 
     @staticmethod
@@ -445,8 +447,13 @@ class ForwardDepthCamera:
         return np.concatenate([pts.astype(np.float32), rgb_sub], axis=-1)
 
     def close(self) -> None:
-        if self._renderer is not None:
-            self._renderer.close()
+        try:
+            while self._preview_windows:
+                cv2.destroyWindow(self._preview_windows.pop())
+        finally:
+            if self._renderer is not None:
+                self._renderer.close()
+                self._renderer = None
 
 
 @dataclass(frozen=True)
