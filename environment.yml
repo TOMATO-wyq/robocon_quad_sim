@@ -10,6 +10,8 @@ dependencies:
       - torchvision==0.22.1+cu128
       - numpy==1.26.4
       - mujoco==3.17.0
+      - glfw==2.11.1
+      - python-xlib==0.33; sys_platform == 'linux'
       - onnx==1.23.2
       - onnxruntime==1.23.2
       - PyYAML==6.0.5

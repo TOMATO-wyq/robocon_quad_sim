@@ -132,7 +132,7 @@ class KeyboardTeleop:
     仅响应 MuJoCo Viewer 窗口回调。按一次步进调速，Space 清零，R 重置。
     """
 
-    # GLFW / ASCII 大写键码（MuJoCo viewer key_callback 传入大写 ASCII 码）
+    # GLFW / ASCII 大写键码。窗口层仅消费这些无修饰键。
     KEY_W = ord("W")
     KEY_S = ord("S")
     KEY_A = ord("A")
@@ -141,6 +141,7 @@ class KeyboardTeleop:
     KEY_E = ord("E")
     KEY_SPACE = ord(" ")
     KEY_R = ord("R")
+    KEYS = frozenset((KEY_W, KEY_S, KEY_A, KEY_D, KEY_Q, KEY_E, KEY_SPACE, KEY_R))
 
     def __init__(
         self,

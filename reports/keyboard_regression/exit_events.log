@@ -1,0 +1,79 @@
+START close GLX=unset ['timeout', '18', 'xvfb-run', '-a', '/home/tomato/miniconda3/envs/robocon_quad_sim/bin/python', '-I', '-B', '../../scripts/check_viewer_exit.py', '--event', 'close']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: 聚焦 MuJoCo 窗口，无修饰键单按步进调速，长按不连发
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+Viewer 2097165 RGB-D 6291462 event close
+remaining_threads [] preview_windows 0 renderer_released True
+END {"case": "close", "session": 160686, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 3.412}
+START sigint GLX=unset ['timeout', '18', 'xvfb-run', '-a', '/home/tomato/miniconda3/envs/robocon_quad_sim/bin/python', '-I', '-B', '../../scripts/check_viewer_exit.py', '--event', 'sigint']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: 聚焦 MuJoCo 窗口，无修饰键单按步进调速，长按不连发
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+Viewer 2097165 RGB-D 6291462 event sigint
+remaining_threads [] preview_windows 0 renderer_released True
+Traceback (most recent call last):
+  File "/home/tomato/code/robocon_quad_sim/reports/keyboard_regression/../../scripts/check_viewer_exit.py", line 167, in <module>
+    raise SystemExit(main())
+  File "/home/tomato/code/robocon_quad_sim/reports/keyboard_regression/../../scripts/check_viewer_exit.py", line 147, in main
+    return event_probe(args.event)
+  File "/home/tomato/code/robocon_quad_sim/reports/keyboard_regression/../../scripts/check_viewer_exit.py", line 113, in event_probe
+    return cli.main()
+  File "/home/tomato/code/robocon_quad_sim/scripts/run_sim2sim.py", line 220, in main
+    runner.run_interactive_viewer(
+  File "/home/tomato/code/robocon_quad_sim/quad_sim/runner.py", line 398, in run_interactive_viewer
+    telem = self.step_control()
+  File "/home/tomato/code/robocon_quad_sim/reports/keyboard_regression/../../scripts/check_viewer_exit.py", line 105, in step
+    os.kill(os.getpid(), signal.SIGINT)
+KeyboardInterrupt
+END {"case": "sigint", "session": 161121, "rc": 130, "timeout": false, "residual": [], "errors": ["Traceback (most recent call last):", "KeyboardInterrupt"], "missing": [], "ok": true, "seconds": 3.11}
+START error GLX=unset ['timeout', '18', 'xvfb-run', '-a', '/home/tomato/miniconda3/envs/robocon_quad_sim/bin/python', '-I', '-B', '../../scripts/check_viewer_exit.py', '--event', 'error']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: 聚焦 MuJoCo 窗口，无修饰键单按步进调速，长按不连发
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+Viewer 2097165 RGB-D 6291462 event error
+remaining_threads [] preview_windows 0 renderer_released True
+Traceback (most recent call last):
+  File "/home/tomato/code/robocon_quad_sim/reports/keyboard_regression/../../scripts/check_viewer_exit.py", line 167, in <module>
+    raise SystemExit(main())
+  File "/home/tomato/code/robocon_quad_sim/reports/keyboard_regression/../../scripts/check_viewer_exit.py", line 147, in main
+    return event_probe(args.event)
+  File "/home/tomato/code/robocon_quad_sim/reports/keyboard_regression/../../scripts/check_viewer_exit.py", line 113, in event_probe
+    return cli.main()
+  File "/home/tomato/code/robocon_quad_sim/scripts/run_sim2sim.py", line 220, in main
+    runner.run_interactive_viewer(
+  File "/home/tomato/code/robocon_quad_sim/quad_sim/runner.py", line 398, in run_interactive_viewer
+    telem = self.step_control()
+  File "/home/tomato/code/robocon_quad_sim/reports/keyboard_regression/../../scripts/check_viewer_exit.py", line 107, in step
+    raise RuntimeError("viewer regression injection")
+RuntimeError: viewer regression injection
+END {"case": "error", "session": 161353, "rc": 1, "timeout": false, "residual": [], "errors": ["Traceback (most recent call last):", "RuntimeError: viewer regression injection"], "missing": [], "ok": true, "seconds": 3.079}
+START nvidia-glx GLX=nvidia ['timeout', '18', 'xvfb-run', '-a', '../../run_sim.sh', '--duration', '5', '--show-depth']
+WARNING: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+
+/home/tomato/code/robocon_quad_sim/quad_sim/scene_manager.py:426: UserWarning: Attaching a spec with an empty prefix may prevent the model from being saved correctly.
+  mj_model = scene_spec.compile()
+========================================================================
+[XZ2 Sim2Sim] 场地: robocon2027 | 策略: 50 Hz / 物理: 200 Hz | 键盘: 聚焦 MuJoCo 窗口，无修饰键单按步进调速，长按不连发
+[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置
+========================================================================
+[t=  1.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.304)
+[t=  2.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+[t=  3.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+[t=  4.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+[t=  5.00s] cmd=(+0.00,+0.00,+0.00) eval_pos=(+0.01,+0.00,0.303)
+END {"case": "nvidia-glx", "session": 161585, "rc": 0, "timeout": false, "residual": [], "errors": [], "missing": [], "ok": true, "seconds": 6.938}

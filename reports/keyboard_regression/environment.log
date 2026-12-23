@@ -1,0 +1,38 @@
+2b2a03e7f5deacb7bead07e764d0889dccc474a2
+bbb06a39685ef08670da1c658ae3b29e795f38b7
+## main...origin/main
+No broken requirements found.
+3.10.22 | packaged by conda-forge | (main, Oct  6 2026, 23:02:24) [GCC 14.4.0]
+mujoco 3.17.0
+glfw 2.11.1
+python-xlib 0.33
+Pillow 12.3.0
+opencv-python 4.11.0.86
+GLFW (3, 4, 0)
+r 0 ('Shadow', '1', 'S')
+r 1 ('Wireframe', '0', 'W')
+r 2 ('Reflection', '1', 'R')
+v 3 ('Camera', '0', 'Q')
+v 9 ('Equality', '0', 'E')
+v 19 ('Auto Connect', '0', 'A')
+v 22 ('Static Body', '1', 'D')
+/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/mujoco/viewer.py 448 (model: Optional[mujoco._structs.MjModel] = None, data: Optional[mujoco._structs.MjData] = None, *, run_physics_thread: bool, loader: Union[Callable[[], Tuple[mujoco._structs.MjModel, mujoco._structs.MjData]], Callable[[], Tuple[mujoco._structs.MjModel, mujoco._structs.MjData, str]], NoneType] = None, handle_return: Optional[ForwardRef('queue.Queue[Handle]')] = None, key_callback: Optional[Callable[[int], NoneType]] = None, show_left_ui: bool = True, show_right_ui: bool = True) -> None
+455 key_callback: Optional[KeyCallbackType] = None,
+487 simulate = _Simulate(
+488 cam, opt, pert, user_scn, run_physics_thread, key_callback
+525 simulate.render_loop()
+528 simulate.destroy()
+/home/tomato/miniconda3/envs/robocon_quad_sim/lib/python3.10/site-packages/glfw/__init__.py 1984 (window, cbfun)
+1984 def set_key_callback(window, cbfun):
+1989 GLFWkeyfun glfwSetKeyCallback(GLFWwindow* window, GLFWkeyfun cbfun);
+1993 if window_addr in _key_callback_repository:
+1994 previous_callback = _key_callback_repository[window_addr]
+1996 previous_callback = None
+2000 _key_callback_repository[window_addr] = (cbfun, c_cbfun)
+2002 _glfw.glfwSetKeyCallback(window, cbfun)
+2003 if previous_callback is not None and previous_callback[0] != 0:
+2004 return previous_callback[0]
+env ['glfw==2.11.1', "python-xlib==0.33; sys_platform == 'linux'"]
+MUJOCO_LOG.TXT: 失败
+Ignored root log: 6642 byte prefix unchanged. Bytes appended since initial snapshot: 123 b'WARNING Wed Dec 23 10:50:41 2026: Attaching a spec with an empty prefix may prevent the model from being saved correctly.\n\n'
+Matched 161 Counter({'reports/acceptance_recheck': 97, 'reports/acceptance': 31, 'reports/viewer_regression': 14, 'inputs': 3, 'reports/acceptance/cli_alt': 2, 'reports/acceptance/cli_auto': 2, 'reports/acceptance/cli_config': 2, 'reports/acceptance/cli_flat': 2, 'reports/acceptance_recheck/cli_auto': 2, 'reports/acceptance_recheck/cli_rgbd': 2, 'reports/acceptance_recheck/cli_scene': 2, 'reports/acceptance/cli_reference': 1, 'reports/acceptance_recheck/cli_bare': 1})

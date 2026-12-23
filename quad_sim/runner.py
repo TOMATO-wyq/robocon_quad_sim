@@ -63,10 +63,13 @@ def _passive_viewer(model, data, key_callback):
     def render():
         nonlocal failure
         try:
-            mujoco.viewer._launch_internal(
-                model, data, run_physics_thread=False, handle_return=Handoff(),
-                key_callback=key_callback,
-            )
+            if key_callback is None:
+                mujoco.viewer._launch_internal(
+                    model, data, run_physics_thread=False, handle_return=Handoff(), key_callback=None,
+                )
+            else:
+                from .viewer_keys import launch_keyboard_viewer
+                launch_keyboard_viewer(model, data, Handoff(), key_callback)
         except BaseException as exc:
             failure = exc  # 由主线程在 join 后重新抛出
         finally:
@@ -367,7 +370,7 @@ class MuJoCoSim2SimRunner:
     ) -> None:
         """启动原生 MuJoCo 3D 可视化交互窗口 + 键盘遥控 (W/S/A/D/Q/E/Space/R)。"""
         teleop = KeyboardTeleop(self.controller, *keyboard_step, on_log=print)
-        mode_note = "Viewer 窗口按键步进调速模式"
+        mode_note = "聚焦 MuJoCo 窗口，无修饰键单按步进调速，长按不连发"
         print("=" * 72)
         print(
             f"[XZ2 Sim2Sim] 场地: {self.composed.scene_name} | 策略: {self.policy_hz:.0f} Hz / "

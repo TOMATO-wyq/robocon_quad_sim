@@ -1,0 +1,19 @@
+{
+  "scene": "robocon2027",
+  "onnx": "policy.onnx",
+  "command": [
+    0.4,
+    0.0,
+    0.0
+  ],
+  "control_steps": 500,
+  "physics_steps": 2000,
+  "sim_time_s": 10.0,
+  "final_base_pos_m": [
+    3.9613,
+    -0.0649,
+    0.3037
+  ],
+  "mean_base_height_m": 0.3042,
+  "mean_body_vx_m_s": 0.3964
+}

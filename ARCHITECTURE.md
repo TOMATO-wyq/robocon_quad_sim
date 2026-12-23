@@ -33,6 +33,7 @@ IMU 角速度、投影重力、关节反馈、相位、上一动作
 | assets/scenes/flat_ground.xml | 独立平地 |
 | quad_sim/scene_manager.py | 用 MjSpec 在内存组合地形、机器人、执行器和相机 |
 | quad_sim/control.py | 线程安全的速度指令、键盘步进和复位请求 |
+| quad_sim/viewer_keys.py | 在被动渲染线程中分流当前 GLFW 窗口的事件，遥控只接收无修饰的初次按下，原生回调处理其余快捷键 |
 | quad_sim/policy.py | 检查 XZ2 HIM 元数据及输入输出类型，构建相位与历史，执行推理 |
 | quad_sim/runner.py | reset、按名字绑定关节和执行器、控制周期、遥测、Viewer |
 | quad_sim/vision.py | 针孔相机、深度反投影、IMU、只供评估的真值读取器 |

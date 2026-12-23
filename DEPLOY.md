@@ -5,10 +5,13 @@
 ## 直接启动
 
 ```bash
-./run_sim.sh --scene robocon2027 --show-depth
+./run_sim.sh                # 仅显示 MuJoCo 窗口
+./run_sim.sh --show-depth   # 同时显示 RGB-D 预览
 ```
 
-默认使用 `inputs/policy.onnx`，从启动区 1 中心 (0,0,0.306) m 朝向 +X 站立。聚焦 MuJoCo 窗口，按 W/S 增减前向速度、A/D 增减横向速度、Q/E 增减左转角速度。松开保持，Space 清零指令，R 重置。关闭 Viewer 退出。交互模式按墙钟节拍尝试 50 Hz，不保证实时性。无 DISPLAY 时脚本自动切换为无头模式。
+默认使用 `inputs/policy.onnx`，从启动区 1 中心 (0,0,0.306) m 朝向 +X 站立。**先点一下 MuJoCo 三维窗口**，不按修饰键，W/S 增减前向速度，A/D 增减横向速度，Q/E 增减左转角速度。每按一次走一个速度档，长按不连发，松开保持。Space 清零指令，仿真继续运行。R 清零并重置机器人及策略历史。关闭 Viewer 退出。
+
+RGB-D 预览和终端不接收遥控，切换窗口不会清零已有指令。暂停操作前请先在三维窗口按 Space。Shift、Ctrl、Alt、Super 组合键交给原生界面，例如 Ctrl+A 仍会对齐视角。J 切换关节显示，滚轮可缩放视图。交互模式按墙钟节拍尝试 50 Hz，不保证实时性。无 DISPLAY 时脚本自动切换为无头模式。
 
 ```bash
 # 平地，2 秒内从初始状态直接给前进指令
@@ -83,13 +86,16 @@ git -C "$TRAIN" status --short
 ```bash
 set -eo pipefail
 run_id=$(date +%Y%m%d-%H%M%S)
+env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 "$HOME/miniconda3/envs/robocon_quad_sim/bin/python" -B scripts/check_viewer_keys.py --name "keys-$run_id"
 scripts/check_viewer.sh 2>&1 | tee "reports/viewer-$run_id.log"
 for key in W S A D Q E Space R; do grep -F "[KEY $key]" "reports/viewer-$run_id.log"; done
 env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 scripts/check_viewer_exit.py --rounds 15 --log "timed-$run_id.log"
 env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 scripts/check_viewer_exit.py --extras --log "events-$run_id.log"
 ```
 
-Linux 图形入口使用锁定版本 MuJoCo 3.17.0 的内部被动渲染入口，显式持有本次线程。启动等待上限 10 秒，退出请求和线程回收共用 5 秒等待预算。超时或渲染异常会报错。升级 MuJoCo 后请复核该版本的 `viewer._launch_internal`、句柄回传和关闭协议，并重跑[窗口退出回归](reports/viewer_regression/README.md)。单次 Ctrl+C 仍会传播 KeyboardInterrupt，终端通常显示退出码 130。
+Linux 交互入口使用 MuJoCo 3.17.0 的内部被动加载协议及 Python glfw 2.11.1 的原生回调指针，显式持有本次渲染线程。X11 下 python-xlib 0.33 用于识别跨焦点长按。窗口测试还使用 xset 和 Pillow。升级依赖后请复核 `viewer._Simulate`、`viewer._reload`、GLFW 回调及句柄关闭协议，并重跑[按键和退出回归](reports/keyboard_regression/README.md)。
+
+启动等待上限 10 秒，退出请求和渲染线程回收共用 5 秒等待预算。等待超时或渲染异常会报错。该预算不能强制打断已阻塞的原生调用。单次 Ctrl+C 仍会传播 KeyboardInterrupt，终端通常显示退出码 130。
 
 以下是单独的上游附加检查。当前快照缺训练日志，预期返回非零，详见[上游输出](reports/upstream_tests.log)。不要自行生成缺失的训练配置。
 
