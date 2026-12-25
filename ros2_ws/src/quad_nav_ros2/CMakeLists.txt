@@ -16,6 +16,8 @@ find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 
 # Directly reuse the single-source-of-truth pure C++17 core library (zero code duplication)
@@ -91,7 +93,30 @@ ament_target_dependencies(path_tracker_node
   nav_msgs
 )
 
-install(TARGETS depth_pointcloud_node leg_odom_node path_tracker_node
+add_executable(bridge_detector_node
+  src/bridge_detector_node.cpp
+  src/bridge_detector_main.cpp
+)
+
+target_include_directories(bridge_detector_node PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+
+target_link_libraries(bridge_detector_node
+  quad_nav_core
+)
+
+ament_target_dependencies(bridge_detector_node
+  rclcpp
+  sensor_msgs
+  geometry_msgs
+  nav_msgs
+  std_msgs
+  visualization_msgs
+)
+
+install(TARGETS depth_pointcloud_node leg_odom_node path_tracker_node bridge_detector_node
   DESTINATION lib/${PROJECT_NAME}
 )
 

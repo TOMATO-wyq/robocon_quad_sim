@@ -1,0 +1,104 @@
+# ROBOCON 阶段 4：统一几何校验框架、独木桥深度检测与 odom 多帧锁点配置
+# 默认适配 inputs/Robocon2027.xml platform_04 (宽 0.40 m, 高 0.10 m, 长 3.00 m)
+# 同时提供 narrow_bridge_ext 扩展地形可调参数档位
+
+detector:
+  # Step 2: 复用阶段 1 D435i 深度反投影范围与去自体盒
+  min_depth_m: 0.28
+  max_depth_m: 3.50
+  enable_self_mask: true
+  self_mask_min: [-0.30, -0.22, -0.35]
+  self_mask_max: [0.26, 0.22, 0.14]
+
+  # Step 3: 足下支承先验 + 重力约束 RANSAC 多层支承面分割（不把最大面无条件当绝对零）
+  foot_support_z_bg_m: -0.303
+  foot_support_window_m: 0.10
+  max_ground_tilt_deg: 6.0
+  ground_ransac_thresh_m: 0.015
+  ground_ransac_iters: 80
+  min_ground_inliers: 120
+  max_plane_layers: 4
+
+  # Step 4: 物理 ROI 裁剪（重力对齐机体系 B_g）
+  roi_x_min_m: 0.45
+  roi_x_max_m: 3.35
+  roi_y_abs_max_m: 0.95
+  roi_h_min_m: -0.20
+  roi_h_max_m: 0.22
+
+  # Step 5: 独木桥几何目标尺寸与质量门控（platform_04: W=0.40m, H=0.10m, L=3.00m）
+  nominal_width_m: 0.40
+  width_min_m: 0.35
+  width_max_m: 0.45
+
+  nominal_height_m: 0.10
+  height_min_m: 0.07
+  height_max_m: 0.13
+
+  length_min_m: 0.80
+  length_max_m: 3.60
+
+  min_covisible_length_m: 0.50
+  max_edge_parallel_err_deg: 5.0
+  max_width_fluctuation_m: 0.04
+
+  min_component_points: 120
+  min_visible_area_m2: 0.14
+  max_plane_tilt_deg: 5.0
+  max_plane_rms_m: 0.008
+  min_plane_inlier_ratio: 0.85
+  pixel_normal_max_tilt_deg: 16.0
+  slice_step_m: 0.04
+
+  # 核心防混淆正证据 (bridge_vs_platform): 左右外侧必须有实测低地面或有效射线穿透延长面打到低处
+  dropoff_min_height_diff_m: 0.05
+  dropoff_strip_inner_m: 0.05
+  dropoff_strip_outer_m: 0.30
+  min_side_dropoff_ratio: 0.55
+  min_side_dropoff_slices: 4
+  max_side_high_cont_ratio: 0.12
+
+  # “来路 -> 入口 -> 内部连续支承” 180° 朝向消歧
+  approach_corridor_min_m: 0.05
+  approach_corridor_max_m: 0.40
+  min_approach_ground_points: 15
+  min_interior_continuity_ratio: 0.78
+
+  # 严格出口可见性门槛（绝不拿最远截断点虚构长度）
+  exit_range_margin_m: 0.22
+  exit_fov_margin_px: 10
+  exit_check_dist_m: 0.28
+  min_exit_ground_points: 15
+
+# Step 6: odom 下多帧逐字段时序锁点配置
+track_bank:
+  window_size: 6
+  min_consistent_votes: 4
+  max_pos_innov_m: 0.05
+  max_z_innov_m: 0.06
+  max_yaw_innov_deg: 5.0
+  max_width_innov_m: 0.05
+  max_height_innov_m: 0.04
+  max_odom_pos_var_m2: 0.09
+  max_odom_yaw_var_rad2: 0.09
+  min_odom_confidence: 0.30
+  max_odom_age_s: 0.10
+  smooth_alpha_pos: 0.25
+  smooth_alpha_yaw: 0.25
+  smooth_alpha_dim: 0.20
+  approach_offset_a_m: 0.45
+  min_length_votes: 2
+  max_tentative_misses: 4
+  max_locked_misses: 25
+  odom_buffer_capacity: 256
+
+# 可选扩展地形预设：SceneComposer narrow_bridge（0.56 m 宽桥面 + 0.12 m 顶高）
+narrow_bridge_ext:
+  nominal_width_m: 0.56
+  width_min_m: 0.50
+  width_max_m: 0.62
+  nominal_height_m: 0.12
+  height_min_m: 0.08
+  height_max_m: 0.16
+  length_min_m: 1.40
+  length_max_m: 2.60

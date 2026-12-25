@@ -13,6 +13,9 @@ add_library(quad_nav_core STATIC
     src/leg_odom.cpp
     src/path_generator.cpp
     src/path_tracker.cpp
+    src/geometry_verifier.cpp
+    src/bridge_detector.cpp
+    src/obstacle_track.cpp
 )
 
 target_link_libraries(quad_nav_core

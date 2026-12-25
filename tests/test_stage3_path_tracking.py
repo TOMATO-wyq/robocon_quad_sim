@@ -280,7 +280,7 @@ def test_stage3_path_generators_and_validation() -> None:
 def test_stage3_abi_v4_and_safety_protections() -> None:
     """校验 C ABI v4 与全部新增结构体 struct_size，以及低置信度/超时/倾角/NaN/dt<=0 零速保护。"""
     lib = get_core_lib()
-    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 4
+    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION and EXPECTED_ABI_VERSION >= 4
     assert int(lib.quad_nav_path_point_2d_size()) == ctypes.sizeof(_QncPathPoint2D)
     assert int(lib.quad_nav_quintic_scurve_config_size()) == ctypes.sizeof(_QncQuinticSCurveConfig)
     assert int(lib.quad_nav_path_tracker_config_size()) == ctypes.sizeof(_QncPathTrackerConfig)

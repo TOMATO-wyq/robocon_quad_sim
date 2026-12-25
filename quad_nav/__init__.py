@@ -18,6 +18,13 @@ from .core_bindings import (
     project_depth_numpy_ref,
     strip_yaw_from_quat_wxyz,
 )
+from .detect_bridge import (
+    BridgeDetectionResult,
+    BridgeDetectorConfig,
+    BridgeRejectReason,
+    CppBridgeDetector,
+    EvidenceStatus,
+)
 from .path import (
     Path2D,
     PathPoint2D,
@@ -27,6 +34,13 @@ from .path import (
     generate_quintic_scurve_path,
     generate_straight_path,
     generate_straight_path_from_heading,
+)
+from .track import (
+    BridgeAnchorSet,
+    BridgeTrackState,
+    CppObstacleTrackBank,
+    ObstacleTrackConfig,
+    TrackState,
 )
 from .tracker import (
     CppPathTracker,
@@ -50,16 +64,25 @@ from .types import (
 )
 
 __all__ = [
+    "BridgeAnchorSet",
+    "BridgeDetectionResult",
+    "BridgeDetectorConfig",
+    "BridgeRejectReason",
+    "BridgeTrackState",
     "CANONICAL_JOINT_NAMES",
+    "CppBridgeDetector",
     "CppLegOdomEstimator",
+    "CppObstacleTrackBank",
     "CppPathTracker",
     "CppSensorStreamValidator",
     "DepthFrame",
+    "EvidenceStatus",
     "ImuSample",
     "JointSample",
     "LegOdomConfig",
     "LegOdomHealth",
     "LegOdomState",
+    "ObstacleTrackConfig",
     "Path2D",
     "PathPoint2D",
     "PathTrackerConfig",
@@ -68,6 +91,7 @@ __all__ = [
     "ProprioPacket",
     "QuinticSCurveConfig",
     "SensorPacket",
+    "TrackState",
     "TrackerOutput",
     "TrackerStatus",
     "VelocityCmd",

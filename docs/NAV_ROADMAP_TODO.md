@@ -43,10 +43,11 @@
 ---
 
 ## 阶段 4：C++ 统一几何校验框架与独木桥（Narrow Bridge）检测
-- [ ] 在 `cpp/quad_nav_core/` 构建 2.5D 局部高程图/占据网格（基于阶段 1 重力对齐点云 + 阶段 2 里程计滑窗融合）
-- [ ] 实现统一几何校验基元（平面/台阶/边缘/落差与置信度评分）与独木桥中心线、宽度、入口/出口边界检测器
-- [ ] ROS 2 节点发布局部高程图与检测边界 `MarkerArray` 供 RViz2 实时核查
-- [ ] **硬验收门槛**：独木桥中心线横向估计误差 `< 3 cm`、偏航误差 `< 3°`、边缘跌落误报/漏报率受控，25 Hz 端到端 C++ 耗时 `< 5 ms`
+- [x] 在 `cpp/quad_nav_core/` 实现 6 步统一几何校验框架（`geometry_verifier.hpp/cpp`：重复帧门控、复用阶段 1 反投影并保留有效射线语义、足下支承先验 + 重力约束 RANSAC 多层支承面分割与负高差保留、物理 ROI 裁剪），C ABI 升级至 v5 并带全部结构体 `struct_size` 严格校验
+- [x] 实现独木桥几何检测与防混淆正证据校验（`bridge_detector.hpp/cpp` + `configs/bridge_detector.yaml`：顶面平面质量门控、两轮纵切片左右平行边与入口横边拟合、“来路→入口→内部连续支承” 180° 消歧、`bridge_vs_platform` 双侧低地面/射线穿透正证据校验与严格出口可见性控制）及 `odom` 下多帧逐字段时序锁点库（`obstacle_track.hpp/cpp`：`T_OB(t_capture)` 插值、6 帧至少 4 帧一致锁点、小增益最短弧融合、输出 `H` 系锚点 `P1–P4`，未见出口绝不虚构 `L/P3/P4`）
+- [x] ROS 2 Humble C++ 节点 `quad_nav_ros2/bridge_detector_node` 直接链接 `cpp/quad_nav_core`，订阅深度图/`CameraInfo`/`/imu/data`/`/quad_nav/odom`，发布 `/quad_nav/bridge_markers`、`MarkerArray`、`/quad_nav/bridge_track` 与 `/quad_nav/bridge_status`（配套 `stage4_bridge_detect.launch.py`、`stage4_bridge_detect.rviz`、`docs/STAGE4_DETECTION_GUIDE.md` 与 `verify_ros2_stage4.py` 连续 5/5 全过）
+- [x] **硬验收门槛**：正例 100 段独立随机靠近（`Robocon2027.xml` `platform_04` + 随机位姿桥，0.9~2.5 m）锁定 `100/100 >= 95/100`，锁定瞬间入口纵向 P95 `<= 4 cm`、横向 P95 `<= 2 cm`、轴向 P95 `<= 2.0°`；挡住远端/未见出口 `length_known == False` 零虚构；4 组负例（平地/视锥裁窄、0.80 m 方平台、L 坑碎石/木块、全 NaN/近距遮挡）`0/100` 误锁；真值隔离逐字节等价、450 帧 C++ 单帧均值 `< 5 ms`、Release + UBSan `ctest`/全量 `pytest`/ROS 2 全过，输出含上帝视角与第一人称叠图的总览图 `reports/stage4_preview/stage4_bridge_overview.png`
+- [ ] **独立验收**：交由 Codex 独立复验全部阶段 4 硬门槛（当前：实现与自检完成，待 Codex 额度重置后独立验收）
 
 ---
 

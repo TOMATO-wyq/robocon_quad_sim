@@ -5,9 +5,12 @@
 #include <limits>
 #include <vector>
 
+#include "quad_nav_core/bridge_detector.hpp"
 #include "quad_nav_core/depth_projection.hpp"
+#include "quad_nav_core/geometry_verifier.hpp"
 #include "quad_nav_core/kinematics.hpp"
 #include "quad_nav_core/leg_odom.hpp"
+#include "quad_nav_core/obstacle_track.hpp"
 #include "quad_nav_core/path_generator.hpp"
 #include "quad_nav_core/path_tracker.hpp"
 #include "quad_nav_core/types.hpp"
@@ -691,7 +694,7 @@ void test_stage3_path_generator_and_tracker() {
           "at_goal outputs exact zero velocity and reached=true");
 
 #ifdef QUAD_NAV_CORE_HAS_C_API
-    check(quad_nav_abi_version() == 4U, "C ABI version upgraded to 4");
+    check(quad_nav_abi_version() >= 4U, "C ABI version >= 4");
     check(quad_nav_path_point_2d_size() == sizeof(qnc_path_point_2d_t), "C ABI path_point_2d size");
     check(quad_nav_quintic_scurve_config_size() == sizeof(qnc_quintic_scurve_config_t), "C ABI quintic cfg size");
     check(quad_nav_path_tracker_config_size() == sizeof(qnc_path_tracker_config_t), "C ABI tracker cfg size");
@@ -739,6 +742,295 @@ void test_stage3_path_generator_and_tracker() {
 #endif
 }
 
+struct SynthBox {
+    double cx, cy, z_top;
+    double half_l, half_w;
+    double yaw;
+};
+
+// Exact analytical ray-traced synthetic D435i depth frame in B_g (ground z = z_ground + optional boxes + roughness)
+void render_synthetic_scene(
+    const CameraIntrinsics& intr,
+    const std::array<double, 16>& T_bc,
+    double z_ground_bg,
+    const std::vector<SynthBox>& boxes,
+    bool rough_top_noise,
+    bool nan_right_half,
+    std::vector<float>& depth_out,
+    std::vector<uint8_t>& mask_out) {
+    const int32_t w = intr.width;
+    const int32_t h = intr.height;
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    depth_out.assign(n, qnan);
+    mask_out.assign(n, 0U);
+
+    Eigen::Matrix3d R_bc;
+    R_bc << T_bc[0], T_bc[1], T_bc[2],
+            T_bc[4], T_bc[5], T_bc[6],
+            T_bc[8], T_bc[9], T_bc[10];
+    const Eigen::Vector3d cam_o(T_bc[3], T_bc[7], T_bc[11]);
+
+    for (int32_t v = 0; v < h; ++v) {
+        const double yn = (static_cast<double>(v) - intr.cy) / intr.fy;
+        for (int32_t u = 0; u < w; ++u) {
+            if (nan_right_half && u > w / 2 + 10) {
+                continue;
+            }
+            const double xn = (static_cast<double>(u) - intr.cx) / intr.fx;
+            const Eigen::Vector3d dir_opt(xn, yn, 1.0);
+            const Eigen::Vector3d dir_bg = R_bc * dir_opt;  // optical z = t parameter
+
+            double best_z_opt = 1e9;
+            // Ground plane z = z_ground_bg
+            if (dir_bg.z() < -1e-6) {
+                const double t = (z_ground_bg - cam_o.z()) / dir_bg.z();
+                if (t >= 0.28 && t <= 3.50) {
+                    best_z_opt = t;
+                }
+            }
+
+            // Analytical ray-OBB intersection for each box (top + 4 vertical sides)
+            for (const auto& box : boxes) {
+                const double ca = std::cos(box.yaw);
+                const double sa = std::sin(box.yaw);
+                // Transform ray into box local frame
+                const Eigen::Vector3d rel_o(cam_o.x() - box.cx, cam_o.y() - box.cy, cam_o.z());
+                const Eigen::Vector3d lo(
+                    ca * rel_o.x() + sa * rel_o.y(),
+                    -sa * rel_o.x() + ca * rel_o.y(),
+                    rel_o.z());
+                const Eigen::Vector3d ld(
+                    ca * dir_bg.x() + sa * dir_bg.y(),
+                    -sa * dir_bg.x() + ca * dir_bg.y(),
+                    dir_bg.z());
+
+                double z_top_eff = box.z_top;
+                double tmin = 0.28;
+                double tmax = 3.50;
+                const double bmin[3] = {-box.half_l, -box.half_w, z_ground_bg};
+                const double bmax[3] = {box.half_l, box.half_w, z_top_eff};
+                const double o_arr[3] = {lo.x(), lo.y(), lo.z()};
+                const double d_arr[3] = {ld.x(), ld.y(), ld.z()};
+                bool hit = true;
+                for (int ax = 0; ax < 3; ++ax) {
+                    if (std::abs(d_arr[ax]) < 1e-9) {
+                        if (o_arr[ax] < bmin[ax] || o_arr[ax] > bmax[ax]) {
+                            hit = false;
+                            break;
+                        }
+                    } else {
+                        double t1 = (bmin[ax] - o_arr[ax]) / d_arr[ax];
+                        double t2 = (bmax[ax] - o_arr[ax]) / d_arr[ax];
+                        if (t1 > t2) std::swap(t1, t2);
+                        tmin = std::max(tmin, t1);
+                        tmax = std::min(tmax, t2);
+                        if (tmin > tmax) {
+                            hit = false;
+                            break;
+                        }
+                    }
+                }
+                if (hit && tmin < best_z_opt) {
+                    double t_hit = tmin;
+                    if (rough_top_noise) {
+                        // Deterministic checkerboard block height perturbations (±2.4 cm)
+                        const Eigen::Vector3d p_loc = lo + t_hit * ld;
+                        const int bx = static_cast<int>(std::floor((p_loc.x() + 5.0) / 0.05));
+                        const int by = static_cast<int>(std::floor((p_loc.y() + 5.0) / 0.05));
+                        const double dz = (((bx * 7 + by * 13) & 3) - 1.5) * 0.016;
+                        if (std::abs(ld.z()) > 1e-4) {
+                            t_hit = std::clamp(t_hit + dz / ld.z(), 0.28, 3.50);
+                        }
+                    }
+                    best_z_opt = t_hit;
+                }
+            }
+
+            if (best_z_opt >= 0.28 && best_z_opt <= 3.50) {
+                const std::size_t idx = static_cast<std::size_t>(v) * static_cast<std::size_t>(w) + static_cast<std::size_t>(u);
+                depth_out[idx] = static_cast<float>(best_z_opt);
+                mask_out[idx] = 1U;
+            }
+        }
+    }
+}
+
+void test_stage4_bridge_detector_and_track_bank() {
+    const auto intr = make_d435i_default_intrinsics(424, 240, 58.0);
+    const auto ext = make_d435i_default_extrinsics();
+    std::array<double, 16> T_bc{};
+    check(extrinsics_to_T_body_optical(ext, T_bc) == Status::kOk, "Stage4 T_bc ok");
+    const std::array<double, 4> q_id = {1.0, 0.0, 0.0, 0.0};
+    const double z_ground = -0.303;
+
+    BridgeDetector det;
+    BridgeDetectionResult res{};
+    std::vector<float> depth;
+    std::vector<uint8_t> mask;
+
+    auto make_view = [&](double t) {
+        DepthFrameView fv{};
+        fv.sim_time_s = t;
+        fv.step_index = static_cast<int64_t>(t * 25.0);
+        fv.depth_m = depth.data();
+        fv.valid_mask = mask.data();
+        fv.intrinsics = intr;
+        fv.T_body_optical = T_bc;
+        return fv;
+    };
+
+    // 1. Positive case: 3.0m x 0.40m x 0.10m narrow bridge with entrance at x=1.50, y=0.08, yaw=+6 deg
+    //    (exit is at x=4.50 > 3.50m, so length_known MUST be false!)
+    const double yaw_rad = 6.0 * 3.14159265358979323846 / 180.0;
+    const double ex_true = 1.50;
+    const double ey_true = 0.08;
+    const SynthBox bridge_long{
+        ex_true + 1.50 * std::cos(yaw_rad),
+        ey_true + 1.50 * std::sin(yaw_rad),
+        z_ground + 0.10,
+        1.50, 0.20, yaw_rad,
+    };
+    render_synthetic_scene(intr, T_bc, z_ground, {bridge_long}, false, false, depth, mask);
+    check(det.detect(make_view(0.04), q_id, res) == Status::kOk, "Stage4 positive detect ok");
+    if (res.verdict != EvidenceStatus::kPass) {
+        std::cerr << "  [DIAG] reason=" << bridge_reject_reason_to_string(res.reject_reason)
+                  << " has_gnd=" << res.has_ground_plane << " gnd_z=" << res.ground_z_bg
+                  << " inliers=" << res.inlier_point_count << " area=" << res.visible_area_m2
+                  << " rms=" << res.plane_rms_m << " ratio=" << res.plane_inlier_ratio
+                  << " h=" << res.height_m << " w=" << res.width_m << " wfluct=" << res.width_fluctuation_m
+                  << " cov=" << res.covisible_length_m << " par=" << res.edge_parallel_err_deg
+                  << " app=" << res.approach_ground_ratio << " int=" << res.interior_continuity_ratio
+                  << " ldrop=" << res.left_dropoff_ratio << " rdrop=" << res.right_dropoff_ratio
+                  << " lhi=" << res.left_high_cont_ratio << " rhi=" << res.right_high_cont_ratio << "\n";
+    }
+    check(res.verdict == EvidenceStatus::kPass, "Stage4 positive verdict PASS");
+    check(res.bridge_vs_platform_status == EvidenceStatus::kPass, "Stage4 bridge_vs_platform PASS");
+    check(!res.length_known && std::isnan(res.length_m), "Stage4 truncated exit keeps length_known=false & NaN");
+    check(std::abs(res.width_m - 0.40) < 0.025, "Stage4 width accuracy < 2.5cm");
+    check(std::abs(res.height_m - 0.10) < 0.015, "Stage4 height accuracy < 1.5cm");
+    const double err_x = std::abs(res.entrance_bg[0] - ex_true);
+    const double err_y = std::abs(res.entrance_bg[1] - ey_true);
+    const double err_yaw_deg = std::abs(std::atan2(std::sin(res.axis_yaw_bg - yaw_rad), std::cos(res.axis_yaw_bg - yaw_rad))) * 180.0 / 3.14159265358979323846;
+    check(err_x < 0.025, "Stage4 synthetic entrance X err < 2.5cm");
+    check(err_y < 0.015, "Stage4 synthetic entrance Y err < 1.5cm");
+    check(err_yaw_deg < 1.5, "Stage4 synthetic axis yaw err < 1.5deg");
+
+    // 2. Duplicate depth frame MUST return kDuplicateDepthTimestamp and is_duplicate_frame=true
+    BridgeDetectionResult dup_res{};
+    check(det.detect(make_view(0.04), q_id, dup_res) == Status::kDuplicateDepthTimestamp,
+          "Stage4 duplicate timestamp detected");
+    check(dup_res.is_duplicate_frame, "Stage4 duplicate flag set");
+
+    // 3. Negative case A: 0.80m x 0.80m square platform (same 0.10m height!) MUST BE REJECTED
+    const SynthBox sq_plat{1.80, 0.0, z_ground + 0.10, 0.40, 0.40, 0.0};
+    render_synthetic_scene(intr, T_bc, z_ground, {sq_plat}, false, false, depth, mask);
+    check(det.detect(make_view(0.08), q_id, res) == Status::kOk, "Stage4 sq platform runs");
+    check(res.verdict != EvidenceStatus::kPass, "Stage4 0.80m square platform rejected");
+
+    // 4. Negative case B: Half-NaN-clipped 0.80m platform (only 0.40m visible, NaN on right!)
+    //    NaN MUST NEVER count as a drop-off!
+    render_synthetic_scene(intr, T_bc, z_ground, {sq_plat}, false, true, depth, mask);
+    check(det.detect(make_view(0.12), q_id, res) == Status::kOk, "Stage4 NaN-clipped platform runs");
+    check(res.verdict != EvidenceStatus::kPass, "Stage4 NaN-clipped platform never falsely passes");
+
+    // 5. Negative case C: Rough gravel/wood block surface (0.40m wide but rough top!) MUST BE REJECTED
+    render_synthetic_scene(intr, T_bc, z_ground, {bridge_long}, true, false, depth, mask);
+    check(det.detect(make_view(0.16), q_id, res) == Status::kOk, "Stage4 rough gravel runs");
+    check(res.verdict != EvidenceStatus::kPass, "Stage4 rough surface rejected");
+
+    // 6. Negative case D: Empty flat ground & all-NaN frame MUST BE REJECTED
+    render_synthetic_scene(intr, T_bc, z_ground, {}, false, false, depth, mask);
+    check(det.detect(make_view(0.20), q_id, res) == Status::kOk, "Stage4 flat ground runs");
+    check(res.verdict != EvidenceStatus::kPass, "Stage4 flat ground rejected");
+
+    std::fill(depth.begin(), depth.end(), std::numeric_limits<float>::quiet_NaN());
+    std::fill(mask.begin(), mask.end(), 0U);
+    check(det.detect(make_view(0.24), q_id, res) == Status::kOk, "Stage4 all-NaN runs");
+    check(res.verdict != EvidenceStatus::kPass, "Stage4 all-NaN rejected");
+
+    // 7. Short bridge with fully visible exit (L = 1.20m) -> length_known MUST be true!
+    const SynthBox bridge_short{1.80, 0.0, z_ground + 0.10, 0.60, 0.20, 0.0};
+    render_synthetic_scene(intr, T_bc, z_ground, {bridge_short}, false, false, depth, mask);
+    check(det.detect(make_view(0.28), q_id, res) == Status::kOk, "Stage4 short bridge runs");
+    check(res.verdict == EvidenceStatus::kPass && res.length_known && std::abs(res.length_m - 1.20) < 0.06,
+          "Stage4 fully visible exit sets length_known=true accurately");
+
+    // 8. Multi-frame ObstacleTrackBank: odom interpolation, duplicate non-voting, 4/6 lock, P1..P4 anchors
+    ObstacleTrackBank bank;
+    for (int k = 0; k < 20; ++k) {
+        LegOdomState ost{};
+        ost.sim_time_s = 1.0 + 0.02 * k;
+        ost.initialized = true;
+        ost.health = LegOdomHealth::kHealthy;
+        ost.confidence = 0.95;
+        ost.pos_odom = {0.01 * k, 0.0, 0.0};
+        ost.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
+        ost.pose_cov_6x6[0] = 1e-4;
+        ost.pose_cov_6x6[7] = 1e-4;
+        ost.pose_cov_6x6[14] = 1e-4;
+        ost.pose_cov_6x6[35] = 1e-4;
+        check(bank.push_odom(ost) == Status::kOk, "Stage4 push_odom ok");
+    }
+    LegOdomState interp{};
+    check(bank.interpolate_odom(1.05, interp) == Status::kOk, "Stage4 interpolate_odom midpoint ok");
+    check(std::abs(interp.pos_odom[0] - 0.025) < 1e-6, "Stage4 interpolate_odom exact linear pos");
+
+    det.reset();
+    BridgeTrackState tr_st{};
+    for (int f = 0; f < 4; ++f) {
+        const double tf = 1.04 + 0.04 * f;
+        // Move bridge closer in B_g as robot moves forward +0.02 m per depth frame in odom
+        const double robot_x = 0.02 + 0.02 * f;
+        const SynthBox b_moving{1.50 - robot_x + 1.50, 0.0, z_ground + 0.10, 1.50, 0.20, 0.0};
+        render_synthetic_scene(intr, T_bc, z_ground, {b_moving}, false, false, depth, mask);
+        check(det.detect(make_view(tf), q_id, res) == Status::kOk && res.verdict == EvidenceStatus::kPass,
+              "Stage4 approach frame PASS");
+        check(bank.update_from_buffer(res, tr_st) == Status::kOk, "Stage4 track update_from_buffer ok");
+        if (f < 3) {
+            check(!tr_st.is_locked, "Stage4 not locked before 4 consistent frames");
+        } else {
+            check(tr_st.is_locked && tr_st.consistent_votes == 4, "Stage4 locked on 4th consistent frame");
+            check(tr_st.anchors.p1_valid && tr_st.anchors.p2_valid && !tr_st.anchors.p3_valid && !tr_st.anchors.p4_valid,
+                  "Stage4 P1/P2 valid, P3/P4 invalid when exit unseen");
+            check(std::abs(tr_st.anchors.p2_odom[0] - 1.50) < 0.03, "Stage4 locked odom P2 X accurate");
+            check(std::abs(tr_st.anchors.p1_odom[0] - (1.50 - 0.45)) < 0.03, "Stage4 locked odom P1 = (-a, 0)");
+        }
+        // Feed duplicate depth frame -> MUST NOT vote!
+        const int32_t votes_before = tr_st.consistent_votes;
+        BridgeTrackState dup_tr{};
+        check(bank.update_from_buffer(res, dup_tr) == Status::kDuplicateDepthTimestamp,
+              "Stage4 bank rejects duplicate timestamp vote");
+        check(dup_tr.is_duplicate_frame && dup_tr.consistent_votes == votes_before,
+              "Stage4 duplicate frame does not increment votes");
+    }
+
+#ifdef QUAD_NAV_CORE_HAS_C_API
+    check(quad_nav_abi_version() == 5U, "C ABI version upgraded to 5");
+    check(quad_nav_bridge_detector_config_size() == sizeof(qnc_bridge_detector_config_t), "C ABI bridge cfg size");
+    check(quad_nav_bridge_detection_size() == sizeof(qnc_bridge_detection_t), "C ABI bridge det size");
+    check(quad_nav_obstacle_track_config_size() == sizeof(qnc_obstacle_track_config_t), "C ABI track cfg size");
+    check(quad_nav_bridge_track_state_size() == sizeof(qnc_bridge_track_state_t), "C ABI track state size");
+
+    qnc_bridge_detector_config_t c_bcfg{};
+    qnc_default_bridge_detector_config(&c_bcfg);
+    qnc_bridge_detector_t* c_det = qnc_bridge_detector_create(&c_bcfg);
+    check(c_det != nullptr, "C API bridge detector create ok");
+    c_bcfg.struct_size = 16;
+    check(qnc_bridge_detector_create(&c_bcfg) == nullptr, "C API bridge detector rejects bad struct_size");
+
+    qnc_obstacle_track_config_t c_tkcfg{};
+    qnc_default_obstacle_track_config(&c_tkcfg);
+    qnc_obstacle_track_bank_t* c_bank = qnc_obstacle_track_bank_create(&c_tkcfg);
+    check(c_bank != nullptr, "C API track bank create ok");
+    c_tkcfg.struct_size = 16;
+    check(qnc_obstacle_track_bank_create(&c_tkcfg) == nullptr, "C API track bank rejects bad struct_size");
+
+    qnc_bridge_detector_destroy(c_det);
+    qnc_obstacle_track_bank_destroy(c_bank);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -749,6 +1041,7 @@ int main() {
     test_stage2_kinematics_and_finite_diff();
     test_stage2_leg_odom_static_airborne_and_faults();
     test_stage3_path_generator_and_tracker();
+    test_stage4_bridge_detector_and_track_bank();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All quad_nav_core C++ unit tests passed!\n";
