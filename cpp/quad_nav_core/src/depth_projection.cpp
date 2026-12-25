@@ -44,9 +44,9 @@ inline bool inside_aabb(
 
 Status voxel_downsample_points(
     const std::vector<Point3f>& input,
-    float voxel_size_m,
+    double voxel_size_m,
     std::vector<Point3f>& output) {
-    if (!std::isfinite(voxel_size_m) || voxel_size_m <= 0.0f) {
+    if (!std::isfinite(voxel_size_m) || voxel_size_m < kMinVoxelSizeM) {
         return Status::kInvalidArgument;
     }
     output.clear();
@@ -54,7 +54,9 @@ Status voxel_downsample_points(
         return Status::kOk;
     }
 
-    const double inv_voxel = 1.0 / static_cast<double>(voxel_size_m);
+    constexpr double kMinIdx = static_cast<double>(-kVoxelBias);
+    constexpr double kMaxIdx = static_cast<double>(kVoxelBias - 1);
+
     std::unordered_map<uint64_t, VoxelAccum> grid;
     grid.reserve(input.size() / 2 + 64);
 
@@ -66,9 +68,20 @@ Status voxel_downsample_points(
         if (!std::isfinite(pt.x) || !std::isfinite(pt.y) || !std::isfinite(pt.z)) {
             continue;
         }
-        const int64_t ix = static_cast<int64_t>(std::floor(static_cast<double>(pt.x) * inv_voxel));
-        const int64_t iy = static_cast<int64_t>(std::floor(static_cast<double>(pt.y) * inv_voxel));
-        const int64_t iz = static_cast<int64_t>(std::floor(static_cast<double>(pt.z) * inv_voxel));
+        // Use double division (matching Python/NumPy reference exactly) and range-check
+        // BEFORE int64_t cast to guarantee zero float-cast-overflow under UBSan.
+        const double fx = std::floor(static_cast<double>(pt.x) / voxel_size_m);
+        const double fy = std::floor(static_cast<double>(pt.y) / voxel_size_m);
+        const double fz = std::floor(static_cast<double>(pt.z) / voxel_size_m);
+        if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz) ||
+            fx < kMinIdx || fx > kMaxIdx ||
+            fy < kMinIdx || fy > kMaxIdx ||
+            fz < kMinIdx || fz > kMaxIdx) {
+            continue;
+        }
+        const int64_t ix = static_cast<int64_t>(fx);
+        const int64_t iy = static_cast<int64_t>(fy);
+        const int64_t iz = static_cast<int64_t>(fz);
         uint64_t key = 0;
         if (!pack_voxel_key(ix, iy, iz, key)) {
             continue;

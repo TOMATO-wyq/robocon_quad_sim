@@ -34,10 +34,10 @@ Status project_depth_to_pointclouds(
     bool compute_base_gravity,
     ProjectionOutput& out);
 
-// Fast O(N) 3D voxel-grid centroid downsampling
+// Fast O(N) 3D voxel-grid centroid downsampling (requires voxel_size_m >= kMinVoxelSizeM)
 Status voxel_downsample_points(
     const std::vector<Point3f>& input,
-    float voxel_size_m,
+    double voxel_size_m,
     std::vector<Point3f>& output);
 
 }  // namespace quad_nav_core

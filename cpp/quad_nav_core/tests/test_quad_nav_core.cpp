@@ -129,13 +129,72 @@ void test_gravity_alignment_yaw_invariance() {
         check(std::abs(bg_x) < 1e-12 && std::abs(bg_y) < 1e-12 && std::abs(bg_z + 1.0) < 1e-12,
               "R_bg_b must map body gravity to [0, 0, -1]");
 
-        // Verify strip_yaw_from_quat_wxyz produces yaw == 0 and identical R_bg_b
+        // Verify strip_yaw_from_quat_wxyz produces tz == 0 (minimal gravity rotation) and identical R_bg_b
         std::array<double, 4> q_tilt{};
         check(strip_yaw_from_quat_wxyz(q, q_tilt) == Status::kOk, "strip_yaw ok");
-        const double tw = q_tilt[0], tx = q_tilt[1], ty = q_tilt[2], tz = q_tilt[3];
-        const double yaw_after = std::atan2(2.0 * (tw * tz + tx * ty), 1.0 - 2.0 * (ty * ty + tz * tz));
-        check(std::abs(yaw_after) < 1e-12, "stripped quaternion must have yaw == 0");
+        check(std::abs(q_tilt[3]) < 1e-12, "minimal gravity-align quaternion must have zero twist (z == 0)");
+        std::array<double, 9> R_from_tilt{};
+        check(compute_gravity_alignment_rotation(q_tilt, R_from_tilt) == Status::kOk, "R from q_tilt ok");
+        for (std::size_t i = 0; i < 9; ++i) {
+            check(std::abs(R_from_tilt[i] - R_ref[i]) < 1e-12,
+                  "R_bg_b(strip_yaw(q)) must match R_bg_b(q)");
+        }
     }
+
+    // Singularity & boundary tests: pitch = +90 deg (same g_body, different yaw)
+    const double s2 = std::sqrt(0.5);
+    const std::array<double, 4> q_p90_a = {s2, 0.0, s2, 0.0};
+    const std::array<double, 4> q_p90_b = {0.5, 0.5, 0.5, -0.5};
+    std::array<double, 4> t_a{}, t_b{};
+    check(strip_yaw_from_quat_wxyz(q_p90_a, t_a) == Status::kOk, "pitch+90 a ok");
+    check(strip_yaw_from_quat_wxyz(q_p90_b, t_b) == Status::kOk, "pitch+90 b ok");
+    for (std::size_t i = 0; i < 4; ++i) {
+        check(std::abs(t_a[i] - t_b[i]) < 1e-12,
+              "pitch=+90 deg equivalent gravity poses must produce identical strip_yaw result");
+    }
+
+    // Singularity test: pitch = -90 deg (same g_body, different yaw)
+    const std::array<double, 4> q_m90_a = {s2, 0.0, -s2, 0.0};
+    const std::array<double, 4> q_m90_b = {0.5, -0.5, -0.5, -0.5};
+    std::array<double, 4> tm_a{}, tm_b{};
+    check(strip_yaw_from_quat_wxyz(q_m90_a, tm_a) == Status::kOk, "pitch-90 a ok");
+    check(strip_yaw_from_quat_wxyz(q_m90_b, tm_b) == Status::kOk, "pitch-90 b ok");
+    for (std::size_t i = 0; i < 4; ++i) {
+        check(std::abs(tm_a[i] - tm_b[i]) < 1e-12,
+              "pitch=-90 deg equivalent gravity poses must produce identical strip_yaw result");
+    }
+
+    // Collinear upright & anti-parallel inverted boundaries
+    std::array<double, 4> t_up{}, t_inv_a{}, t_inv_b{};
+    check(strip_yaw_from_quat_wxyz({std::cos(0.6), 0.0, 0.0, std::sin(0.6)}, t_up) == Status::kOk,
+          "collinear upright ok");
+    check(std::abs(t_up[0] - 1.0) < 1e-12 && std::abs(t_up[1]) < 1e-12 &&
+          std::abs(t_up[2]) < 1e-12 && std::abs(t_up[3]) < 1e-12,
+          "pure yaw upright must strip to identity");
+    check(strip_yaw_from_quat_wxyz({0.0, 1.0, 0.0, 0.0}, t_inv_a) == Status::kOk, "inverted a ok");
+    check(strip_yaw_from_quat_wxyz({0.0, 0.0, 1.0, 0.0}, t_inv_b) == Status::kOk, "inverted b ok");
+    for (std::size_t i = 0; i < 4; ++i) {
+        check(std::abs(t_inv_a[i] - t_inv_b[i]) < 1e-12,
+              "inverted 180 deg poses with different yaw must map to canonical tilt");
+    }
+}
+
+void test_voxel_overflow_and_lower_bound() {
+    std::vector<Point3f> pts = {Point3f{1.0f, 0.5f, -0.3f}};
+    std::vector<Point3f> out;
+    // Extremely small voxel size must return error cleanly with zero UBSan overflow
+    check(voxel_downsample_points(pts, 1e-20, out) == Status::kInvalidArgument,
+          "voxel_size_m=1e-20 must be rejected");
+    check(voxel_downsample_points(pts, 0.0, out) == Status::kInvalidArgument,
+          "voxel_size_m=0 must be rejected");
+    check(voxel_downsample_points(pts, 5e-5, out) == Status::kInvalidArgument,
+          "voxel_size_m < 1e-4 must be rejected");
+
+    // Extreme point coordinate with valid voxel size must not trigger float-cast-overflow
+    std::vector<Point3f> huge_pts = {Point3f{1e30f, -1e30f, 1e30f}, Point3f{1.0f, 2.0f, 3.0f}};
+    check(voxel_downsample_points(huge_pts, 0.01, out) == Status::kOk,
+          "huge coordinate skipped safely without UBSan overflow");
+    check(out.size() == 1, "valid point retained after skipping out-of-range huge point");
 }
 
 void test_synthetic_flat_ground_and_blind_zone() {
@@ -266,6 +325,7 @@ void test_synthetic_flat_ground_and_blind_zone() {
 int main() {
     test_validation_and_stream_monotonicity();
     test_gravity_alignment_yaw_invariance();
+    test_voxel_overflow_and_lower_bound();
     test_synthetic_flat_ground_and_blind_zone();
 
     if (g_failures == 0) {

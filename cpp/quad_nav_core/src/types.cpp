@@ -289,7 +289,7 @@ Status validate_pointcloud_config(const PointCloudConfig& cfg) noexcept {
         }
     }
     if (cfg.enable_voxel_downsample) {
-        if (!is_finite_float(cfg.voxel_size_m) || cfg.voxel_size_m <= 0.0f) {
+        if (!is_finite_double(cfg.voxel_size_m) || cfg.voxel_size_m < kMinVoxelSizeM) {
             return Status::kInvalidArgument;
         }
     }
@@ -301,6 +301,43 @@ Status compute_gravity_alignment_rotation(
     std::array<double, 9>& R_bg_b_out,
     double* roll_rad_out,
     double* pitch_rad_out) noexcept {
+    std::array<double, 4> q_tilt{};
+    const Status st = strip_yaw_from_quat_wxyz(quat_wxyz, q_tilt);
+    if (st != Status::kOk) {
+        return st;
+    }
+
+    const double tw = q_tilt[0];
+    const double tx = q_tilt[1];
+    const double ty = q_tilt[2];
+    const double tz = q_tilt[3];
+
+    // Rotation matrix from tilt-only quaternion q_tilt (maps g_body -> [0, 0, -1], u_body -> [0, 0, +1])
+    R_bg_b_out = {
+        1.0 - 2.0 * (ty * ty + tz * tz), 2.0 * (tx * ty - tw * tz),       2.0 * (tx * tz + tw * ty),
+        2.0 * (tx * ty + tw * tz),       1.0 - 2.0 * (tx * tx + tz * tz), 2.0 * (ty * tz - tw * tx),
+        2.0 * (tx * tz - tw * ty),       2.0 * (ty * tz + tw * tx),       1.0 - 2.0 * (tx * tx + ty * ty),
+    };
+
+    // Row 2 of R_bg_b equals unit body-frame world-up vector u_body = -g_body
+    const double ux = R_bg_b_out[6];
+    const double uy = R_bg_b_out[7];
+    const double uz = R_bg_b_out[8];
+    const double roll = (std::hypot(uy, uz) > 1e-12) ? std::atan2(uy, uz) : 0.0;
+    const double pitch = std::asin(std::clamp(-ux, -1.0, 1.0));
+
+    if (roll_rad_out != nullptr) {
+        *roll_rad_out = roll;
+    }
+    if (pitch_rad_out != nullptr) {
+        *pitch_rad_out = pitch;
+    }
+    return Status::kOk;
+}
+
+Status strip_yaw_from_quat_wxyz(
+    const std::array<double, 4>& quat_wxyz,
+    std::array<double, 4>& tilt_quat_wxyz_out) noexcept {
     if (!all_finite(quat_wxyz)) {
         return Status::kNonFiniteValue;
     }
@@ -318,50 +355,36 @@ Status compute_gravity_alignment_rotation(
     const double y = quat_wxyz[2] * inv;
     const double z = quat_wxyz[3] * inv;
 
-    // Extract roll and pitch from ZYX Euler decomposition (discarding yaw completely)
-    const double roll = std::atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y));
-    const double sinp = std::clamp(2.0 * (w * y - z * x), -1.0, 1.0);
-    const double pitch = std::asin(sinp);
-
-    const double cr = std::cos(roll), sr = std::sin(roll);
-    const double cp = std::cos(pitch), sp = std::sin(pitch);
-
-    // R_bg_b = Ry(pitch) * Rx(roll)
-    // Eliminates roll/pitch while preserving heading (yaw = 0 relative to body heading)
-    R_bg_b_out = {
-         cp,  sp * sr,  sp * cr,
-         0.0,      cr,      -sr,
-        -sp,  cp * sr,  cp * cr,
-    };
-
-    if (roll_rad_out != nullptr) {
-        *roll_rad_out = roll;
+    // Extract unit world-up vector in body frame: u_body = -g_body = R_wb^T * [0, 0, 1]^T.
+    // Strictly invariant to world yaw everywhere on SO(3), including pitch = +/-90 deg.
+    double ux = 2.0 * (x * z - w * y);
+    double uy = 2.0 * (y * z + w * x);
+    double uz = 1.0 - 2.0 * (x * x + y * y);
+    const double unorm = std::sqrt(ux * ux + uy * uy + uz * uz);
+    if (!std::isfinite(unorm) || unorm < 1e-12) {
+        return Status::kInvalidQuaternion;
     }
-    if (pitch_rad_out != nullptr) {
-        *pitch_rad_out = pitch;
-    }
-    return Status::kOk;
-}
+    ux /= unorm;
+    uy /= unorm;
+    uz /= unorm;
 
-Status strip_yaw_from_quat_wxyz(
-    const std::array<double, 4>& quat_wxyz,
-    std::array<double, 4>& tilt_quat_wxyz_out) noexcept {
-    std::array<double, 9> unused_R{};
-    double roll = 0.0;
-    double pitch = 0.0;
-    const Status st = compute_gravity_alignment_rotation(quat_wxyz, unused_R, &roll, &pitch);
-    if (st != Status::kOk) {
-        return st;
+    // Construct canonical shortest-arc quaternion mapping u_body -> [0, 0, 1]
+    // (equivalently g_body -> [0, 0, -1]) with zero twist (tz = 0).
+    // Collinear (+Z): uz -> +1 gives identity [1, 0, 0, 0].
+    // Anti-parallel (-Z): uz -> -1 uses canonical 180 deg rotation about +X [0, 1, 0, 0].
+    if (1.0 + uz <= 1e-12) {
+        tilt_quat_wxyz_out = {0.0, 1.0, 0.0, 0.0};
+        return Status::kOk;
     }
-    const double cr2 = std::cos(0.5 * roll), sr2 = std::sin(0.5 * roll);
-    const double cp2 = std::cos(0.5 * pitch), sp2 = std::sin(0.5 * pitch);
-    // q_tilt = q_y(pitch) * q_x(roll), guaranteeing yaw == 0
-    tilt_quat_wxyz_out = {
-         cp2 * cr2,
-         cp2 * sr2,
-         sp2 * cr2,
-        -sp2 * sr2,
-    };
+
+    const double s = std::sqrt(2.0 * (1.0 + uz));
+    const double inv_s = 1.0 / s;
+    double tw = 0.5 * s;
+    double tx = uy * inv_s;
+    double ty = -ux * inv_s;
+    double tz = 0.0;
+    const double tn = std::sqrt(tw * tw + tx * tx + ty * ty);
+    tilt_quat_wxyz_out = {tw / tn, tx / tn, ty / tn, tz};
     return Status::kOk;
 }
 

@@ -12,7 +12,8 @@
    - 绝不暴露 `sim`、`gt_eval`、未裁剪深度、世界自由度、接触真值或随机种子；离线评估真值严格隔离在 `quad_nav/eval/truth_logger.py`。
 3. **ROS 2 Humble C++ 包 (`ros2_ws/src/quad_nav_ros2/`)**：
    - 通过 `CMakeLists.txt` 直接 `add_subdirectory` 复用 `cpp/quad_nav_core/`，零算法代码复制。
-   - `depth_pointcloud_node` 订阅 `/camera/depth/image_rect_raw`、`/camera/depth/camera_info`、`/imu/data`，发布 `/quad_nav/points_base_link`、`/quad_nav/points_base_gravity` 与静态 `TF`（`base_link -> camera_color_optical_frame`）。
+   - `depth_pointcloud_node` 订阅 `/camera/depth/image_rect_raw`（兼容小端/大端 `32FC1` 与 `16UC1`）、`/camera/depth/camera_info`、`/imu/data`，发布 `/quad_nav/points_base_link`、`/quad_nav/points_base_gravity` 与静态 `TF`（`base_link -> camera_color_optical_frame`）。
+   - **安全校验契约**：严格校验深度与 IMU 时间戳（拒绝负秒、零时间戳、重复与倒退帧，绝不崩溃）；拒绝 `orientation_covariance[0] < 0`（如 `-1.0` 无姿态估计）或非有限协方差 IMU；超过 `max_imu_age_sec`（默认 `0.20 s`）或无有效 IMU 时**禁止复用陈旧姿态**，仅发布不依赖 IMU 的 `/quad_nav/points_base_link` 并输出 WARN 跳过 `/quad_nav/points_base_gravity` 及重力 TF。
 
 ## 一键构建与演示命令
 

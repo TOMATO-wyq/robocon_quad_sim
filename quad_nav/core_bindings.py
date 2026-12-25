@@ -30,7 +30,7 @@ class _QncPointCloudConfig(ctypes.Structure):
         ("self_mask_min", ctypes.c_float * 3),
         ("self_mask_max", ctypes.c_float * 3),
         ("enable_voxel_downsample", ctypes.c_int32),
-        ("voxel_size_m", ctypes.c_float),
+        ("voxel_size_m", ctypes.c_double),
     ]
 
 
@@ -285,18 +285,32 @@ def project_depth_numpy_ref(
         raise ValueError("imu_quat_wxyz 非法")
     q = q / np.linalg.norm(q)
     w_q, x_q, y_q, z_q = float(q[0]), float(q[1]), float(q[2]), float(q[3])
-    roll = math.atan2(2.0 * (w_q * x_q + y_q * z_q), 1.0 - 2.0 * (x_q * x_q + y_q * y_q))
-    pitch = math.asin(max(-1.0, min(1.0, 2.0 * (w_q * y_q - z_q * x_q))))
-    cr, sr = math.cos(roll), math.sin(roll)
-    cp, sp = math.cos(pitch), math.sin(pitch)
+    # Extract unit world-up vector in body frame u_body = -g_body = R_wb^T @ [0, 0, 1]
+    ux = 2.0 * (x_q * z_q - w_q * y_q)
+    uy = 2.0 * (y_q * z_q + w_q * x_q)
+    uz = 1.0 - 2.0 * (x_q * x_q + y_q * y_q)
+    unorm = math.sqrt(ux * ux + uy * uy + uz * uz)
+    ux, uy, uz = ux / unorm, uy / unorm, uz / unorm
+
+    # Canonical shortest-arc quaternion mapping u_body -> [0, 0, 1] (matching C++ types.cpp)
+    if 1.0 + uz <= 1e-12:
+        tw, tx, ty, tz = 0.0, 1.0, 0.0, 0.0
+    else:
+        s = math.sqrt(2.0 * (1.0 + uz))
+        tw, tx, ty, tz = 0.5 * s, uy / s, -ux / s, 0.0
+        tn = math.sqrt(tw * tw + tx * tx + ty * ty)
+        tw, tx, ty = tw / tn, tx / tn, ty / tn
+
     R_bg_b = np.array(
         [
-            [cp, sp * sr, sp * cr],
-            [0.0, cr, -sr],
-            [-sp, cp * sr, cp * cr],
+            [1.0 - 2.0 * (ty * ty + tz * tz), 2.0 * (tx * ty - tw * tz), 2.0 * (tx * tz + tw * ty)],
+            [2.0 * (tx * ty + tw * tz), 1.0 - 2.0 * (tx * tx + tz * tz), 2.0 * (ty * tz - tw * tx)],
+            [2.0 * (tx * tz - tw * ty), 2.0 * (ty * tz + tw * tx), 1.0 - 2.0 * (tx * tx + ty * ty)],
         ],
         dtype=np.float64,
     )
+    roll = math.atan2(R_bg_b[2, 1], R_bg_b[2, 2]) if math.hypot(R_bg_b[2, 1], R_bg_b[2, 2]) > 1e-12 else 0.0
+    pitch = math.asin(max(-1.0, min(1.0, -R_bg_b[2, 0])))
 
     step = max(1, int(pc_cfg.stride))
     depth_sub = depth_frame.depth_m[::step, ::step]
@@ -356,9 +370,18 @@ def project_depth_numpy_ref(
             pts_bg = pts_bg[keep]
 
     def _voxel_ds(pts: np.ndarray, voxel_size: float) -> np.ndarray:
+        vs = float(voxel_size)
+        if not math.isfinite(vs) or vs < 1e-4:
+            raise ValueError(f"voxel_size_m 必须为 >= 1e-4 的有限实数: {voxel_size}")
         if pts.shape[0] == 0:
             return pts.astype(np.float32)
-        keys = np.floor(pts.astype(np.float32).astype(np.float64) / float(voxel_size)).astype(np.int64)
+        pts32_64 = pts.astype(np.float32).astype(np.float64)
+        scaled = np.floor(pts32_64 / vs)
+        in_range = np.all(np.isfinite(scaled) & (scaled >= -1048576.0) & (scaled <= 1048575.0), axis=-1)
+        pts32_64 = pts32_64[in_range]
+        if pts32_64.shape[0] == 0:
+            return np.zeros((0, 3), dtype=np.float32)
+        keys = scaled[in_range].astype(np.int64)
         # Preserve first-seen voxel order matching C++ reference
         _, first_idx, inv = np.unique(keys, axis=0, return_index=True, return_inverse=True)
         order = np.argsort(first_idx)
@@ -366,7 +389,6 @@ def project_depth_numpy_ref(
         rank = np.empty(n_vox, dtype=np.int64)
         rank[order] = np.arange(n_vox)
         group = rank[inv]
-        pts32_64 = pts.astype(np.float32).astype(np.float64)
         counts = np.bincount(group, minlength=n_vox).astype(np.float64)
         out = np.empty((n_vox, 3), dtype=np.float32)
         for ax in range(3):

@@ -1,5 +1,16 @@
 {
   "stage": 1,
+  "checks": {
+    "sync_18s_pass": true,
+    "flat_accuracy_pass": true,
+    "wall_accuracy_pass": true,
+    "blind_zero_leak_pass": true,
+    "target_30cm_pass": true,
+    "truth_isolation_pass": true,
+    "cpp_vs_numpy_equiv_pass": true,
+    "ros2_status": "PASS",
+    "ros2_pass": true
+  },
   "sim_18s": {
     "duration_s": 18.0,
     "control_steps": 900,
@@ -9,8 +20,8 @@
     "flat_err_max_mm": 0.07215142250061035
   },
   "vertical_wall": {
-    "wall_err_p95_mm": 0.043511390686035156,
-    "wall_err_max_mm": 0.045299530029296875
+    "wall_err_p95_mm": 0.043485863121450745,
+    "wall_err_max_mm": 0.04535498405311422
   },
   "blind_zone": {
     "3cm": {
@@ -28,15 +39,34 @@
       "max_err_mm": 2.9802322387695312e-05
     }
   },
+  "truth_isolation": {
+    "steps": 60,
+    "unique_commands": 51,
+    "packet_bit_exact": true,
+    "command_bit_exact": true,
+    "pass": true
+  },
+  "ros2_verification": {
+    "status": "PASS",
+    "pass": true,
+    "returncode": 0,
+    "detail": "[PASS] ROS 2 Humble depth_pointcloud_node full regression passed | pts=58293 | z_bg_err_p95=0.00003mm max=0.00003mm | big_endian_32FC1_16UC1=OK | stamp_2_0_0_neg=SAFE | imu_cov_neg1_ooo_stale=SAFE | static_tf=(0.2800,0.0000,0.1050)"
+  },
   "benchmark_450_frames": {
-    "cpp_roi_mean_ms": 0.5298284355861446,
-    "cpp_roi_p99_ms": 0.7019607049005572,
-    "numpy_roi_mean_ms": 7.702762786777587,
-    "numpy_roi_p99_ms": 12.770877732255029,
-    "speedup_roi": 14.538220807752774,
-    "cpp_voxel1cm_mean_ms": 3.1295652353502295,
-    "cpp_voxel1cm_p99_ms": 3.3742617818643335,
-    "max_cpp_vs_numpy_diff_m": 0.0
+    "cpp_roi_mean_ms": 0.5887060289064215,
+    "cpp_roi_p99_ms": 0.6660278336494228,
+    "numpy_roi_mean_ms": 7.785202044534445,
+    "numpy_roi_p99_ms": 13.946834562375441,
+    "speedup_roi": 13.224260772386199,
+    "cpp_voxel1cm_mean_ms": 3.69603440443623,
+    "cpp_voxel1cm_p99_ms": 4.036577246297384,
+    "numpy_voxel1cm_mean_ms": 56.7088803089185,
+    "numpy_voxel1cm_p99_ms": 66.28911780993803,
+    "speedup_voxel1cm": 15.343168949091133,
+    "roi_count_mismatches": 0,
+    "voxel1cm_count_mismatches": 0,
+    "max_cpp_vs_numpy_roi_diff_m": 0.0,
+    "max_cpp_vs_numpy_voxel1cm_diff_m": 0.0
   },
   "artifacts": {
     "overview_png": "/home/tomato/code/robocon_quad_sim/reports/stage1_preview/stage1_overview.png",

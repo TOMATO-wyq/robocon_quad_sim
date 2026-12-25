@@ -3,18 +3,22 @@
 ROBOCON 四足视觉导航 · 阶段 1 一键验收基准与可视化总览生成脚本。
 
 功能：
-1. 在 flat 场景运行 18 秒（900 控制拍 / 450 深度帧）闭环同步测试 + 450 帧 C++17 vs NumPy 性能基准；
-2. 测量理想平地与垂直墙反投影几何精度 (P95 / Max mm) 与近障盲区 (3/6/27 cm 0 泄漏, 30 cm 测距)；
-3. 验证真值隔离逐字节一致性；
-4. 在 Robocon2027 赛场采集白名单 RGB-D + IMU 数据，生成给主人直观验收的高清总览图
+1. 在 flat 场景运行 18 秒（900 控制拍 / 450 深度帧）闭环同步测试 + 全部 450 帧 C++17 vs NumPy
+   （ROI 模式与 1 cm 体素模式全量逐帧点数一致与 < 1e-5 m 等价校验 + 性能基准）；
+2. 测量理想平地与倾斜垂直墙反投影几何精度 (P95 / Max mm) 与近障盲区 (3/6/27 cm 0 泄漏, 30 cm 测距)；
+3. 运行两轮独立闭环真值隔离检验（开启并打乱 TruthLogger vs 关闭真值）验证逐字节一致；
+4. 实测调用 ROS 2 Humble 回归验证脚本 scripts/verify_ros2_stage1.py（无硬编码 PASS）；
+5. 在 Robocon2027 赛场采集白名单 RGB-D + IMU 数据，生成给主人直观验收的高清总览图
    reports/stage1_preview/stage1_overview.png，并导出可供 ROS 2 Humble / RViz2 回放的白名单包
    reports/stage1_preview/stage1_ros2_sample.npz 与指标报告 reports/stage1_preview/stage1_metrics.json。
 """
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -38,6 +42,7 @@ from quad_nav import (
     DepthFrame,
     PointCloudConfig,
     VelocityCmd,
+    compute_gravity_alignment_rotation,
     project_depth_cpp,
     project_depth_numpy_ref,
     strip_yaw_from_quat_wxyz,
@@ -85,6 +90,7 @@ def run_18s_benchmark_and_flat_accuracy(cam_cfg: CameraConfig) -> dict:
         flat_err_list = []
         standing_z_list = []
         prev_t = -1.0
+        sync_ok = True
 
         for step in range(900):
             if step < 150:
@@ -98,9 +104,18 @@ def run_18s_benchmark_and_flat_accuracy(cam_cfg: CameraConfig) -> dict:
 
             pkt = adapter.step(cmd)
             truth = truth_logger.record_from_runner(runner)
-            assert pkt.sim_time_s > prev_t
-            assert pkt.joints.joint_names == CANONICAL_JOINT_NAMES
+            if not (
+                pkt.sim_time_s > prev_t
+                and pkt.imu.sim_time_s == pkt.sim_time_s
+                and pkt.joints.sim_time_s == pkt.sim_time_s
+                and pkt.joints.joint_names == CANONICAL_JOINT_NAMES
+            ):
+                sync_ok = False
             prev_t = pkt.sim_time_s
+
+            expect_depth = ((step + 1) % 2 == 0)
+            if expect_depth != (pkt.depth_frame is not None):
+                sync_ok = False
 
             if pkt.depth_frame is not None:
                 frames_450.append((pkt.depth_frame, pkt.imu.quat_wxyz))
@@ -112,9 +127,8 @@ def run_18s_benchmark_and_flat_accuracy(cam_cfg: CameraConfig) -> dict:
                         standing_z_list.append(float(np.median(pts_bg[:, 2])))
                     flat_err_list.append(np.abs(pts_bg[:, 2] + truth.pos_world_m[2]) * 1000.0)
 
-        assert len(frames_450) == 450
+        sync_ok = sync_ok and (len(frames_450) == 450)
 
-        # Benchmark 450 frames: Back-projection + T_BC + IMU gravity alignment + ROI crop
         cfg_roi = PointCloudConfig(
             min_depth_m=0.28,
             max_depth_m=3.50,
@@ -141,50 +155,85 @@ def run_18s_benchmark_and_flat_accuracy(cam_cfg: CameraConfig) -> dict:
         for df, q in frames_450[:10]:
             project_depth_cpp(df, q, cfg_roi, compute_base_link=False, compute_base_gravity=True)
             project_depth_numpy_ref(df, q, cfg_roi, compute_base_link=False, compute_base_gravity=True)
+            project_depth_cpp(df, q, cfg_vox, compute_base_link=False, compute_base_gravity=True)
+            project_depth_numpy_ref(df, q, cfg_vox, compute_base_link=False, compute_base_gravity=True)
 
-        cpp_times_ms = []
-        np_times_ms = []
-        cpp_vox_times_ms = []
-        max_num_diff = 0.0
+        cpp_roi_ms = []
+        np_roi_ms = []
+        cpp_vox_ms = []
+        np_vox_ms = []
+        max_roi_diff = 0.0
+        max_vox_diff = 0.0
+        roi_count_mismatches = 0
+        vox_count_mismatches = 0
 
-        for idx, (df, q) in enumerate(frames_450):
+        # Check ALL 450 frames in BOTH ROI mode and 1 cm voxel mode
+        for df, q in frames_450:
             t0 = time.perf_counter()
             r_cpp = project_depth_cpp(df, q, cfg_roi, compute_base_link=False, compute_base_gravity=True)
-            cpp_times_ms.append((time.perf_counter() - t0) * 1000.0)
+            cpp_roi_ms.append((time.perf_counter() - t0) * 1000.0)
 
             t1 = time.perf_counter()
             r_np = project_depth_numpy_ref(df, q, cfg_roi, compute_base_link=False, compute_base_gravity=True)
-            np_times_ms.append((time.perf_counter() - t1) * 1000.0)
+            np_roi_ms.append((time.perf_counter() - t1) * 1000.0)
 
-            if idx % 10 == 0:
-                assert r_cpp.points_base_gravity is not None and r_np.points_base_gravity is not None
-                diff = float(np.max(np.abs(r_cpp.points_base_gravity - r_np.points_base_gravity)))
-                max_num_diff = max(max_num_diff, diff)
+            assert r_cpp.points_base_gravity is not None and r_np.points_base_gravity is not None
+            if r_cpp.points_base_gravity.shape != r_np.points_base_gravity.shape:
+                roi_count_mismatches += 1
+            elif r_cpp.points_base_gravity.shape[0] > 0:
+                max_roi_diff = max(max_roi_diff, float(np.max(np.abs(r_cpp.points_base_gravity - r_np.points_base_gravity))))
 
             t2 = time.perf_counter()
-            project_depth_cpp(df, q, cfg_vox, compute_base_link=False, compute_base_gravity=True)
-            cpp_vox_times_ms.append((time.perf_counter() - t2) * 1000.0)
+            v_cpp = project_depth_cpp(df, q, cfg_vox, compute_base_link=False, compute_base_gravity=True)
+            cpp_vox_ms.append((time.perf_counter() - t2) * 1000.0)
+
+            t3 = time.perf_counter()
+            v_np = project_depth_numpy_ref(df, q, cfg_vox, compute_base_link=False, compute_base_gravity=True)
+            np_vox_ms.append((time.perf_counter() - t3) * 1000.0)
+
+            assert v_cpp.points_base_gravity is not None and v_np.points_base_gravity is not None
+            if v_cpp.points_base_gravity.shape != v_np.points_base_gravity.shape:
+                vox_count_mismatches += 1
+            elif v_cpp.points_base_gravity.shape[0] > 0:
+                max_vox_diff = max(max_vox_diff, float(np.max(np.abs(v_cpp.points_base_gravity - v_np.points_base_gravity))))
 
         all_flat_err = np.concatenate(flat_err_list)
-        # Keep one standing frame for side-view landing check
         stand_df, stand_q = frames_450[40]
         stand_res = project_depth_cpp(stand_df, stand_q, compute_base_link=True, compute_base_gravity=True)
 
+        flat_p95 = float(np.percentile(all_flat_err, 95))
+        flat_max = float(np.max(all_flat_err))
+        equiv_ok = (
+            roi_count_mismatches == 0
+            and vox_count_mismatches == 0
+            and max_roi_diff < 1e-5
+            and max_vox_diff < 1e-5
+        )
+
         return {
+            "sync_18s_pass": bool(sync_ok),
             "sim_duration_s": round(prev_t, 4),
             "control_steps": 900,
-            "depth_frames": 450,
+            "depth_frames": len(frames_450),
             "standing_ground_z_bg_m": float(np.mean(standing_z_list)),
-            "flat_err_p95_mm": float(np.percentile(all_flat_err, 95)),
-            "flat_err_max_mm": float(np.max(all_flat_err)),
-            "cpp_roi_mean_ms": float(np.mean(cpp_times_ms)),
-            "cpp_roi_p99_ms": float(np.percentile(cpp_times_ms, 99)),
-            "numpy_roi_mean_ms": float(np.mean(np_times_ms)),
-            "numpy_roi_p99_ms": float(np.percentile(np_times_ms, 99)),
-            "speedup_roi": float(np.mean(np_times_ms) / max(1e-9, np.mean(cpp_times_ms))),
-            "cpp_voxel1cm_mean_ms": float(np.mean(cpp_vox_times_ms)),
-            "cpp_voxel1cm_p99_ms": float(np.percentile(cpp_vox_times_ms, 99)),
-            "max_cpp_vs_numpy_diff_m": max_num_diff,
+            "flat_err_p95_mm": flat_p95,
+            "flat_err_max_mm": flat_max,
+            "flat_accuracy_pass": bool(flat_p95 <= 5.0 and flat_max <= 5.0),
+            "cpp_roi_mean_ms": float(np.mean(cpp_roi_ms)),
+            "cpp_roi_p99_ms": float(np.percentile(cpp_roi_ms, 99)),
+            "numpy_roi_mean_ms": float(np.mean(np_roi_ms)),
+            "numpy_roi_p99_ms": float(np.percentile(np_roi_ms, 99)),
+            "speedup_roi": float(np.mean(np_roi_ms) / max(1e-9, np.mean(cpp_roi_ms))),
+            "cpp_voxel1cm_mean_ms": float(np.mean(cpp_vox_ms)),
+            "cpp_voxel1cm_p99_ms": float(np.percentile(cpp_vox_ms, 99)),
+            "numpy_voxel1cm_mean_ms": float(np.mean(np_vox_ms)),
+            "numpy_voxel1cm_p99_ms": float(np.percentile(np_vox_ms, 99)),
+            "speedup_voxel1cm": float(np.mean(np_vox_ms) / max(1e-9, np.mean(cpp_vox_ms))),
+            "roi_count_mismatches": roi_count_mismatches,
+            "voxel1cm_count_mismatches": vox_count_mismatches,
+            "max_cpp_vs_numpy_roi_diff_m": max_roi_diff,
+            "max_cpp_vs_numpy_voxel1cm_diff_m": max_vox_diff,
+            "cpp_vs_numpy_equiv_pass": bool(equiv_ok),
             "stand_pts_bg": stand_res.points_base_gravity,
             "stand_T_BC": stand_df.T_BC,
             "stand_quat": stand_q,
@@ -195,13 +244,14 @@ def run_18s_benchmark_and_flat_accuracy(cam_cfg: CameraConfig) -> dict:
 
 
 def run_wall_and_blind_zone_checks(cam_cfg: CameraConfig) -> dict:
-    # Vertical wall check
+    # Vertical wall check (with roll, pitch, yaw)
     wall_x = 1.40
     half_t = 0.01
-    q_wb = _euler_zyx_to_quat_wxyz(math.radians(6.0), math.radians(-7.5), math.radians(33.0))
-    wx = math.cos(math.radians(33.0)) * (wall_x + half_t)
-    wy = math.sin(math.radians(33.0)) * (wall_x + half_t)
-    wq = _euler_zyx_to_quat_wxyz(0.0, 0.0, math.radians(33.0))
+    robot_yaw = math.radians(33.0)
+    q_wb = _euler_zyx_to_quat_wxyz(math.radians(6.0), math.radians(-7.5), robot_yaw)
+    wx = math.cos(robot_yaw) * (wall_x + half_t)
+    wy = math.sin(robot_yaw) * (wall_x + half_t)
+    wq = _euler_zyx_to_quat_wxyz(0.0, 0.0, robot_yaw)
     xml_wall = f"""
     <mujoco model="demo_wall">
       <statistic center="0 0 0.5" extent="6.0"/>
@@ -222,9 +272,15 @@ def run_wall_and_blind_zone_checks(cam_cfg: CameraConfig) -> dict:
         mujoco.mj_forward(m, d)
         rf = cam.capture(d, step_index=1)
         df = DepthFrame(0.02, 1, rf.intrinsics.width, rf.intrinsics.height, rf.depth_m, rf.valid_mask, rf.intrinsics.K, rf.T_body_optical, cam_cfg.min_depth_m, cam_cfg.max_depth_m)
-        res = project_depth_cpp(df, strip_yaw_from_quat_wxyz(q_wb), compute_base_link=False, compute_base_gravity=True)
+        q_tilt = strip_yaw_from_quat_wxyz(q_wb)
+        R_bg_b, _, _ = compute_gravity_alignment_rotation(q_tilt)
+        res = project_depth_cpp(df, q_tilt, compute_base_link=False, compute_base_gravity=True)
         assert res.points_base_gravity is not None
-        wall_err = np.abs(res.points_base_gravity[:, 0] - wall_x) * 1000.0
+        R_wb = np.empty(9, dtype=np.float64)
+        mujoco.mju_quat2Mat(R_wb, q_wb)
+        n_world = np.array([math.cos(robot_yaw), math.sin(robot_yaw), 0.0], dtype=np.float64)
+        n_bg = R_bg_b @ (R_wb.reshape(3, 3).T @ n_world)
+        wall_err = np.abs(res.points_base_gravity @ n_bg - wall_x) * 1000.0
         wall_p95_mm = float(np.percentile(wall_err, 95))
         wall_max_mm = float(np.max(wall_err))
     finally:
@@ -266,15 +322,103 @@ def run_wall_and_blind_zone_checks(cam_cfg: CameraConfig) -> dict:
         finally:
             cb.close()
 
+    blind_zero_leak_pass = (
+        blind_results["3cm"]["num_points"] == 0
+        and blind_results["6cm"]["num_points"] == 0
+        and blind_results["27cm"]["num_points"] == 0
+    )
+    target_30cm_pass = (
+        blind_results["30cm"]["num_points"] > 50000
+        and blind_results["30cm"].get("max_err_mm", 999.0) <= 5.0
+    )
     return {
         "wall_err_p95_mm": wall_p95_mm,
         "wall_err_max_mm": wall_max_mm,
+        "wall_accuracy_pass": bool(wall_p95_mm <= 5.0 and wall_max_mm <= 5.0),
         "blind_zone": blind_results,
+        "blind_zero_leak_pass": bool(blind_zero_leak_pass),
+        "target_30cm_pass": bool(target_30cm_pass),
+    }
+
+
+def _demo_feedback_policy(prev_pkt, step_idx: int) -> VelocityCmd:
+    if prev_pkt is None or step_idx < 10:
+        return VelocityCmd(0.0, 0.0, 0.0)
+    wz_gyro = float(prev_pkt.imu.ang_vel_body_rad_s[2])
+    thigh_avg = float(np.mean(prev_pkt.joints.q[1::3]))
+    vx = 0.30 if step_idx < 40 else 0.18
+    vy = max(-0.20, min(0.20, 0.06 * math.sin(0.15 * step_idx + thigh_avg)))
+    wz = max(-0.40, min(0.40, 0.18 * math.cos(0.10 * step_idx) - 0.12 * wz_gyro))
+    return VelocityCmd(vx, vy, wz)
+
+
+def run_truth_isolation_check() -> dict:
+    """实际运行两轮独立闭环（开启并打乱 TruthLogger vs 关闭真值）校验逐字节一致。"""
+    cam_cfg = CameraConfig(width=160, height=120, fps=25.0)
+    n_steps = 60
+
+    def _run_one(with_truth: bool) -> tuple[list[bytes], list[bytes]]:
+        runner = MuJoCoSim2SimRunner(
+            onnx_path=POLICY_ONNX, scene="robocon2027", camera_cfg=cam_cfg, enable_gt_evaluation=with_truth
+        )
+        adapter = SimSensorAdapter(runner, include_rgb_for_vis=False)
+        truth = TruthLogger(purpose="evaluation_only") if with_truth else None
+        digests, cmd_bytes = [], []
+        try:
+            prev_pkt = None
+            for i in range(n_steps):
+                cmd = _demo_feedback_policy(prev_pkt, i)
+                cmd_bytes.append(cmd.to_bytes())
+                prev_pkt = adapter.step(cmd)
+                digests.append(prev_pkt.digest_bytes())
+                if truth is not None:
+                    truth.record_from_runner(runner)
+                    if i % 10 == 0 and len(truth.records) > 2:
+                        truth.shuffle_records_inplace(seed=i + 17)
+        finally:
+            adapter.close()
+            runner.close()
+        return digests, cmd_bytes
+
+    dig_a, cmd_a = _run_one(True)
+    dig_b, cmd_b = _run_one(False)
+    passed = (dig_a == dig_b) and (cmd_a == cmd_b) and (len(set(cmd_a)) > 10)
+    return {
+        "steps": n_steps,
+        "unique_commands": len(set(cmd_a)),
+        "packet_bit_exact": dig_a == dig_b,
+        "command_bit_exact": cmd_a == cmd_b,
+        "pass": bool(passed),
+    }
+
+
+def run_ros2_verification(skip_ros2: bool) -> dict:
+    """实测运行 ROS 2 Humble 回归验证脚本（绝不硬编码 PASS）。"""
+    if skip_ros2:
+        return {"status": "SKIP", "pass": False, "detail": "Skipped via --skip-ros2"}
+    verify_script = REPO_ROOT / "scripts" / "verify_ros2_stage1.py"
+    install_setup = REPO_ROOT / "ros2_ws" / "install" / "setup.bash"
+    if not Path("/opt/ros/humble/setup.bash").is_file() or not install_setup.is_file():
+        return {"status": "SKIP", "pass": False, "detail": "ROS 2 Humble or quad_nav_ros2 install not found"}
+
+    cmd = (
+        'unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_PYTHON_EXE; '
+        'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"; '
+        f'source /opt/ros/humble/setup.bash && source "{install_setup}" && python3 "{verify_script}"'
+    )
+    proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=30)
+    ok = (proc.returncode == 0)
+    out_line = (proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else proc.stderr.strip())
+    return {
+        "status": "PASS" if ok else "FAIL",
+        "pass": bool(ok),
+        "returncode": int(proc.returncode),
+        "detail": out_line,
     }
 
 
 def capture_robocon2027_preview_and_ros2_bag(cam_cfg: CameraConfig) -> dict:
-    """在 Robocon2027 赛场采集 50 帧白名单数据（面向赛场障碍），产出预览帧与 ROS 2 回放包。"""
+    """在 Robocon2027 赛场采集 50 帧白名单数据，产出预览帧与 ROS 2 回放包。"""
     runner = MuJoCoSim2SimRunner(
         onnx_path=POLICY_ONNX,
         scene="robocon2027",
@@ -341,7 +485,11 @@ def capture_robocon2027_preview_and_ros2_bag(cam_cfg: CameraConfig) -> dict:
         runner.close()
 
 
-def render_overview_figure(bench: dict, geom: dict, arena: dict, out_path: Path) -> None:
+def _tag(passed: bool) -> str:
+    return "[PASS]" if passed else "[FAIL]"
+
+
+def render_overview_figure(bench: dict, geom: dict, iso: dict, ros2: dict, arena: dict, out_path: Path) -> None:
     plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Noto Sans CJK SC", "SimHei"]
     plt.rcParams["axes.unicode_minus"] = False
 
@@ -382,7 +530,7 @@ def render_overview_figure(bench: dict, geom: dict, arena: dict, out_path: Path)
     )
     ax2.axis("off")
 
-    # Panel 3: C++17 vs NumPy Benchmark + Hard Gate Summary
+    # Panel 3: C++17 vs NumPy Benchmark (ALL 450 frames verified)
     ax3 = fig.add_subplot(gs[0, 2], facecolor=panel_bg)
     labels = ["C++17\n(Proj+T_BC+Bg+ROI)", "C++17\n(+SelfMask+1cm Vox)", "NumPy/Py\n(Proj+T_BC+Bg+ROI)"]
     means = [bench["cpp_roi_mean_ms"], bench["cpp_voxel1cm_mean_ms"], bench["numpy_roi_mean_ms"]]
@@ -394,12 +542,13 @@ def render_overview_figure(bench: dict, geom: dict, arena: dict, out_path: Path)
     for bars in (b1, b2):
         for bar in bars:
             h = bar.get_height()
-            ax3.text(bar.get_x() + bar.get_width() / 2, h + 0.06, f"{h:.2f}", ha="center", va="bottom", color=fg, fontsize=8.5)
+            ax3.text(bar.get_x() + bar.get_width() / 2, h + 0.08, f"{h:.2f}", ha="center", va="bottom", color=fg, fontsize=8.5)
     ax3.set_xticks(x)
     ax3.set_xticklabels(labels, color=fg, fontsize=8.5)
     ax3.set_ylabel("Latency per 424x240 frame (ms)", color=fg, fontsize=9.5)
+    max_diff_all = max(bench["max_cpp_vs_numpy_roi_diff_m"], bench["max_cpp_vs_numpy_voxel1cm_diff_m"])
     ax3.set_title(
-        f"3. 450-Frame Speed Benchmark ({bench['speedup_roi']:.1f}x C++ Speedup, max_diff={bench['max_cpp_vs_numpy_diff_m']:.1e}m)",
+        f"3. 450-Frame Benchmark ({bench['speedup_roi']:.1f}x ROI, max_diff={max_diff_all:.1e}m)",
         color=fg, fontsize=10.0, pad=8,
     )
     ax3.set_ylim(0, max(p99s) * 1.28)
@@ -412,12 +561,10 @@ def render_overview_figure(bench: dict, geom: dict, arena: dict, out_path: Path)
     # Panel 4: Side-view (X-Z in base_gravity) Ground Landing & Optical Ray Check
     ax4 = fig.add_subplot(gs[1, 0:1], facecolor=panel_bg)
     pts_stand = bench["stand_pts_bg"]
-    # Subsample for crisp plotting
     sub = pts_stand[::8]
     ax4.scatter(sub[:, 0], sub[:, 2], s=2.2, c="#38bdf8", alpha=0.55, label="Flat Ground PC (base_gravity)")
     z_med = bench["standing_ground_z_bg_m"]
     ax4.axhline(z_med, color="#22c55e", linestyle="--", linewidth=1.4, label=f"Ground Plane z = {z_med:.3f} m")
-    # Robot base_link origin + D435i optical center + optical center ray (-20 deg)
     cam_pos = np.array([0.2800, 0.1050])
     ray_dir = np.array([math.cos(math.radians(-20.0)), math.sin(math.radians(-20.0))])
     t_hit = (z_med - cam_pos[1]) / ray_dir[1]
@@ -474,36 +621,50 @@ def render_overview_figure(bench: dict, geom: dict, arena: dict, out_path: Path)
     plt.setp(cbar.ax.get_yticklabels(), color=fg, fontsize=8)
     ax5.legend(facecolor=panel_bg, edgecolor=grid_col, labelcolor=fg, fontsize=8.0, loc="upper left")
 
-    # Panel 6: Stage 1 Hard Acceptance Gate Scorecard
+    # Panel 6: Stage 1 Hard Acceptance Gate Scorecard (ALL dynamically computed, zero hardcoded PASS)
     ax6 = fig.add_subplot(gs[1, 2], facecolor=panel_bg)
     ax6.axis("off")
     bz = geom["blind_zone"]
+    ros2_tag = f"[{ros2['status']}]"
+    perf_pass = bench["cpp_roi_mean_ms"] < bench["numpy_roi_mean_ms"]
+    all_pass = (
+        bench["sync_18s_pass"]
+        and bench["flat_accuracy_pass"]
+        and geom["wall_accuracy_pass"]
+        and geom["blind_zero_leak_pass"]
+        and geom["target_30cm_pass"]
+        and iso["pass"]
+        and bench["cpp_vs_numpy_equiv_pass"]
+        and perf_pass
+        and ros2["pass"]
+    )
+    border_col = "#2dd4bf" if all_pass else "#f59e0b"
     summary_lines = [
-        "STAGE 1 ACCEPTANCE SCORECARD",
-        "-" * 42,
-        f"[PASS] 18s Closed-Loop Sync : 900 ctrl / 450 depth (50/25 Hz)",
-        f"       Monotonic Time & 12-Joint Order : Verified",
-        f"[PASS] Flat Ground Accuracy : P95={bench['flat_err_p95_mm']:.3f} mm | Max={bench['flat_err_max_mm']:.3f} mm",
-        f"       Standing Ground z_bg : {bench['standing_ground_z_bg_m']:.4f} m (target ~ -0.303 m)",
-        f"[PASS] Vertical Wall (Tilt) : P95={geom['wall_err_p95_mm']:.3f} mm | Max={geom['wall_err_max_mm']:.3f} mm",
-        f"[PASS] Near Blind Zone Leak : 3cm={bz['3cm']['num_points']} | 6cm={bz['6cm']['num_points']} | 27cm={bz['27cm']['num_points']} pts",
-        f"[PASS] 30cm Target Validity : {bz['30cm']['num_points']} pts (mean={bz['30cm']['mean_dist_m']:.4f} m)",
-        f"[PASS] Truth Isolation      : Bit-exact w/ & w/o TruthLogger",
-        f"[PASS] C++ vs NumPy Equiv   : Max diff = {bench['max_cpp_vs_numpy_diff_m']:.2e} m (< 1e-5 m)",
-        f"[PASS] C++17 Performance    : {bench['cpp_roi_mean_ms']:.2f} ms mean / {bench['cpp_roi_p99_ms']:.2f} ms P99",
-        f"       Speedup vs NumPy     : {bench['speedup_roi']:.1f}x faster ({bench['numpy_roi_mean_ms']:.2f} ms)",
-        f"       C++ w/ 1cm Voxel     : {bench['cpp_voxel1cm_mean_ms']:.2f} ms mean / {bench['cpp_voxel1cm_p99_ms']:.2f} ms P99",
-        f"[PASS] ROS 2 Humble C++     : quad_nav_ros2 built & loopback OK",
+        "STAGE 1 ACCEPTANCE SCORECARD (MEASURED)",
+        "-" * 44,
+        f"{_tag(bench['sync_18s_pass'])} 18s Closed-Loop Sync : {bench['control_steps']} ctrl / {bench['depth_frames']} depth",
+        f"{_tag(bench['flat_accuracy_pass'])} Flat Ground Accuracy : P95={bench['flat_err_p95_mm']:.3f} | Max={bench['flat_err_max_mm']:.3f} mm",
+        f"       Standing Ground z_bg : {bench['standing_ground_z_bg_m']:.4f} m (~ -0.303 m)",
+        f"{_tag(geom['wall_accuracy_pass'])} Vertical Wall (Tilt) : P95={geom['wall_err_p95_mm']:.3f} | Max={geom['wall_err_max_mm']:.3f} mm",
+        f"{_tag(geom['blind_zero_leak_pass'])} Near Blind Zone Leak : 3cm={bz['3cm']['num_points']} | 6cm={bz['6cm']['num_points']} | 27cm={bz['27cm']['num_points']}",
+        f"{_tag(geom['target_30cm_pass'])} 30cm Target Validity : {bz['30cm']['num_points']} pts (mean={bz['30cm']['mean_dist_m']:.4f}m)",
+        f"{_tag(iso['pass'])} Truth Isolation      : {iso['steps']}-step closed-loop bit-exact",
+        f"{_tag(bench['cpp_vs_numpy_equiv_pass'])} 450-Frame Equiv      : ROI={bench['max_cpp_vs_numpy_roi_diff_m']:.1e} | Vox={bench['max_cpp_vs_numpy_voxel1cm_diff_m']:.1e}m",
+        f"       Count Mismatches     : ROI={bench['roi_count_mismatches']} | 1cmVox={bench['voxel1cm_count_mismatches']} / 450",
+        f"{_tag(perf_pass)} C++17 Performance    : {bench['cpp_roi_mean_ms']:.2f}ms mean / {bench['cpp_roi_p99_ms']:.2f}ms P99",
+        f"       Speedup vs NumPy     : {bench['speedup_roi']:.1f}x ROI | {bench['speedup_voxel1cm']:.1f}x 1cmVox",
+        f"       C++ w/ 1cm Voxel     : {bench['cpp_voxel1cm_mean_ms']:.2f}ms mean / {bench['cpp_voxel1cm_p99_ms']:.2f}ms P99",
+        f"{ros2_tag} ROS 2 Humble C++     : verify_ros2_stage1.py ({ros2['status']})",
     ]
     ax6.text(
         0.02, 0.94, "\n".join(summary_lines),
         transform=ax6.transAxes,
         va="top", ha="left",
         family="monospace",
-        fontsize=8.5,
+        fontsize=8.4,
         color=fg,
-        linespacing=1.50,
-        bbox=dict(boxstyle="round,pad=0.55", facecolor="#10151d", edgecolor="#2dd4bf", linewidth=1.2),
+        linespacing=1.48,
+        bbox=dict(boxstyle="round,pad=0.55", facecolor="#10151d", edgecolor=border_col, linewidth=1.2),
     )
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -512,17 +673,23 @@ def render_overview_figure(bench: dict, geom: dict, arena: dict, out_path: Path)
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Run Stage 1 benchmarks, checks, and preview rendering.")
+    parser.add_argument("--skip-ros2", action="store_true", help="Skip ROS 2 Humble verification subprocess")
+    args = parser.parse_args()
+
     cam_cfg = CameraConfig.from_yaml(REPO_ROOT / "configs" / "camera_d435i.yaml")
-    print("[1/4] Running 18s (900 ctrl / 450 depth) closed-loop sync & C++ vs NumPy benchmark...")
+    print("[1/6] Running 18s (900 ctrl / 450 depth) sync & ALL-450-frame C++ vs NumPy benchmark (ROI + 1cm Voxel)...")
     bench = run_18s_benchmark_and_flat_accuracy(cam_cfg)
     print(
         f"      Flat err P95={bench['flat_err_p95_mm']:.3f}mm Max={bench['flat_err_max_mm']:.3f}mm | "
         f"z_bg={bench['standing_ground_z_bg_m']:.4f}m | "
-        f"C++={bench['cpp_roi_mean_ms']:.3f}ms (P99={bench['cpp_roi_p99_ms']:.3f}ms) vs "
-        f"NumPy={bench['numpy_roi_mean_ms']:.3f}ms ({bench['speedup_roi']:.1f}x)"
+        f"ROI C++={bench['cpp_roi_mean_ms']:.3f}ms vs NumPy={bench['numpy_roi_mean_ms']:.3f}ms ({bench['speedup_roi']:.1f}x) | "
+        f"1cmVox C++={bench['cpp_voxel1cm_mean_ms']:.3f}ms vs NumPy={bench['numpy_voxel1cm_mean_ms']:.3f}ms ({bench['speedup_voxel1cm']:.1f}x) | "
+        f"mismatches(ROI={bench['roi_count_mismatches']}, Vox={bench['voxel1cm_count_mismatches']}) | "
+        f"max_diff(ROI={bench['max_cpp_vs_numpy_roi_diff_m']:.2e}m, Vox={bench['max_cpp_vs_numpy_voxel1cm_diff_m']:.2e}m)"
     )
 
-    print("[2/4] Running vertical wall & near-obstacle blind zone checks...")
+    print("[2/6] Running tilted vertical wall & near-obstacle blind zone checks...")
     geom = run_wall_and_blind_zone_checks(cam_cfg)
     print(
         f"      Wall err P95={geom['wall_err_p95_mm']:.3f}mm Max={geom['wall_err_max_mm']:.3f}mm | "
@@ -531,15 +698,34 @@ def main() -> int:
         f"30cm={geom['blind_zone']['30cm']['num_points']} pts"
     )
 
-    print("[3/4] Capturing Robocon2027 arena preview & ROS 2 replay bag...")
+    print("[3/6] Running independent closed-loop truth isolation check...")
+    iso = run_truth_isolation_check()
+    print(f"      Truth isolation pass={iso['pass']} (unique_cmds={iso['unique_commands']}, steps={iso['steps']})")
+
+    print("[4/6] Running ROS 2 Humble regression verification...")
+    ros2 = run_ros2_verification(args.skip_ros2)
+    print(f"      ROS 2 status={ros2['status']} | {ros2['detail']}")
+
+    print("[5/6] Capturing Robocon2027 arena preview & ROS 2 replay bag...")
     arena = capture_robocon2027_preview_and_ros2_bag(cam_cfg)
 
-    print("[4/4] Rendering Stage 1 overview visualization...")
+    print("[6/6] Rendering Stage 1 overview visualization...")
     overview_path = OUT_DIR / "stage1_overview.png"
-    render_overview_figure(bench, geom, arena, overview_path)
+    render_overview_figure(bench, geom, iso, ros2, arena, overview_path)
 
     metrics = {
         "stage": 1,
+        "checks": {
+            "sync_18s_pass": bench["sync_18s_pass"],
+            "flat_accuracy_pass": bench["flat_accuracy_pass"],
+            "wall_accuracy_pass": geom["wall_accuracy_pass"],
+            "blind_zero_leak_pass": geom["blind_zero_leak_pass"],
+            "target_30cm_pass": geom["target_30cm_pass"],
+            "truth_isolation_pass": iso["pass"],
+            "cpp_vs_numpy_equiv_pass": bench["cpp_vs_numpy_equiv_pass"],
+            "ros2_status": ros2["status"],
+            "ros2_pass": ros2["pass"],
+        },
         "sim_18s": {
             "duration_s": bench["sim_duration_s"],
             "control_steps": bench["control_steps"],
@@ -553,6 +739,8 @@ def main() -> int:
             "wall_err_max_mm": geom["wall_err_max_mm"],
         },
         "blind_zone": geom["blind_zone"],
+        "truth_isolation": iso,
+        "ros2_verification": ros2,
         "benchmark_450_frames": {
             "cpp_roi_mean_ms": bench["cpp_roi_mean_ms"],
             "cpp_roi_p99_ms": bench["cpp_roi_p99_ms"],
@@ -561,7 +749,13 @@ def main() -> int:
             "speedup_roi": bench["speedup_roi"],
             "cpp_voxel1cm_mean_ms": bench["cpp_voxel1cm_mean_ms"],
             "cpp_voxel1cm_p99_ms": bench["cpp_voxel1cm_p99_ms"],
-            "max_cpp_vs_numpy_diff_m": bench["max_cpp_vs_numpy_diff_m"],
+            "numpy_voxel1cm_mean_ms": bench["numpy_voxel1cm_mean_ms"],
+            "numpy_voxel1cm_p99_ms": bench["numpy_voxel1cm_p99_ms"],
+            "speedup_voxel1cm": bench["speedup_voxel1cm"],
+            "roi_count_mismatches": bench["roi_count_mismatches"],
+            "voxel1cm_count_mismatches": bench["voxel1cm_count_mismatches"],
+            "max_cpp_vs_numpy_roi_diff_m": bench["max_cpp_vs_numpy_roi_diff_m"],
+            "max_cpp_vs_numpy_voxel1cm_diff_m": bench["max_cpp_vs_numpy_voxel1cm_diff_m"],
         },
         "artifacts": {
             "overview_png": str(overview_path),

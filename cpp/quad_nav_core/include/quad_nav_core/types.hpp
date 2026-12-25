@@ -100,8 +100,10 @@ struct PointCloudConfig {
     std::array<float, 3> self_mask_max = {0.26f, 0.22f, 0.14f};
 
     bool enable_voxel_downsample = false;
-    float voxel_size_m = 0.01f;
+    double voxel_size_m = 0.01;
 };
+
+constexpr double kMinVoxelSizeM = 1e-4;  // 0.1 mm lower bound to prevent voxel index overflow
 
 // Configuration helpers matching accepted c91e3a5 D435i defaults (never hardcoded in projection algorithms)
 CameraIntrinsics make_d435i_default_intrinsics(

@@ -18,7 +18,7 @@ typedef struct qnc_pointcloud_config_t {
     float self_mask_min[3];
     float self_mask_max[3];
     int32_t enable_voxel_downsample;
-    float voxel_size_m;
+    double voxel_size_m;
 } qnc_pointcloud_config_t;
 
 typedef struct qnc_projection_stats_t {

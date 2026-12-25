@@ -105,11 +105,11 @@ def test_stage1_18s_closed_loop_sync_and_joints() -> None:
             assert pkt.joints.step_index == pkt.physics_step
             prev_t = pkt.sim_time_s
 
-            # 只读保护与偏航剥离检验
+            # 只读保护与偏航剥离检验（最小倾角四元数满足 z == 0）
             assert not pkt.imu.quat_wxyz.flags.writeable
             assert not pkt.joints.q.flags.writeable
             assert not pkt.joints.dq.flags.writeable
-            assert abs(_quat_wxyz_to_yaw(pkt.imu.quat_wxyz)) < 1e-12
+            assert abs(float(pkt.imu.quat_wxyz[3])) < 1e-12
 
             # 12 关节规范顺序与有限性检验
             assert pkt.joints.joint_names == CANONICAL_JOINT_NAMES
@@ -241,11 +241,18 @@ def test_stage1_flat_ground_and_vertical_wall_geometry_accuracy() -> None:
             max_depth_m=cam_cfg.max_depth_m,
         )
         q_tilt = strip_yaw_from_quat_wxyz(q_wb)
+        R_bg_b, _, _ = compute_gravity_alignment_rotation(q_tilt)
         res = project_depth_cpp(df, q_tilt, compute_base_link=True, compute_base_gravity=True)
         pts_bg = res.points_base_gravity
         assert pts_bg is not None and pts_bg.shape[0] > 20000
-        # 垂直墙在 base_gravity 下的理论平面为 x_bg == wall_x_world (1.40 m)
-        wall_err_mm = np.abs(pts_bg[:, 0] - wall_x_world) * 1000.0
+        # 在 base_gravity 系下，垂直墙仍严格垂直 (n_bg.z == 0)，且距原点法向距离恒为 wall_x_world (1.40 m)
+        R_wb = np.empty(9, dtype=np.float64)
+        mujoco.mju_quat2Mat(R_wb, q_wb)
+        R_wb = R_wb.reshape(3, 3)
+        n_world = np.array([math.cos(robot_yaw), math.sin(robot_yaw), 0.0], dtype=np.float64)
+        n_bg = R_bg_b @ (R_wb.T @ n_world)
+        assert abs(float(n_bg[2])) < 1e-12, f"垂直墙在 base_gravity 下应严格竖直: n_bg={n_bg}"
+        wall_err_mm = np.abs(pts_bg @ n_bg - wall_x_world) * 1000.0
         assert float(np.percentile(wall_err_mm, 95)) <= 5.0
         assert float(np.max(wall_err_mm)) <= 5.0
     finally:
@@ -346,48 +353,65 @@ def test_stage1_30cm_target_valid_and_accurate_cpp() -> None:
         cam.close()
 
 
-def test_stage1_truth_isolation_bit_exact_and_ast_guard() -> None:
-    """真值隔离红线：移除/随机打乱离线真值日志后白名单传感流与命令序列逐字节不变 + AST 零越权静态检查。"""
-    cam_cfg = CameraConfig(width=160, height=120, fps=25.0)
-    cmds = [
-        VelocityCmd(0.0, 0.0, 0.0) if i < 20
-        else VelocityCmd(0.35, -0.1, 0.2) if i < 60
-        else VelocityCmd(0.15, 0.15, -0.25)
-        for i in range(100)
-    ]
+def _closed_loop_whitelist_policy(prev_pkt, step_idx: int) -> VelocityCmd:
+    """仅消费白名单传感包 (IMU / 12 关节 / 深度图) 的确定性闭环测试控制器。"""
+    if prev_pkt is None or step_idx < 10:
+        return VelocityCmd(0.0, 0.0, 0.0)
+    wz_gyro = float(prev_pkt.imu.ang_vel_body_rad_s[2])
+    thigh_avg = float(np.mean(prev_pkt.joints.q[1::3]))
+    vx_base = 0.32 if step_idx < 60 else 0.18
+    if prev_pkt.depth_frame is not None and np.any(prev_pkt.depth_frame.valid_mask):
+        med_d = float(np.nanmedian(prev_pkt.depth_frame.depth_m))
+        if med_d < 1.2:
+            vx_base *= 0.6
+    vy = max(-0.25, min(0.25, 0.08 * math.sin(0.12 * step_idx + thigh_avg)))
+    wz = max(-0.45, min(0.45, 0.20 * math.cos(0.09 * step_idx) - 0.15 * wz_gyro))
+    return VelocityCmd(vx_base, vy, wz)
 
-    # Run A: 启用离线真值采集并在中途随机打乱真值日志
+
+def test_stage1_truth_isolation_bit_exact_and_ast_guard() -> None:
+    """真值隔离红线：两轮独立传感器闭环（开启并打乱 TruthLogger vs 关闭真值）白名单流与命令流逐字节一致 + AST 静检。"""
+    cam_cfg = CameraConfig(width=160, height=120, fps=25.0)
+    n_steps = 100
+
+    # Rollout A: 独立闭环运行，外部 TruthLogger 采集并在中途多次随机打乱
     runner_a = MuJoCoSim2SimRunner(onnx_path=POLICY_ONNX, scene="robocon2027", camera_cfg=cam_cfg, enable_gt_evaluation=True)
     adapter_a = SimSensorAdapter(runner_a, include_rgb_for_vis=False)
     truth_a = TruthLogger(purpose="evaluation_only")
-
-    # Run B: 完全关闭真值评估且不使用真值日志
-    runner_b = MuJoCoSim2SimRunner(onnx_path=POLICY_ONNX, scene="robocon2027", camera_cfg=cam_cfg, enable_gt_evaluation=False)
-    adapter_b = SimSensorAdapter(runner_b, include_rgb_for_vis=False)
-
+    digests_a, cmd_bytes_a = [], []
     try:
-        digests_a, digests_b = [], []
-        cmd_bytes_a, cmd_bytes_b = [], []
-        for i, cmd in enumerate(cmds):
-            pkt_a = adapter_a.step(cmd)
+        prev_pkt = None
+        for i in range(n_steps):
+            cmd_a = _closed_loop_whitelist_policy(prev_pkt, i)
+            cmd_bytes_a.append(cmd_a.to_bytes())
+            prev_pkt = adapter_a.step(cmd_a)
+            digests_a.append(prev_pkt.digest_bytes())
             truth_a.record_from_runner(runner_a)
             if i % 15 == 0 and len(truth_a.records) > 2:
                 truth_a.shuffle_records_inplace(seed=i + 42)
-            pkt_b = adapter_b.step(cmd)
-
-            digests_a.append(pkt_a.digest_bytes())
-            digests_b.append(pkt_b.digest_bytes())
-            cmd_bytes_a.append(cmd.to_bytes())
-            cmd_bytes_b.append(cmd.to_bytes())
-
-        assert digests_a == digests_b, "真值日志开启/打乱影响了白名单传感流逐字节一致性！"
-        assert cmd_bytes_a == cmd_bytes_b
-        assert len(truth_a.records) == len(cmds)
     finally:
         adapter_a.close()
-        adapter_b.close()
         runner_a.close()
+
+    # Rollout B: 完全独立重跑，关闭 gt_eval 且不使用 TruthLogger
+    runner_b = MuJoCoSim2SimRunner(onnx_path=POLICY_ONNX, scene="robocon2027", camera_cfg=cam_cfg, enable_gt_evaluation=False)
+    adapter_b = SimSensorAdapter(runner_b, include_rgb_for_vis=False)
+    digests_b, cmd_bytes_b = [], []
+    try:
+        prev_pkt = None
+        for i in range(n_steps):
+            cmd_b = _closed_loop_whitelist_policy(prev_pkt, i)
+            cmd_bytes_b.append(cmd_b.to_bytes())
+            prev_pkt = adapter_b.step(cmd_b)
+            digests_b.append(prev_pkt.digest_bytes())
+    finally:
+        adapter_b.close()
         runner_b.close()
+
+    assert len(set(cmd_bytes_a)) > 20, "闭环反馈命令应随传感状态动态变化"
+    assert digests_a == digests_b, "真值日志开启/打乱影响了白名单传感流逐字节一致性！"
+    assert cmd_bytes_a == cmd_bytes_b, "真值日志开启/打乱影响了闭环命令流逐字节一致性！"
+    assert len(truth_a.records) == n_steps
 
     # 静态 AST 隔离守卫：quad_nav/（除 quad_nav/eval/ 外）不得引用真值、仿真内部状态或实机硬件驱动
     forbidden_modules = {"serial", "pyserial", "can", "unitree_sdk2py", "lcm", "cybergear", "mujoco"}
@@ -446,8 +470,8 @@ def test_stage1_cpp_vs_numpy_equivalence_and_speed() -> None:
             voxel_size_m=0.01,
         )
 
-        # 逐点数值等价检验
-        for df, q in frames[:5]:
+        # 全部 20 帧逐点数值等价检验（同时校验 ROI 模式与 1 cm 体素模式点数 100% 一致）
+        for df, q in frames:
             r_cpp = project_depth_cpp(df, q, cfg_raw, compute_base_link=True, compute_base_gravity=True)
             r_np = project_depth_numpy_ref(df, q, cfg_raw, compute_base_link=True, compute_base_gravity=True)
             assert r_cpp.points_base_link is not None and r_np.points_base_link is not None
@@ -485,13 +509,39 @@ def test_stage1_cpp_vs_numpy_equivalence_and_speed() -> None:
 
 
 def test_stage1_rejects_nonfinite_and_invalid_stream() -> None:
-    """校验 C++ 核心与适配器严格拒绝 NaN/Inf、非单调时间戳及空/零四元数。"""
+    """校验 C++ 核心与适配器严格拒绝 NaN/Inf、非单调时间戳、极小体素及奇异点一致性。"""
     with pytest.raises(ValueError):
         VelocityCmd(float("nan"), 0.0, 0.0)
     with pytest.raises(ValueError):
         strip_yaw_from_quat_wxyz(np.array([0.0, 0.0, 0.0, 0.0]))
     with pytest.raises(ValueError):
         compute_gravity_alignment_rotation(np.array([float("nan"), 0.0, 0.0, 1.0]))
+
+    # pitch = +90 deg 奇异点等同重力姿态唯一性检验
+    s2 = math.sqrt(0.5)
+    qt_a = strip_yaw_from_quat_wxyz(np.array([s2, 0.0, s2, 0.0]))
+    qt_b = strip_yaw_from_quat_wxyz(np.array([0.5, 0.5, 0.5, -0.5]))
+    np.testing.assert_allclose(qt_a, qt_b, atol=1e-12)
+
+    # 极小体素尺寸 (< 1e-4 m) 必须报错且零崩溃
+    dummy_df = DepthFrame(
+        sim_time_s=0.02,
+        step_index=1,
+        width=2,
+        height=2,
+        depth_m=np.full((2, 2), 1.0, dtype=np.float32),
+        valid_mask=np.ones((2, 2), dtype=np.bool_),
+        K=np.array([[100.0, 0.0, 0.5], [0.0, 100.0, 0.5], [0.0, 0.0, 1.0]], dtype=np.float64),
+        T_BC=np.eye(4, dtype=np.float64),
+        min_depth_m=0.28,
+        max_depth_m=3.50,
+    )
+    with pytest.raises(ValueError):
+        project_depth_cpp(
+            dummy_df,
+            np.array([1.0, 0.0, 0.0, 0.0]),
+            PointCloudConfig(enable_voxel_downsample=True, voxel_size_m=1e-20),
+        )
 
     val = CppSensorStreamValidator()
     try:

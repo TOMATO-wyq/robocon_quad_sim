@@ -54,6 +54,7 @@ class SimToRos2BridgeNode(Node):
         self.loop = bool(loop)
         self.idx = 0
         self.time_offset_s = 0.0
+        self.finished = False
 
         reliable_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
         self.depth_pub = self.create_publisher(Image, "/camera/depth/image_rect_raw", qos_profile_sensor_data)
@@ -76,8 +77,9 @@ class SimToRos2BridgeNode(Node):
                 self.time_offset_s += float(self.timestamps[-1] - self.timestamps[0]) + 0.04
                 self.idx = 0
             else:
+                self.finished = True
+                self.timer.cancel()
                 self.get_logger().info("Replay finished.")
-                rclpy.shutdown()
                 return
 
         i = self.idx
@@ -159,7 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     rclpy.init(args=ros_args)
     node = SimToRos2BridgeNode(args.npz, args.rate, args.loop)
     try:
-        rclpy.spin(node)
+        while rclpy.ok() and not node.finished:
+            rclpy.spin_once(node, timeout_sec=0.05)
     except KeyboardInterrupt:
         pass
     finally:

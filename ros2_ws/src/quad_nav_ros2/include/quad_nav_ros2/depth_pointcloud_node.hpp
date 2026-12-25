@@ -30,7 +30,9 @@ private:
     void on_depth_image(const sensor_msgs::msg::Image::SharedPtr msg);
 
     void publish_static_camera_tf();
-    void publish_gravity_tf(const rclcpp::Time& stamp, const std::array<double, 4>& quat_wxyz);
+    void publish_gravity_tf(
+        const builtin_interfaces::msg::Time& stamp,
+        const std::array<double, 4>& quat_wxyz);
 
     static sensor_msgs::msg::PointCloud2 build_pointcloud2(
         const std_msgs::msg::Header& header,
@@ -44,6 +46,8 @@ private:
     bool publish_static_tf_ = true;
     bool publish_gravity_tf_ = true;
     bool allow_identity_imu_fallback_ = false;
+    double max_imu_age_sec_ = 0.20;
+    int64_t max_imu_age_ns_ = 200000000LL;
 
     quad_nav_core::CameraExtrinsics extrinsics_;
     std::array<double, 16> T_body_optical_ = {};
@@ -54,6 +58,7 @@ private:
     quad_nav_core::CameraIntrinsics intrinsics_ = {};
 
     bool has_imu_ = false;
+    int64_t last_imu_stamp_ns_ = 0;
     std::array<double, 4> latest_imu_quat_wxyz_ = {1.0, 0.0, 0.0, 0.0};
 
     bool has_last_depth_stamp_ = false;

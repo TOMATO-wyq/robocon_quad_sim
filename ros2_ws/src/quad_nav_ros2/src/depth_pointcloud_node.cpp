@@ -1,6 +1,7 @@
 #include "quad_nav_ros2/depth_pointcloud_node.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -14,6 +15,37 @@ std::array<float, 3> vec3_to_float_array(const std::vector<double>& v, const std
         return def;
     }
     return {static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2])};
+}
+
+// Validate ROS 2 header stamp without invoking rclcpp::Time (which throws on negative sec).
+// Rejects negative sec, nanosec >= 1e9, and unset zero timestamps (0, 0).
+bool parse_valid_stamp_ns(const builtin_interfaces::msg::Time& stamp, int64_t& stamp_ns_out) noexcept {
+    if (stamp.sec < 0 || stamp.nanosec >= 1000000000U) {
+        return false;
+    }
+    if (stamp.sec == 0 && stamp.nanosec == 0U) {
+        return false;
+    }
+    stamp_ns_out = static_cast<int64_t>(stamp.sec) * 1000000000LL + static_cast<int64_t>(stamp.nanosec);
+    return true;
+}
+
+inline bool is_host_big_endian() noexcept {
+    const uint16_t probe = 0x0102U;
+    uint8_t bytes[2] = {0, 0};
+    std::memcpy(bytes, &probe, sizeof(probe));
+    return bytes[0] == 0x01U;
+}
+
+inline uint16_t bswap16(uint16_t v) noexcept {
+    return static_cast<uint16_t>((v >> 8U) | (v << 8U));
+}
+
+inline uint32_t bswap32(uint32_t v) noexcept {
+    return ((v & 0x000000FFU) << 24U) |
+           ((v & 0x0000FF00U) << 8U) |
+           ((v & 0x00FF0000U) >> 8U) |
+           ((v & 0xFF000000U) >> 24U);
 }
 
 }  // namespace
@@ -35,6 +67,11 @@ DepthPointCloudNode::DepthPointCloudNode(const rclcpp::NodeOptions& options)
     publish_static_tf_ = this->declare_parameter<bool>("publish_static_tf", true);
     publish_gravity_tf_ = this->declare_parameter<bool>("publish_gravity_tf", true);
     allow_identity_imu_fallback_ = this->declare_parameter<bool>("allow_identity_imu_fallback", false);
+    max_imu_age_sec_ = this->declare_parameter<double>("max_imu_age_sec", 0.20);
+    if (!std::isfinite(max_imu_age_sec_) || max_imu_age_sec_ <= 0.0) {
+        throw std::invalid_argument("max_imu_age_sec must be a finite positive number");
+    }
+    max_imu_age_ns_ = static_cast<int64_t>(std::llround(max_imu_age_sec_ * 1e9));
 
     const auto mount_pos = this->declare_parameter<std::vector<double>>(
         "mount_pos_body_m",
@@ -77,7 +114,7 @@ DepthPointCloudNode::DepthPointCloudNode(const rclcpp::NodeOptions& options)
             "self_mask_max", {def_cfg.self_mask_max[0], def_cfg.self_mask_max[1], def_cfg.self_mask_max[2]}),
         def_cfg.self_mask_max);
     pc_cfg_.enable_voxel_downsample = this->declare_parameter<bool>("enable_voxel_downsample", def_cfg.enable_voxel_downsample);
-    pc_cfg_.voxel_size_m = static_cast<float>(this->declare_parameter<double>("voxel_size_m", def_cfg.voxel_size_m));
+    pc_cfg_.voxel_size_m = this->declare_parameter<double>("voxel_size_m", def_cfg.voxel_size_m);
 
     const auto cfg_st = quad_nav_core::validate_pointcloud_config(pc_cfg_);
     if (cfg_st != quad_nav_core::Status::kOk) {
@@ -111,9 +148,9 @@ DepthPointCloudNode::DepthPointCloudNode(const rclcpp::NodeOptions& options)
 
     RCLCPP_INFO(
         this->get_logger(),
-        "depth_pointcloud_node started | depth=%s info=%s imu=%s | range=[%.2f, %.2f]m | mount=(%.4f, %.4f, %.4f) pitch=%.1fdeg",
+        "depth_pointcloud_node started | depth=%s info=%s imu=%s | range=[%.2f, %.2f]m | max_imu_age=%.3fs | mount=(%.4f, %.4f, %.4f) pitch=%.1fdeg",
         depth_topic.c_str(), cam_info_topic.c_str(), imu_topic.c_str(),
-        pc_cfg_.min_depth_m, pc_cfg_.max_depth_m,
+        pc_cfg_.min_depth_m, pc_cfg_.max_depth_m, max_imu_age_sec_,
         extrinsics_.mount_pos_body_m[0], extrinsics_.mount_pos_body_m[1], extrinsics_.mount_pos_body_m[2],
         extrinsics_.pitch_down_deg);
 }
@@ -147,7 +184,7 @@ void DepthPointCloudNode::publish_static_camera_tf() {
 }
 
 void DepthPointCloudNode::publish_gravity_tf(
-    const rclcpp::Time& stamp,
+    const builtin_interfaces::msg::Time& stamp,
     const std::array<double, 4>& quat_wxyz) {
     if (!tf_broadcaster_) {
         return;
@@ -191,6 +228,42 @@ void DepthPointCloudNode::on_camera_info(const sensor_msgs::msg::CameraInfo::Sha
 }
 
 void DepthPointCloudNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
+    // 1. Validate IMU timestamp (reject negative/zero/invalid/out-of-order/duplicate stamps)
+    int64_t imu_stamp_ns = 0;
+    if (!parse_valid_stamp_ns(msg->header.stamp, imu_stamp_ns)) {
+        RCLCPP_WARN_THROTTLE(
+            this->get_logger(), *this->get_clock(), 1000,
+            "Ignoring IMU with invalid timestamp (sec=%d, nanosec=%u).",
+            msg->header.stamp.sec, msg->header.stamp.nanosec);
+        return;
+    }
+    if (has_imu_ && imu_stamp_ns <= last_imu_stamp_ns_) {
+        RCLCPP_WARN_THROTTLE(
+            this->get_logger(), *this->get_clock(), 1000,
+            "Ignoring non-monotonic or duplicate IMU timestamp.");
+        return;
+    }
+
+    // 2. Per ROS 2 sensor_msgs/Imu contract, orientation_covariance[0] == -1 (< 0) means no orientation.
+    for (double cov : msg->orientation_covariance) {
+        if (!std::isfinite(cov)) {
+            RCLCPP_WARN_THROTTLE(
+                this->get_logger(), *this->get_clock(), 1000,
+                "Ignoring IMU with non-finite orientation_covariance.");
+            return;
+        }
+    }
+    if (msg->orientation_covariance[0] < 0.0 ||
+        msg->orientation_covariance[4] < 0.0 ||
+        msg->orientation_covariance[8] < 0.0) {
+        RCLCPP_WARN_THROTTLE(
+            this->get_logger(), *this->get_clock(), 1000,
+            "Ignoring IMU without valid orientation estimate (orientation_covariance[0]=%.2f).",
+            msg->orientation_covariance[0]);
+        return;
+    }
+
+    // 3. Validate quaternion and strip yaw
     const std::array<double, 4> q_wxyz = {
         msg->orientation.w,
         msg->orientation.x,
@@ -201,11 +274,13 @@ void DepthPointCloudNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
     const auto st = quad_nav_core::strip_yaw_from_quat_wxyz(q_wxyz, tilt_wxyz);
     if (st != quad_nav_core::Status::kOk) {
         RCLCPP_WARN_THROTTLE(
-            this->get_logger(), *this->get_clock(), 2000,
+            this->get_logger(), *this->get_clock(), 1000,
             "Ignoring invalid IMU quaternion: %s", quad_nav_core::status_to_string(st));
         return;
     }
+
     latest_imu_quat_wxyz_ = tilt_wxyz;
+    last_imu_stamp_ns_ = imu_stamp_ns;
     has_imu_ = true;
 }
 
@@ -218,7 +293,7 @@ sensor_msgs::msg::PointCloud2 DepthPointCloudNode::build_pointcloud2(
     msg.header.frame_id = frame_id;
     msg.height = 1;
     msg.width = static_cast<uint32_t>(points.size());
-    msg.is_bigendian = false;
+    msg.is_bigendian = is_host_big_endian();
     msg.is_dense = true;
 
     msg.fields.resize(3);
@@ -246,9 +321,25 @@ void DepthPointCloudNode::on_depth_image(const sensor_msgs::msg::Image::SharedPt
         return;
     }
 
+    // 1. Safe integer timestamp validation (never throws on negative sec, rejects zero/duplicate/regressing)
+    int64_t stamp_ns = 0;
+    if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
+        RCLCPP_WARN_THROTTLE(
+            this->get_logger(), *this->get_clock(), 1000,
+            "Dropping depth frame with invalid timestamp (sec=%d, nanosec=%u).",
+            msg->header.stamp.sec, msg->header.stamp.nanosec);
+        return;
+    }
+    if (has_last_depth_stamp_ && stamp_ns <= last_depth_stamp_ns_) {
+        RCLCPP_WARN_THROTTLE(
+            this->get_logger(), *this->get_clock(), 1000,
+            "Dropping non-monotonic or duplicate depth frame timestamp.");
+        return;
+    }
+
     const int32_t w = static_cast<int32_t>(msg->width);
     const int32_t h = static_cast<int32_t>(msg->height);
-    if (w != intrinsics_.width || h != intrinsics_.height) {
+    if (w <= 0 || h <= 0 || w != intrinsics_.width || h != intrinsics_.height) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 2000,
             "Depth image size (%dx%d) mismatches CameraInfo (%dx%d).",
@@ -256,17 +347,11 @@ void DepthPointCloudNode::on_depth_image(const sensor_msgs::msg::Image::SharedPt
         return;
     }
 
-    const int64_t stamp_ns = rclcpp::Time(msg->header.stamp).nanoseconds();
-    if (stamp_ns > 0 && has_last_depth_stamp_ && stamp_ns <= last_depth_stamp_ns_) {
-        RCLCPP_WARN_THROTTLE(
-            this->get_logger(), *this->get_clock(), 2000,
-            "Dropping non-monotonic or duplicate depth frame timestamp.");
-        return;
-    }
-
     const std::size_t n_pixels = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
     depth_m_scratch_.resize(n_pixels);
     valid_mask_scratch_.resize(n_pixels);
+
+    const bool need_swap = ((msg->is_bigendian != 0U) != is_host_big_endian());
 
     if (msg->encoding == "32FC1") {
         if (msg->step < static_cast<uint32_t>(w) * sizeof(float) ||
@@ -277,7 +362,16 @@ void DepthPointCloudNode::on_depth_image(const sensor_msgs::msg::Image::SharedPt
         for (int32_t r = 0; r < h; ++r) {
             const uint8_t* row_bytes = msg->data.data() + static_cast<std::size_t>(r) * msg->step;
             float* dst_row = depth_m_scratch_.data() + static_cast<std::size_t>(r) * w;
-            std::memcpy(dst_row, row_bytes, static_cast<std::size_t>(w) * sizeof(float));
+            if (!need_swap) {
+                std::memcpy(dst_row, row_bytes, static_cast<std::size_t>(w) * sizeof(float));
+            } else {
+                for (int32_t c = 0; c < w; ++c) {
+                    uint32_t raw = 0;
+                    std::memcpy(&raw, row_bytes + static_cast<std::size_t>(c) * sizeof(uint32_t), sizeof(uint32_t));
+                    raw = bswap32(raw);
+                    std::memcpy(&dst_row[c], &raw, sizeof(float));
+                }
+            }
         }
     } else if (msg->encoding == "16UC1") {
         if (msg->step < static_cast<uint32_t>(w) * sizeof(uint16_t) ||
@@ -292,7 +386,10 @@ void DepthPointCloudNode::on_depth_image(const sensor_msgs::msg::Image::SharedPt
             for (int32_t c = 0; c < w; ++c) {
                 uint16_t mm = 0;
                 std::memcpy(&mm, row_bytes + static_cast<std::size_t>(c) * sizeof(uint16_t), sizeof(uint16_t));
-                dst_row[c] = (mm == 0) ? qnan : (static_cast<float>(mm) * 0.001f);
+                if (need_swap) {
+                    mm = bswap16(mm);
+                }
+                dst_row[c] = (mm == 0U) ? qnan : (static_cast<float>(mm) * 0.001f);
             }
         }
     } else {
@@ -308,8 +405,18 @@ void DepthPointCloudNode::on_depth_image(const sensor_msgs::msg::Image::SharedPt
             (std::isfinite(z) && z >= pc_cfg_.min_depth_m && z <= pc_cfg_.max_depth_m) ? 1 : 0;
     }
 
-    const bool compute_bg = has_imu_ || allow_identity_imu_fallback_;
-    const std::array<double, 4> quat = has_imu_
+    // 2. Enforce IMU freshness: never reuse stale attitude beyond max_imu_age_sec
+    const bool imu_fresh = has_imu_ && (std::llabs(stamp_ns - last_imu_stamp_ns_) <= max_imu_age_ns_);
+    if (!imu_fresh && !allow_identity_imu_fallback_) {
+        const double age_s = has_imu_ ? static_cast<double>(std::llabs(stamp_ns - last_imu_stamp_ns_)) * 1e-9 : -1.0;
+        RCLCPP_WARN_THROTTLE(
+            this->get_logger(), *this->get_clock(), 1000,
+            "Skipping points_base_gravity: valid IMU missing or stale (age=%.3fs > max_imu_age_sec=%.3fs); publishing points_base_link only.",
+            age_s, max_imu_age_sec_);
+    }
+
+    const bool compute_bg = imu_fresh || allow_identity_imu_fallback_;
+    const std::array<double, 4> quat = imu_fresh
         ? latest_imu_quat_wxyz_
         : std::array<double, 4>{1.0, 0.0, 0.0, 0.0};
 
@@ -330,17 +437,15 @@ void DepthPointCloudNode::on_depth_image(const sensor_msgs::msg::Image::SharedPt
         return;
     }
 
-    if (stamp_ns > 0) {
-        has_last_depth_stamp_ = true;
-        last_depth_stamp_ns_ = stamp_ns;
-    }
+    has_last_depth_stamp_ = true;
+    last_depth_stamp_ns_ = stamp_ns;
 
     pc_base_link_pub_->publish(
         build_pointcloud2(msg->header, base_frame_id_, projection_out_.points_base_link));
     if (compute_bg) {
         pc_base_gravity_pub_->publish(
             build_pointcloud2(msg->header, gravity_frame_id_, projection_out_.points_base_gravity));
-        publish_gravity_tf(rclcpp::Time(msg->header.stamp), quat);
+        publish_gravity_tf(msg->header.stamp, quat);
     }
 }
 
