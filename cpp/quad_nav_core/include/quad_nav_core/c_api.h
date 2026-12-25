@@ -7,7 +7,10 @@
 extern "C" {
 #endif
 
+#define QUAD_NAV_CORE_ABI_VERSION 2U
+
 typedef struct qnc_pointcloud_config_t {
+    uint32_t struct_size;
     float min_depth_m;
     float max_depth_m;
     int32_t stride;
@@ -34,6 +37,10 @@ typedef struct qnc_projection_stats_t {
 typedef struct qnc_validator_t qnc_validator_t;
 
 const char* qnc_status_to_string(int32_t status);
+
+uint32_t quad_nav_abi_version(void);
+size_t quad_nav_projection_config_size(void);
+size_t quad_nav_projection_stats_size(void);
 
 void qnc_default_pointcloud_config(qnc_pointcloud_config_t* out_cfg);
 

@@ -37,11 +37,24 @@ const char* qnc_status_to_string(int32_t status) {
     return quad_nav_core::status_to_string(static_cast<quad_nav_core::Status>(status));
 }
 
+uint32_t quad_nav_abi_version(void) {
+    return QUAD_NAV_CORE_ABI_VERSION;
+}
+
+size_t quad_nav_projection_config_size(void) {
+    return sizeof(qnc_pointcloud_config_t);
+}
+
+size_t quad_nav_projection_stats_size(void) {
+    return sizeof(qnc_projection_stats_t);
+}
+
 void qnc_default_pointcloud_config(qnc_pointcloud_config_t* out_cfg) {
     if (out_cfg == nullptr) {
         return;
     }
     const quad_nav_core::PointCloudConfig def{};
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_pointcloud_config_t));
     out_cfg->min_depth_m = def.min_depth_m;
     out_cfg->max_depth_m = def.max_depth_m;
     out_cfg->stride = def.stride;
@@ -107,6 +120,9 @@ int32_t qnc_project_depth_to_pointclouds(
     if (depth_m == nullptr || K_row_major == nullptr ||
         T_body_optical_row_major == nullptr || imu_quat_wxyz == nullptr ||
         cfg == nullptr || out_stats == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_pointcloud_config_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
 

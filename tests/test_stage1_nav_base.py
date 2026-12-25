@@ -35,6 +35,13 @@ from quad_nav import (
     strip_yaw_from_quat_wxyz,
 )
 from quad_nav.adapters import SimSensorAdapter
+from quad_nav.core_bindings import (
+    EXPECTED_ABI_VERSION,
+    _QncPointCloudConfig,
+    _QncProjectionStats,
+    get_core_lib,
+    verify_core_abi,
+)
 from quad_nav.eval import TruthLogger
 from quad_sim.runner import MuJoCoSim2SimRunner
 from quad_sim.vision import CameraConfig, CameraExtrinsics, ForwardDepthCamera
@@ -105,11 +112,11 @@ def test_stage1_18s_closed_loop_sync_and_joints() -> None:
             assert pkt.joints.step_index == pkt.physics_step
             prev_t = pkt.sim_time_s
 
-            # 只读保护与偏航剥离检验（最小倾角四元数满足 z == 0）
+            # 只读保护与偏航剥离检验（ZYX 欧拉 yaw 严格为 0）
             assert not pkt.imu.quat_wxyz.flags.writeable
             assert not pkt.joints.q.flags.writeable
             assert not pkt.joints.dq.flags.writeable
-            assert abs(float(pkt.imu.quat_wxyz[3])) < 1e-12
+            assert abs(_quat_wxyz_to_yaw(pkt.imu.quat_wxyz)) < 1e-12
 
             # 12 关节规范顺序与有限性检验
             assert pkt.joints.joint_names == CANONICAL_JOINT_NAMES
@@ -241,20 +248,14 @@ def test_stage1_flat_ground_and_vertical_wall_geometry_accuracy() -> None:
             max_depth_m=cam_cfg.max_depth_m,
         )
         q_tilt = strip_yaw_from_quat_wxyz(q_wb)
-        R_bg_b, _, _ = compute_gravity_alignment_rotation(q_tilt)
         res = project_depth_cpp(df, q_tilt, compute_base_link=True, compute_base_gravity=True)
         pts_bg = res.points_base_gravity
         assert pts_bg is not None and pts_bg.shape[0] > 20000
-        # 在 base_gravity 系下，垂直墙仍严格垂直 (n_bg.z == 0)，且距原点法向距离恒为 wall_x_world (1.40 m)
-        R_wb = np.empty(9, dtype=np.float64)
-        mujoco.mju_quat2Mat(R_wb, q_wb)
-        R_wb = R_wb.reshape(3, 3)
-        n_world = np.array([math.cos(robot_yaw), math.sin(robot_yaw), 0.0], dtype=np.float64)
-        n_bg = R_bg_b @ (R_wb.T @ n_world)
-        assert abs(float(n_bg[2])) < 1e-12, f"垂直墙在 base_gravity 下应严格竖直: n_bg={n_bg}"
-        wall_err_mm = np.abs(pts_bg @ n_bg - wall_x_world) * 1000.0
+        # 严格校验倾斜机身下垂直墙在 base_gravity 中的 X 坐标精度（不得产生伪偏航，误差 <= 5 mm，实测 < 0.1 mm）
+        wall_err_mm = np.abs(pts_bg[:, 0] - wall_x_world) * 1000.0
         assert float(np.percentile(wall_err_mm, 95)) <= 5.0
         assert float(np.max(wall_err_mm)) <= 5.0
+        assert float(np.max(wall_err_mm)) < 0.5
     finally:
         cam.close()
 
@@ -517,11 +518,62 @@ def test_stage1_rejects_nonfinite_and_invalid_stream() -> None:
     with pytest.raises(ValueError):
         compute_gravity_alignment_rotation(np.array([float("nan"), 0.0, 0.0, 1.0]))
 
-    # pitch = +90 deg 奇异点等同重力姿态唯一性检验
+    # 1. 组合 roll/pitch (6 deg, -7.5 deg) 跨不同世界 yaw 校验：零世界 yaw 泄露 + ZYX 欧拉 yaw == 0 + R_align * g_body == [0,0,-1]
+    r6, pm75 = math.radians(6.0), math.radians(-7.5)
+    q_ref = strip_yaw_from_quat_wxyz(_euler_zyx_to_quat_wxyz(r6, pm75, 0.0))
+    for yw in (-2.1, -0.4, 0.576, 1.95):
+        q_in = _euler_zyx_to_quat_wxyz(r6, pm75, yw)
+        q_cur = strip_yaw_from_quat_wxyz(q_in)
+        assert float(np.max(np.abs(q_cur - q_ref))) < 1e-14
+        assert abs(_quat_wxyz_to_yaw(q_cur)) < 1e-14
+        R_align, r_out, p_out = compute_gravity_alignment_rotation(q_in)
+        assert abs(r_out - r6) < 1e-14 and abs(p_out - pm75) < 1e-14
+        R_wb = np.empty(9, dtype=np.float64)
+        mujoco.mju_quat2Mat(R_wb, q_in)
+        g_body = R_wb.reshape(3, 3).T @ np.array([0.0, 0.0, -1.0])
+        assert float(np.max(np.abs(R_align @ g_body - np.array([0.0, 0.0, -1.0])))) < 1e-14
+
+    # 2. pitch = +/-90 deg 奇异点等同重力姿态唯一性检验 (< 1e-14)
     s2 = math.sqrt(0.5)
     qt_a = strip_yaw_from_quat_wxyz(np.array([s2, 0.0, s2, 0.0]))
     qt_b = strip_yaw_from_quat_wxyz(np.array([0.5, 0.5, 0.5, -0.5]))
-    np.testing.assert_allclose(qt_a, qt_b, atol=1e-12)
+    assert float(np.max(np.abs(qt_a - qt_b))) < 1e-14
+    qtm_a = strip_yaw_from_quat_wxyz(np.array([s2, 0.0, -s2, 0.0]))
+    qtm_b = strip_yaw_from_quat_wxyz(np.array([0.5, -0.5, -0.5, -0.5]))
+    assert float(np.max(np.abs(qtm_a - qtm_b))) < 1e-14
+
+    # 3. C ABI 版本与结构体字节大小校验
+    import ctypes
+    from types import SimpleNamespace
+
+    real_lib = get_core_lib()
+    verify_core_abi(real_lib)
+
+    def _fn(val):
+        f = lambda: val
+        return f
+
+    # 缺失符号 -> RuntimeError
+    with pytest.raises(RuntimeError, match="缺少 ABI 校验符号"):
+        verify_core_abi(SimpleNamespace())
+
+    # 版本不匹配 -> RuntimeError
+    fake_bad_ver = SimpleNamespace(
+        quad_nav_abi_version=_fn(EXPECTED_ABI_VERSION + 99),
+        quad_nav_projection_config_size=_fn(ctypes.sizeof(_QncPointCloudConfig)),
+        quad_nav_projection_stats_size=_fn(ctypes.sizeof(_QncProjectionStats)),
+    )
+    with pytest.raises(RuntimeError, match="版本不匹配"):
+        verify_core_abi(fake_bad_ver)
+
+    # 结构体尺寸不匹配 (如旧 76 字节 vs 新尺寸) -> RuntimeError
+    fake_bad_sz = SimpleNamespace(
+        quad_nav_abi_version=_fn(EXPECTED_ABI_VERSION),
+        quad_nav_projection_config_size=_fn(76),
+        quad_nav_projection_stats_size=_fn(ctypes.sizeof(_QncProjectionStats)),
+    )
+    with pytest.raises(RuntimeError, match="字节大小不匹配"):
+        verify_core_abi(fake_bad_sz)
 
     # 极小体素尺寸 (< 1e-4 m) 必须报错且零崩溃
     dummy_df = DepthFrame(

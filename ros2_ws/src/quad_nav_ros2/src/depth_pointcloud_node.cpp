@@ -389,7 +389,7 @@ void DepthPointCloudNode::on_depth_image(const sensor_msgs::msg::Image::SharedPt
                 if (need_swap) {
                     mm = bswap16(mm);
                 }
-                dst_row[c] = (mm == 0U) ? qnan : (static_cast<float>(mm) * 0.001f);
+                dst_row[c] = (mm == 0U) ? qnan : static_cast<float>(static_cast<double>(mm) * 1e-3);
             }
         }
     } else {

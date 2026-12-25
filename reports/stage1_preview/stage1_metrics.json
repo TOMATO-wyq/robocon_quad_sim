@@ -20,8 +20,8 @@
     "flat_err_max_mm": 0.07215142250061035
   },
   "vertical_wall": {
-    "wall_err_p95_mm": 0.043485863121450745,
-    "wall_err_max_mm": 0.04535498405311422
+    "wall_err_p95_mm": 0.043511390686035156,
+    "wall_err_max_mm": 0.045299530029296875
   },
   "blind_zone": {
     "3cm": {
@@ -50,19 +50,19 @@
     "status": "PASS",
     "pass": true,
     "returncode": 0,
-    "detail": "[PASS] ROS 2 Humble depth_pointcloud_node full regression passed | pts=58293 | z_bg_err_p95=0.00003mm max=0.00003mm | big_endian_32FC1_16UC1=OK | stamp_2_0_0_neg=SAFE | imu_cov_neg1_ooo_stale=SAFE | static_tf=(0.2800,0.0000,0.1050)"
+    "detail": "[PASS] ROS 2 Humble depth_pointcloud_node full regression passed | pts=58293 | z_bg_err_p95=0.00003mm max=0.00003mm | big_endian_32FC1_16UC1=OK | u16_280_3500_exact=2100 | stamp_2_0_0_neg=SAFE | imu_cov_neg1_ooo_stale=SAFE | static_tf=(0.2800,0.0000,0.1050)"
   },
   "benchmark_450_frames": {
-    "cpp_roi_mean_ms": 0.5887060289064215,
-    "cpp_roi_p99_ms": 0.6660278336494228,
-    "numpy_roi_mean_ms": 7.785202044534445,
-    "numpy_roi_p99_ms": 13.946834562375441,
-    "speedup_roi": 13.224260772386199,
-    "cpp_voxel1cm_mean_ms": 3.69603440443623,
-    "cpp_voxel1cm_p99_ms": 4.036577246297384,
-    "numpy_voxel1cm_mean_ms": 56.7088803089185,
-    "numpy_voxel1cm_p99_ms": 66.28911780993803,
-    "speedup_voxel1cm": 15.343168949091133,
+    "cpp_roi_mean_ms": 0.6285885310757698,
+    "cpp_roi_p99_ms": 0.7333019228826743,
+    "numpy_roi_mean_ms": 7.781121526689579,
+    "numpy_roi_p99_ms": 11.562076606060144,
+    "speedup_roi": 12.378720167504369,
+    "cpp_voxel1cm_mean_ms": 3.7272687576478347,
+    "cpp_voxel1cm_p99_ms": 4.035520561883459,
+    "numpy_voxel1cm_mean_ms": 57.22615712943176,
+    "numpy_voxel1cm_p99_ms": 64.7691967546416,
+    "speedup_voxel1cm": 15.353375581519762,
     "roi_count_mismatches": 0,
     "voxel1cm_count_mismatches": 0,
     "max_cpp_vs_numpy_roi_diff_m": 0.0,

@@ -129,16 +129,40 @@ void test_gravity_alignment_yaw_invariance() {
         check(std::abs(bg_x) < 1e-12 && std::abs(bg_y) < 1e-12 && std::abs(bg_z + 1.0) < 1e-12,
               "R_bg_b must map body gravity to [0, 0, -1]");
 
-        // Verify strip_yaw_from_quat_wxyz produces tz == 0 (minimal gravity rotation) and identical R_bg_b
+        // Verify strip_yaw_from_quat_wxyz produces exact ZYX Euler yaw == 0 (< 1e-14 rad)
+        // and matches R_bg_b = Ry(pitch) * Rx(roll) across all world yaw angles
         std::array<double, 4> q_tilt{};
         check(strip_yaw_from_quat_wxyz(q, q_tilt) == Status::kOk, "strip_yaw ok");
-        check(std::abs(q_tilt[3]) < 1e-12, "minimal gravity-align quaternion must have zero twist (z == 0)");
+        const double tw = q_tilt[0], tx = q_tilt[1], ty = q_tilt[2], tz = q_tilt[3];
+        const double yaw_euler = std::atan2(2.0 * (tw * tz + tx * ty), 1.0 - 2.0 * (ty * ty + tz * tz));
+        check(std::abs(yaw_euler) < 1e-14, "stripped quaternion must have exact ZYX Euler yaw == 0");
         std::array<double, 9> R_from_tilt{};
         check(compute_gravity_alignment_rotation(q_tilt, R_from_tilt) == Status::kOk, "R from q_tilt ok");
         for (std::size_t i = 0; i < 9; ++i) {
-            check(std::abs(R_from_tilt[i] - R_ref[i]) < 1e-12,
+            check(std::abs(R_from_tilt[i] - R_ref[i]) < 1e-14,
                   "R_bg_b(strip_yaw(q)) must match R_bg_b(q)");
         }
+        check(std::abs(R_bg_b[3]) < 1e-15, "Ry(pitch)*Rx(roll) must have R[1,0] == 0 (no pseudo-yaw)");
+    }
+
+    // Explicit combined roll/pitch (6 deg, -7.5 deg) check: zero pseudo-yaw & exact Ry(pitch)*Rx(roll)
+    const double r6 = 6.0 * 3.14159265358979323846 / 180.0;
+    const double pm75 = -7.5 * 3.14159265358979323846 / 180.0;
+    const auto q_6_m75_0 = euler_zyx_to_quat_wxyz(r6, pm75, 0.0);
+    std::array<double, 4> q_ref_6_m75{};
+    check(strip_yaw_from_quat_wxyz(q_6_m75_0, q_ref_6_m75) == Status::kOk, "6/-7.5 strip_yaw ok");
+    for (double yw : {-1.8, 0.576, 2.3}) {
+        std::array<double, 4> q_cur{};
+        check(strip_yaw_from_quat_wxyz(euler_zyx_to_quat_wxyz(r6, pm75, yw), q_cur) == Status::kOk,
+              "6/-7.5 with world yaw ok");
+        for (std::size_t i = 0; i < 4; ++i) {
+            check(std::abs(q_cur[i] - q_ref_6_m75[i]) < 1e-14,
+                  "6/-7.5 strip_yaw must be invariant to world yaw (< 1e-14)");
+        }
+        const double y_e = std::atan2(
+            2.0 * (q_cur[0] * q_cur[3] + q_cur[1] * q_cur[2]),
+            1.0 - 2.0 * (q_cur[2] * q_cur[2] + q_cur[3] * q_cur[3]));
+        check(std::abs(y_e) < 1e-14, "6/-7.5 ZYX Euler yaw must be < 1e-14 rad");
     }
 
     // Singularity & boundary tests: pitch = +90 deg (same g_body, different yaw)
@@ -149,7 +173,7 @@ void test_gravity_alignment_yaw_invariance() {
     check(strip_yaw_from_quat_wxyz(q_p90_a, t_a) == Status::kOk, "pitch+90 a ok");
     check(strip_yaw_from_quat_wxyz(q_p90_b, t_b) == Status::kOk, "pitch+90 b ok");
     for (std::size_t i = 0; i < 4; ++i) {
-        check(std::abs(t_a[i] - t_b[i]) < 1e-12,
+        check(std::abs(t_a[i] - t_b[i]) < 1e-14,
               "pitch=+90 deg equivalent gravity poses must produce identical strip_yaw result");
     }
 
@@ -160,7 +184,7 @@ void test_gravity_alignment_yaw_invariance() {
     check(strip_yaw_from_quat_wxyz(q_m90_a, tm_a) == Status::kOk, "pitch-90 a ok");
     check(strip_yaw_from_quat_wxyz(q_m90_b, tm_b) == Status::kOk, "pitch-90 b ok");
     for (std::size_t i = 0; i < 4; ++i) {
-        check(std::abs(tm_a[i] - tm_b[i]) < 1e-12,
+        check(std::abs(tm_a[i] - tm_b[i]) < 1e-14,
               "pitch=-90 deg equivalent gravity poses must produce identical strip_yaw result");
     }
 
@@ -304,7 +328,11 @@ void test_synthetic_flat_ground_and_blind_zone() {
     }
 
 #ifdef QUAD_NAV_CORE_HAS_C_API
-    // C ABI round-trip test
+    // C ABI version, struct size & round-trip test
+    check(quad_nav_abi_version() == QUAD_NAV_CORE_ABI_VERSION, "C ABI version matches header");
+    check(quad_nav_projection_config_size() == sizeof(qnc_pointcloud_config_t), "C ABI config size matches");
+    check(quad_nav_projection_stats_size() == sizeof(qnc_projection_stats_t), "C ABI stats size matches");
+
     qnc_pointcloud_config_t c_cfg{};
     qnc_default_pointcloud_config(&c_cfg);
     double K[9] = {intr.fx, 0.0, intr.cx, 0.0, intr.fy, intr.cy, 0.0, 0.0, 1.0};
@@ -317,6 +345,15 @@ void test_synthetic_flat_ground_and_blind_zone() {
     check(rc == 0, "C API projection succeeds");
     check(stats.num_points_base_gravity == out.points_base_gravity.size(),
           "C API point count matches C++ API");
+
+    // Wrong struct_size must be rejected
+    qnc_pointcloud_config_t bad_cfg = c_cfg;
+    bad_cfg.struct_size = 76;
+    check(qnc_project_depth_to_pointclouds(
+              depth.data(), valid.data(), intr.width, intr.height,
+              K, T_bc.data(), q_wb.data(), &bad_cfg,
+              nullptr, 0, buf_bg.data(), static_cast<uint64_t>(intr.width * intr.height), &stats) != 0,
+          "C API must reject mismatched struct_size");
 #endif
 }
 

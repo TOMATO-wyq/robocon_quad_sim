@@ -296,48 +296,15 @@ Status validate_pointcloud_config(const PointCloudConfig& cfg) noexcept {
     return Status::kOk;
 }
 
-Status compute_gravity_alignment_rotation(
+namespace {
+
+// Extract unique (roll, pitch) from body-frame unit gravity vector g_body = R_wb^T * [0, 0, -1]^T
+// such that R_align = Ry(pitch) * Rx(roll) satisfies R_align * g_body == [0, 0, -1]^T and Euler yaw == 0.
+// Strictly invariant to world yaw across all of SO(3), with canonical roll = 0 at pitch = +/-90 deg.
+Status extract_gravity_roll_pitch(
     const std::array<double, 4>& quat_wxyz,
-    std::array<double, 9>& R_bg_b_out,
-    double* roll_rad_out,
-    double* pitch_rad_out) noexcept {
-    std::array<double, 4> q_tilt{};
-    const Status st = strip_yaw_from_quat_wxyz(quat_wxyz, q_tilt);
-    if (st != Status::kOk) {
-        return st;
-    }
-
-    const double tw = q_tilt[0];
-    const double tx = q_tilt[1];
-    const double ty = q_tilt[2];
-    const double tz = q_tilt[3];
-
-    // Rotation matrix from tilt-only quaternion q_tilt (maps g_body -> [0, 0, -1], u_body -> [0, 0, +1])
-    R_bg_b_out = {
-        1.0 - 2.0 * (ty * ty + tz * tz), 2.0 * (tx * ty - tw * tz),       2.0 * (tx * tz + tw * ty),
-        2.0 * (tx * ty + tw * tz),       1.0 - 2.0 * (tx * tx + tz * tz), 2.0 * (ty * tz - tw * tx),
-        2.0 * (tx * tz - tw * ty),       2.0 * (ty * tz + tw * tx),       1.0 - 2.0 * (tx * tx + ty * ty),
-    };
-
-    // Row 2 of R_bg_b equals unit body-frame world-up vector u_body = -g_body
-    const double ux = R_bg_b_out[6];
-    const double uy = R_bg_b_out[7];
-    const double uz = R_bg_b_out[8];
-    const double roll = (std::hypot(uy, uz) > 1e-12) ? std::atan2(uy, uz) : 0.0;
-    const double pitch = std::asin(std::clamp(-ux, -1.0, 1.0));
-
-    if (roll_rad_out != nullptr) {
-        *roll_rad_out = roll;
-    }
-    if (pitch_rad_out != nullptr) {
-        *pitch_rad_out = pitch;
-    }
-    return Status::kOk;
-}
-
-Status strip_yaw_from_quat_wxyz(
-    const std::array<double, 4>& quat_wxyz,
-    std::array<double, 4>& tilt_quat_wxyz_out) noexcept {
+    double& roll_out,
+    double& pitch_out) noexcept {
     if (!all_finite(quat_wxyz)) {
         return Status::kNonFiniteValue;
     }
@@ -355,36 +322,109 @@ Status strip_yaw_from_quat_wxyz(
     const double y = quat_wxyz[2] * inv;
     const double z = quat_wxyz[3] * inv;
 
-    // Extract unit world-up vector in body frame: u_body = -g_body = R_wb^T * [0, 0, 1]^T.
-    // Strictly invariant to world yaw everywhere on SO(3), including pitch = +/-90 deg.
-    double ux = 2.0 * (x * z - w * y);
-    double uy = 2.0 * (y * z + w * x);
-    double uz = 1.0 - 2.0 * (x * x + y * y);
-    const double unorm = std::sqrt(ux * ux + uy * uy + uz * uz);
-    if (!std::isfinite(unorm) || unorm < 1e-12) {
+    // g_body = R_wb^T * [0, 0, -1]^T = -row2(R_wb)
+    double gx = -2.0 * (x * z - w * y);
+    double gy = -2.0 * (y * z + w * x);
+    double gz = -(1.0 - 2.0 * (x * x + y * y));
+    const double gnorm = std::sqrt(gx * gx + gy * gy + gz * gz);
+    if (!std::isfinite(gnorm) || gnorm < 1e-12) {
         return Status::kInvalidQuaternion;
     }
-    ux /= unorm;
-    uy /= unorm;
-    uz /= unorm;
+    gx /= gnorm;
+    gy /= gnorm;
+    gz /= gnorm;
 
-    // Construct canonical shortest-arc quaternion mapping u_body -> [0, 0, 1]
-    // (equivalently g_body -> [0, 0, -1]) with zero twist (tz = 0).
-    // Collinear (+Z): uz -> +1 gives identity [1, 0, 0, 0].
-    // Anti-parallel (-Z): uz -> -1 uses canonical 180 deg rotation about +X [0, 1, 0, 0].
-    if (1.0 + uz <= 1e-12) {
-        tilt_quat_wxyz_out = {0.0, 1.0, 0.0, 0.0};
-        return Status::kOk;
+    // For R_align = Ry(pitch) * Rx(roll), R_align^T * [0, 0, -1]^T = [sin(pitch), -cos(pitch)*sin(roll), -cos(pitch)*cos(roll)]^T.
+    pitch_out = std::asin(std::clamp(gx, -1.0, 1.0));
+    if (std::hypot(gy, gz) <= 1e-9) {
+        // Canonical resolution at pitch = +/-90 deg singularity
+        roll_out = 0.0;
+    } else {
+        // Avoid -0.0 sign flip at exact inverted boundary (gy == 0, gz > 0 -> roll = +pi)
+        const double neg_gy = (std::abs(gy) <= 1e-15) ? 0.0 : -gy;
+        roll_out = std::atan2(neg_gy, -gz);
+    }
+    return Status::kOk;
+}
+
+}  // namespace
+
+Status compute_gravity_alignment_rotation(
+    const std::array<double, 4>& quat_wxyz,
+    std::array<double, 9>& R_bg_b_out,
+    double* roll_rad_out,
+    double* pitch_rad_out) noexcept {
+    double roll = 0.0;
+    double pitch = 0.0;
+    const Status st = extract_gravity_roll_pitch(quat_wxyz, roll, pitch);
+    if (st != Status::kOk) {
+        return st;
     }
 
-    const double s = std::sqrt(2.0 * (1.0 + uz));
-    const double inv_s = 1.0 / s;
-    double tw = 0.5 * s;
-    double tx = uy * inv_s;
-    double ty = -ux * inv_s;
-    double tz = 0.0;
-    const double tn = std::sqrt(tw * tw + tx * tx + ty * ty);
-    tilt_quat_wxyz_out = {tw / tn, tx / tn, ty / tn, tz};
+    const double cr = std::cos(roll), sr = std::sin(roll);
+    const double cp = std::cos(pitch), sp = std::sin(pitch);
+
+    // R_bg_b = Ry(pitch) * Rx(roll): exact ZYX Euler yaw == 0, maps g_body -> [0, 0, -1]
+    R_bg_b_out = {
+         cp,  sp * sr,  sp * cr,
+         0.0,      cr,      -sr,
+        -sp,  cp * sr,  cp * cr,
+    };
+
+    if (roll_rad_out != nullptr) {
+        *roll_rad_out = roll;
+    }
+    if (pitch_rad_out != nullptr) {
+        *pitch_rad_out = pitch;
+    }
+    return Status::kOk;
+}
+
+Status strip_yaw_from_quat_wxyz(
+    const std::array<double, 4>& quat_wxyz,
+    std::array<double, 4>& tilt_quat_wxyz_out) noexcept {
+    double roll = 0.0;
+    double pitch = 0.0;
+    const Status st = extract_gravity_roll_pitch(quat_wxyz, roll, pitch);
+    if (st != Status::kOk) {
+        return st;
+    }
+
+    const double cr2 = std::cos(0.5 * roll), sr2 = std::sin(0.5 * roll);
+    const double cp2 = std::cos(0.5 * pitch), sp2 = std::sin(0.5 * pitch);
+    // q_tilt = q_y(pitch) * q_x(roll): represents R_bg_b = Ry(pitch) * Rx(roll) with ZYX Euler yaw == 0
+    double tw = cp2 * cr2;
+    double tx = cp2 * sr2;
+    double ty = sp2 * cr2;
+    double tz = -sp2 * sr2;
+    const double tn = std::sqrt(tw * tw + tx * tx + ty * ty + tz * tz);
+    tw /= tn;
+    tx /= tn;
+    ty /= tn;
+    tz /= tn;
+
+    // Canonicalize quaternion sign hemisphere (w > 0, or first non-zero component > 0)
+    bool negate = false;
+    if (tw < -1e-15) {
+        negate = true;
+    } else if (std::abs(tw) <= 1e-15) {
+        if (tx < -1e-15) {
+            negate = true;
+        } else if (std::abs(tx) <= 1e-15) {
+            if (ty < -1e-15) {
+                negate = true;
+            } else if (std::abs(ty) <= 1e-15 && tz < -1e-15) {
+                negate = true;
+            }
+        }
+    }
+    if (negate) {
+        tw = -tw;
+        tx = -tx;
+        ty = -ty;
+        tz = -tz;
+    }
+    tilt_quat_wxyz_out = {tw, tx, ty, tz};
     return Status::kOk;
 }
 

@@ -16,10 +16,12 @@ from .types import DepthFrame, ImuSample, JointSample, PointCloudConfig, PointCl
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB_PATH = REPO_ROOT / "cpp" / "quad_nav_core" / "build" / "libquad_nav_core_c.so"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_cpp_core.sh"
+EXPECTED_ABI_VERSION = 2
 
 
 class _QncPointCloudConfig(ctypes.Structure):
     _fields_ = [
+        ("struct_size", ctypes.c_uint32),
         ("min_depth_m", ctypes.c_float),
         ("max_depth_m", ctypes.c_float),
         ("stride", ctypes.c_int32),
@@ -61,14 +63,59 @@ def _ensure_library_built(lib_path: Path) -> Path:
     return lib_path
 
 
+def verify_core_abi(lib: ctypes.CDLL) -> None:
+    """校验 C++17 核心共享库 ABI 版本与结构体字节大小，防止加载旧 .so 静默内存错位。"""
+    for sym in (
+        "quad_nav_abi_version",
+        "quad_nav_projection_config_size",
+        "quad_nav_projection_stats_size",
+    ):
+        if not hasattr(lib, sym):
+            raise RuntimeError(
+                f"libquad_nav_core_c.so 缺少 ABI 校验符号 '{sym}'（可能为旧版编译产物），"
+                "请运行 ./scripts/build_cpp_core.sh 重新编译 C++17 核心库。"
+            )
+
+    lib.quad_nav_abi_version.argtypes = []
+    lib.quad_nav_abi_version.restype = ctypes.c_uint32
+    lib.quad_nav_projection_config_size.argtypes = []
+    lib.quad_nav_projection_config_size.restype = ctypes.c_size_t
+    lib.quad_nav_projection_stats_size.argtypes = []
+    lib.quad_nav_projection_stats_size.restype = ctypes.c_size_t
+
+    got_ver = int(lib.quad_nav_abi_version())
+    if got_ver != EXPECTED_ABI_VERSION:
+        raise RuntimeError(
+            f"quad_nav_core C ABI 版本不匹配: 期望 {EXPECTED_ABI_VERSION}, 实际 {got_ver}，"
+            "请运行 ./scripts/build_cpp_core.sh 重新编译 C++17 核心库。"
+        )
+
+    exp_cfg_sz = ctypes.sizeof(_QncPointCloudConfig)
+    got_cfg_sz = int(lib.quad_nav_projection_config_size())
+    if got_cfg_sz != exp_cfg_sz:
+        raise RuntimeError(
+            f"quad_nav_core C ABI 结构体 qnc_pointcloud_config_t 字节大小不匹配: "
+            f"Python={exp_cfg_sz}, C++={got_cfg_sz}，请运行 ./scripts/build_cpp_core.sh 重新编译。"
+        )
+
+    exp_stats_sz = ctypes.sizeof(_QncProjectionStats)
+    got_stats_sz = int(lib.quad_nav_projection_stats_size())
+    if got_stats_sz != exp_stats_sz:
+        raise RuntimeError(
+            f"quad_nav_core C ABI 结构体 qnc_projection_stats_t 字节大小不匹配: "
+            f"Python={exp_stats_sz}, C++={got_stats_sz}，请运行 ./scripts/build_cpp_core.sh 重新编译。"
+        )
+
+
 def get_core_lib() -> ctypes.CDLL:
-    """加载并缓存 libquad_nav_core_c.so，配置所有 C ABI 函数签名。"""
+    """加载并缓存 libquad_nav_core_c.so，严格校验 ABI 版本与结构体尺寸。"""
     global _LIB_CACHE
     if _LIB_CACHE is not None:
         return _LIB_CACHE
 
     lib_path = _ensure_library_built(DEFAULT_LIB_PATH)
     lib = ctypes.CDLL(str(lib_path))
+    verify_core_abi(lib)
 
     c_double_p = ctypes.POINTER(ctypes.c_double)
     c_float_p = ctypes.POINTER(ctypes.c_float)
@@ -146,6 +193,7 @@ def _check_status(lib: ctypes.CDLL, rc: int, context: str) -> None:
 
 def _to_c_config(cfg: PointCloudConfig) -> _QncPointCloudConfig:
     c_cfg = _QncPointCloudConfig()
+    c_cfg.struct_size = ctypes.sizeof(_QncPointCloudConfig)
     c_cfg.min_depth_m = float(cfg.min_depth_m)
     c_cfg.max_depth_m = float(cfg.max_depth_m)
     c_cfg.stride = int(cfg.stride)
@@ -285,32 +333,31 @@ def project_depth_numpy_ref(
         raise ValueError("imu_quat_wxyz 非法")
     q = q / np.linalg.norm(q)
     w_q, x_q, y_q, z_q = float(q[0]), float(q[1]), float(q[2]), float(q[3])
-    # Extract unit world-up vector in body frame u_body = -g_body = R_wb^T @ [0, 0, 1]
-    ux = 2.0 * (x_q * z_q - w_q * y_q)
-    uy = 2.0 * (y_q * z_q + w_q * x_q)
-    uz = 1.0 - 2.0 * (x_q * x_q + y_q * y_q)
-    unorm = math.sqrt(ux * ux + uy * uy + uz * uz)
-    ux, uy, uz = ux / unorm, uy / unorm, uz / unorm
+    # Extract unit gravity vector in body frame g_body = R_wb^T @ [0, 0, -1] (invariant to world yaw)
+    gx = -2.0 * (x_q * z_q - w_q * y_q)
+    gy = -2.0 * (y_q * z_q + w_q * x_q)
+    gz = -(1.0 - 2.0 * (x_q * x_q + y_q * y_q))
+    gnorm = math.sqrt(gx * gx + gy * gy + gz * gz)
+    gx, gy, gz = gx / gnorm, gy / gnorm, gz / gnorm
 
-    # Canonical shortest-arc quaternion mapping u_body -> [0, 0, 1] (matching C++ types.cpp)
-    if 1.0 + uz <= 1e-12:
-        tw, tx, ty, tz = 0.0, 1.0, 0.0, 0.0
+    # Solve unique (roll, pitch) for R_bg_b = Ry(pitch) @ Rx(roll) with Euler yaw == 0
+    pitch = math.asin(max(-1.0, min(1.0, gx)))
+    if math.hypot(gy, gz) <= 1e-9:
+        roll = 0.0
     else:
-        s = math.sqrt(2.0 * (1.0 + uz))
-        tw, tx, ty, tz = 0.5 * s, uy / s, -ux / s, 0.0
-        tn = math.sqrt(tw * tw + tx * tx + ty * ty)
-        tw, tx, ty = tw / tn, tx / tn, ty / tn
+        neg_gy = 0.0 if abs(gy) <= 1e-15 else -gy
+        roll = math.atan2(neg_gy, -gz)
 
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
     R_bg_b = np.array(
         [
-            [1.0 - 2.0 * (ty * ty + tz * tz), 2.0 * (tx * ty - tw * tz), 2.0 * (tx * tz + tw * ty)],
-            [2.0 * (tx * ty + tw * tz), 1.0 - 2.0 * (tx * tx + tz * tz), 2.0 * (ty * tz - tw * tx)],
-            [2.0 * (tx * tz - tw * ty), 2.0 * (ty * tz + tw * tx), 1.0 - 2.0 * (tx * tx + ty * ty)],
+            [cp, sp * sr, sp * cr],
+            [0.0, cr, -sr],
+            [-sp, cp * sr, cp * cr],
         ],
         dtype=np.float64,
     )
-    roll = math.atan2(R_bg_b[2, 1], R_bg_b[2, 2]) if math.hypot(R_bg_b[2, 1], R_bg_b[2, 2]) > 1e-12 else 0.0
-    pitch = math.asin(max(-1.0, min(1.0, -R_bg_b[2, 0])))
 
     step = max(1, int(pc_cfg.stride))
     depth_sub = depth_frame.depth_m[::step, ::step]

@@ -273,14 +273,10 @@ def run_wall_and_blind_zone_checks(cam_cfg: CameraConfig) -> dict:
         rf = cam.capture(d, step_index=1)
         df = DepthFrame(0.02, 1, rf.intrinsics.width, rf.intrinsics.height, rf.depth_m, rf.valid_mask, rf.intrinsics.K, rf.T_body_optical, cam_cfg.min_depth_m, cam_cfg.max_depth_m)
         q_tilt = strip_yaw_from_quat_wxyz(q_wb)
-        R_bg_b, _, _ = compute_gravity_alignment_rotation(q_tilt)
         res = project_depth_cpp(df, q_tilt, compute_base_link=False, compute_base_gravity=True)
         assert res.points_base_gravity is not None
-        R_wb = np.empty(9, dtype=np.float64)
-        mujoco.mju_quat2Mat(R_wb, q_wb)
-        n_world = np.array([math.cos(robot_yaw), math.sin(robot_yaw), 0.0], dtype=np.float64)
-        n_bg = R_bg_b @ (R_wb.reshape(3, 3).T @ n_world)
-        wall_err = np.abs(res.points_base_gravity @ n_bg - wall_x) * 1000.0
+        # 严格校验倾斜机身下垂直墙在 base_gravity 中的 X 坐标误差（无伪偏航）
+        wall_err = np.abs(res.points_base_gravity[:, 0] - wall_x) * 1000.0
         wall_p95_mm = float(np.percentile(wall_err, 95))
         wall_max_mm = float(np.max(wall_err))
     finally:
@@ -767,6 +763,23 @@ def main() -> int:
     print(f"[DONE] Saved overview: {overview_path}")
     print(f"[DONE] Saved metrics : {metrics_path}")
     print(f"[DONE] Saved ROS2 bag: {arena['npz_path']}")
+
+    perf_pass = bench["cpp_roi_mean_ms"] < bench["numpy_roi_mean_ms"]
+    ros2_required_ok = ros2["pass"] if not args.skip_ros2 else True
+    all_pass = (
+        bench["sync_18s_pass"]
+        and bench["flat_accuracy_pass"]
+        and geom["wall_accuracy_pass"]
+        and geom["blind_zero_leak_pass"]
+        and geom["target_30cm_pass"]
+        and iso["pass"]
+        and bench["cpp_vs_numpy_equiv_pass"]
+        and perf_pass
+        and ros2_required_ok
+    )
+    if not all_pass:
+        print(f"[FAIL] One or more Stage 1 acceptance gates failed: {metrics['checks']}", file=sys.stderr)
+        return 1
     return 0
 
 
