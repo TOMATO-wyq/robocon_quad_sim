@@ -1,0 +1,63 @@
+cmake_minimum_required(VERSION 3.16)
+project(quad_nav_core VERSION 0.1.0 LANGUAGES CXX)
+
+option(QUAD_NAV_CORE_BUILD_C_API "Build shared C ABI library for Python ctypes binding" ON)
+option(QUAD_NAV_CORE_BUILD_TESTS "Build native C++ unit tests" ON)
+
+add_library(quad_nav_core STATIC
+    src/types.cpp
+    src/depth_projection.cpp
+)
+
+target_include_directories(quad_nav_core
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+)
+
+target_compile_features(quad_nav_core PUBLIC cxx_std_17)
+set_target_properties(quad_nav_core PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(quad_nav_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+if(QUAD_NAV_CORE_BUILD_C_API)
+    add_library(quad_nav_core_c SHARED
+        src/c_api.cpp
+    )
+    target_link_libraries(quad_nav_core_c PRIVATE quad_nav_core)
+    target_include_directories(quad_nav_core_c
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    )
+    target_compile_features(quad_nav_core_c PRIVATE cxx_std_17)
+    set_target_properties(quad_nav_core_c PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(quad_nav_core_c PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endif()
+
+if(QUAD_NAV_CORE_BUILD_TESTS)
+    enable_testing()
+    add_executable(test_quad_nav_core tests/test_quad_nav_core.cpp)
+    target_link_libraries(test_quad_nav_core PRIVATE quad_nav_core)
+    if(QUAD_NAV_CORE_BUILD_C_API)
+        target_link_libraries(test_quad_nav_core PRIVATE quad_nav_core_c)
+        target_compile_definitions(test_quad_nav_core PRIVATE QUAD_NAV_CORE_HAS_C_API=1)
+    endif()
+    target_compile_features(test_quad_nav_core PRIVATE cxx_std_17)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(test_quad_nav_core PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME test_quad_nav_core COMMAND test_quad_nav_core)
+endif()

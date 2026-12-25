@@ -1,0 +1,63 @@
+cmake_minimum_required(VERSION 3.16)
+project(quad_nav_ros2 VERSION 0.1.0 LANGUAGES CXX)
+
+if(NOT CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
+endif()
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(tf2_ros REQUIRED)
+
+# Directly reuse the single-source-of-truth pure C++17 core library (zero code duplication)
+get_filename_component(QUAD_NAV_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../cpp/quad_nav_core" ABSOLUTE)
+if(NOT EXISTS "${QUAD_NAV_CORE_DIR}/CMakeLists.txt")
+  message(FATAL_ERROR "quad_nav_core not found at ${QUAD_NAV_CORE_DIR}")
+endif()
+
+set(QUAD_NAV_CORE_BUILD_C_API OFF CACHE BOOL "" FORCE)
+set(QUAD_NAV_CORE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory("${QUAD_NAV_CORE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quad_nav_core_build" EXCLUDE_FROM_ALL)
+
+add_executable(depth_pointcloud_node
+  src/depth_pointcloud_node.cpp
+  src/depth_pointcloud_main.cpp
+)
+
+target_include_directories(depth_pointcloud_node PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+
+target_link_libraries(depth_pointcloud_node
+  quad_nav_core
+)
+
+ament_target_dependencies(depth_pointcloud_node
+  rclcpp
+  sensor_msgs
+  geometry_msgs
+  tf2_ros
+)
+
+install(TARGETS depth_pointcloud_node
+  DESTINATION lib/${PROJECT_NAME}
+)
+
+install(DIRECTORY launch rviz
+  DESTINATION share/${PROJECT_NAME}
+)
+
+install(PROGRAMS scripts/sim_to_ros2_bridge.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+
+ament_package()

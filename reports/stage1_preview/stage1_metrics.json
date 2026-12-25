@@ -1,0 +1,45 @@
+{
+  "stage": 1,
+  "sim_18s": {
+    "duration_s": 18.0,
+    "control_steps": 900,
+    "depth_frames": 450,
+    "standing_ground_z_bg_m": -0.30315606941779455,
+    "flat_err_p95_mm": 0.03388524055480957,
+    "flat_err_max_mm": 0.07215142250061035
+  },
+  "vertical_wall": {
+    "wall_err_p95_mm": 0.043511390686035156,
+    "wall_err_max_mm": 0.045299530029296875
+  },
+  "blind_zone": {
+    "3cm": {
+      "num_points": 0
+    },
+    "6cm": {
+      "num_points": 0
+    },
+    "27cm": {
+      "num_points": 0
+    },
+    "30cm": {
+      "num_points": 101760,
+      "mean_dist_m": 0.29999998211860657,
+      "max_err_mm": 2.9802322387695312e-05
+    }
+  },
+  "benchmark_450_frames": {
+    "cpp_roi_mean_ms": 0.5298284355861446,
+    "cpp_roi_p99_ms": 0.7019607049005572,
+    "numpy_roi_mean_ms": 7.702762786777587,
+    "numpy_roi_p99_ms": 12.770877732255029,
+    "speedup_roi": 14.538220807752774,
+    "cpp_voxel1cm_mean_ms": 3.1295652353502295,
+    "cpp_voxel1cm_p99_ms": 3.3742617818643335,
+    "max_cpp_vs_numpy_diff_m": 0.0
+  },
+  "artifacts": {
+    "overview_png": "/home/tomato/code/robocon_quad_sim/reports/stage1_preview/stage1_overview.png",
+    "ros2_sample_npz": "/home/tomato/code/robocon_quad_sim/reports/stage1_preview/stage1_ros2_sample.npz"
+  }
+}

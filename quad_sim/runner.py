@@ -116,6 +116,7 @@ class ControlStepTelemetry:
     actuator_torques_nm: np.ndarray     # float64 [12], MuJoCo 实际施加关节力矩
     camera_frame: CameraFrame | None
     gt_eval: GroundTruthEvalSnapshot | None
+    joint_names: tuple[str, ...] = ()
 
 
 class MuJoCoSim2SimRunner:
@@ -246,6 +247,11 @@ class MuJoCoSim2SimRunner:
             np.asarray(act_indices, dtype=np.int32),
         )
 
+    @property
+    def joint_names(self) -> tuple[str, ...]:
+        """策略与遥测使用的 12 关节名称顺序（默认 FL/FR/RR/RL 各 hip/thigh/shank）。"""
+        return self.policy.meta.joint_names
+
     def set_command(self, vx: float, vy: float, wz: float) -> VelocityCommand:
         """设置持续生效的机体系速度，单位为 m/s、m/s、rad/s。"""
         return self.controller.set_command(vx, vy, wz)
@@ -360,6 +366,7 @@ class MuJoCoSim2SimRunner:
             actuator_torques_nm=self.data.actuator_force[self._act_idx].astype(np.float64).copy(),
             camera_frame=cam_frame,
             gt_eval=gt_snap,
+            joint_names=self.policy.meta.joint_names,
         )
 
     def run_interactive_viewer(

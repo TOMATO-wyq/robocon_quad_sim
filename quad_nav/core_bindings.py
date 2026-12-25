@@ -1,0 +1,454 @@
+"""
+C++17 核心库 (libquad_nav_core_c.so) 的零拷贝 ctypes 绑定与纯 NumPy 参考实现。
+"""
+from __future__ import annotations
+
+import ctypes
+import math
+import os
+import subprocess
+from pathlib import Path
+
+import numpy as np
+
+from .types import DepthFrame, ImuSample, JointSample, PointCloudConfig, PointCloudResult
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_LIB_PATH = REPO_ROOT / "cpp" / "quad_nav_core" / "build" / "libquad_nav_core_c.so"
+BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_cpp_core.sh"
+
+
+class _QncPointCloudConfig(ctypes.Structure):
+    _fields_ = [
+        ("min_depth_m", ctypes.c_float),
+        ("max_depth_m", ctypes.c_float),
+        ("stride", ctypes.c_int32),
+        ("enable_roi_crop", ctypes.c_int32),
+        ("roi_min", ctypes.c_float * 3),
+        ("roi_max", ctypes.c_float * 3),
+        ("enable_self_mask", ctypes.c_int32),
+        ("self_mask_min", ctypes.c_float * 3),
+        ("self_mask_max", ctypes.c_float * 3),
+        ("enable_voxel_downsample", ctypes.c_int32),
+        ("voxel_size_m", ctypes.c_float),
+    ]
+
+
+class _QncProjectionStats(ctypes.Structure):
+    _fields_ = [
+        ("valid_pixel_count", ctypes.c_uint64),
+        ("filtered_self_mask_count", ctypes.c_uint64),
+        ("filtered_roi_count", ctypes.c_uint64),
+        ("num_points_base_link", ctypes.c_uint64),
+        ("num_points_base_gravity", ctypes.c_uint64),
+        ("roll_rad", ctypes.c_double),
+        ("pitch_rad", ctypes.c_double),
+    ]
+
+
+_LIB_CACHE: ctypes.CDLL | None = None
+
+
+def _ensure_library_built(lib_path: Path) -> Path:
+    if lib_path.is_file():
+        return lib_path
+    if os.environ.get("QUAD_NAV_AUTO_BUILD", "1") != "0" and BUILD_SCRIPT.is_file():
+        subprocess.run(["bash", str(BUILD_SCRIPT)], check=True)
+    if not lib_path.is_file():
+        raise FileNotFoundError(
+            f"未找到 C++17 核心共享库 {lib_path}，请先运行: bash scripts/build_cpp_core.sh"
+        )
+    return lib_path
+
+
+def get_core_lib() -> ctypes.CDLL:
+    """加载并缓存 libquad_nav_core_c.so，配置所有 C ABI 函数签名。"""
+    global _LIB_CACHE
+    if _LIB_CACHE is not None:
+        return _LIB_CACHE
+
+    lib_path = _ensure_library_built(DEFAULT_LIB_PATH)
+    lib = ctypes.CDLL(str(lib_path))
+
+    c_double_p = ctypes.POINTER(ctypes.c_double)
+    c_float_p = ctypes.POINTER(ctypes.c_float)
+    c_uint8_p = ctypes.POINTER(ctypes.c_uint8)
+
+    lib.qnc_status_to_string.argtypes = [ctypes.c_int32]
+    lib.qnc_status_to_string.restype = ctypes.c_char_p
+
+    lib.qnc_strip_yaw_from_quat_wxyz.argtypes = [c_double_p, c_double_p]
+    lib.qnc_strip_yaw_from_quat_wxyz.restype = ctypes.c_int32
+
+    lib.qnc_compute_gravity_alignment_rotation.argtypes = [
+        c_double_p,
+        c_double_p,
+        c_double_p,
+        c_double_p,
+    ]
+    lib.qnc_compute_gravity_alignment_rotation.restype = ctypes.c_int32
+
+    lib.qnc_project_depth_to_pointclouds.argtypes = [
+        c_float_p,
+        c_uint8_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        c_double_p,
+        c_double_p,
+        c_double_p,
+        ctypes.POINTER(_QncPointCloudConfig),
+        c_float_p,
+        ctypes.c_uint64,
+        c_float_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(_QncProjectionStats),
+    ]
+    lib.qnc_project_depth_to_pointclouds.restype = ctypes.c_int32
+
+    lib.qnc_validator_create.argtypes = []
+    lib.qnc_validator_create.restype = ctypes.c_void_p
+
+    lib.qnc_validator_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_validator_destroy.restype = None
+
+    lib.qnc_validator_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_validator_reset.restype = None
+
+    lib.qnc_validator_validate_step.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_double,
+        ctypes.c_int64,
+        ctypes.c_double,
+        ctypes.c_int64,
+        c_double_p,
+        c_double_p,
+        c_double_p,
+        c_double_p,
+        ctypes.c_double,
+        ctypes.c_int64,
+        c_double_p,
+        c_double_p,
+        ctypes.c_int32,
+        ctypes.c_double,
+        ctypes.c_int64,
+    ]
+    lib.qnc_validator_validate_step.restype = ctypes.c_int32
+
+    _LIB_CACHE = lib
+    return lib
+
+
+def _check_status(lib: ctypes.CDLL, rc: int, context: str) -> None:
+    if rc != 0:
+        msg = lib.qnc_status_to_string(rc).decode("utf-8", errors="replace")
+        raise ValueError(f"quad_nav_core {context} 失败: {msg} (code={rc})")
+
+
+def _to_c_config(cfg: PointCloudConfig) -> _QncPointCloudConfig:
+    c_cfg = _QncPointCloudConfig()
+    c_cfg.min_depth_m = float(cfg.min_depth_m)
+    c_cfg.max_depth_m = float(cfg.max_depth_m)
+    c_cfg.stride = int(cfg.stride)
+    c_cfg.enable_roi_crop = 1 if cfg.enable_roi_crop else 0
+    for i in range(3):
+        c_cfg.roi_min[i] = float(cfg.roi_min[i])
+        c_cfg.roi_max[i] = float(cfg.roi_max[i])
+        c_cfg.self_mask_min[i] = float(cfg.self_mask_min[i])
+        c_cfg.self_mask_max[i] = float(cfg.self_mask_max[i])
+    c_cfg.enable_self_mask = 1 if cfg.enable_self_mask else 0
+    c_cfg.enable_voxel_downsample = 1 if cfg.enable_voxel_downsample else 0
+    c_cfg.voxel_size_m = float(cfg.voxel_size_m)
+    return c_cfg
+
+
+def strip_yaw_from_quat_wxyz(quat_wxyz: np.ndarray) -> np.ndarray:
+    """调用 C++ 核心剥离世界偏航角，返回仅含 roll/pitch (yaw=0) 的四元数 [w,x,y,z]。"""
+    lib = get_core_lib()
+    q_in = np.ascontiguousarray(quat_wxyz, dtype=np.float64).reshape(4)
+    q_out = np.empty(4, dtype=np.float64)
+    rc = lib.qnc_strip_yaw_from_quat_wxyz(
+        q_in.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    _check_status(lib, rc, "strip_yaw_from_quat_wxyz")
+    return q_out
+
+
+def compute_gravity_alignment_rotation(quat_wxyz: np.ndarray) -> tuple[np.ndarray, float, float]:
+    """调用 C++ 核心计算重力对齐旋转矩阵 R_bg_b = Ry(pitch) @ Rx(roll)，返回 (R[3,3], roll, pitch)。"""
+    lib = get_core_lib()
+    q_in = np.ascontiguousarray(quat_wxyz, dtype=np.float64).reshape(4)
+    r_out = np.empty((3, 3), dtype=np.float64)
+    roll = ctypes.c_double(0.0)
+    pitch = ctypes.c_double(0.0)
+    rc = lib.qnc_compute_gravity_alignment_rotation(
+        q_in.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        r_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        ctypes.byref(roll),
+        ctypes.byref(pitch),
+    )
+    _check_status(lib, rc, "compute_gravity_alignment_rotation")
+    return r_out, float(roll.value), float(pitch.value)
+
+
+def project_depth_cpp(
+    depth_frame: DepthFrame,
+    imu_quat_wxyz: np.ndarray,
+    cfg: PointCloudConfig | None = None,
+    *,
+    compute_base_link: bool = True,
+    compute_base_gravity: bool = True,
+) -> PointCloudResult:
+    """调用 C++17 核心完成深度反投影、T_BC 外参变换、重力对齐与可选滤波。"""
+    lib = get_core_lib()
+    pc_cfg = cfg if cfg is not None else PointCloudConfig(
+        min_depth_m=depth_frame.min_depth_m,
+        max_depth_m=depth_frame.max_depth_m,
+    )
+    c_cfg = _to_c_config(pc_cfg)
+
+    depth_c = np.ascontiguousarray(depth_frame.depth_m, dtype=np.float32)
+    if depth_c.ndim != 2:
+        raise ValueError(f"depth_m 必须为 2D 数组，实际 shape={depth_c.shape}")
+    h, w = int(depth_c.shape[0]), int(depth_c.shape[1])
+    if w != depth_frame.width or h != depth_frame.height:
+        raise ValueError(
+            f"depth_m 尺寸 ({w}x{h}) 与元数据 ({depth_frame.width}x{depth_frame.height}) 不一致"
+        )
+
+    mask_c = np.ascontiguousarray(depth_frame.valid_mask, dtype=np.uint8)
+    if mask_c.shape != (h, w):
+        raise ValueError(f"valid_mask 尺寸 {mask_c.shape} 与 depth_m {(h, w)} 不一致")
+
+    K_c = np.ascontiguousarray(depth_frame.K, dtype=np.float64).reshape(3, 3)
+    T_c = np.ascontiguousarray(depth_frame.T_BC, dtype=np.float64).reshape(4, 4)
+    q_c = np.ascontiguousarray(imu_quat_wxyz, dtype=np.float64).reshape(4)
+
+    step = max(1, int(pc_cfg.stride))
+    max_pts = ((h + step - 1) // step) * ((w + step - 1) // step)
+
+    buf_bl = np.empty((max_pts, 3), dtype=np.float32) if compute_base_link else None
+    buf_bg = np.empty((max_pts, 3), dtype=np.float32) if compute_base_gravity else None
+    stats = _QncProjectionStats()
+
+    c_float_p = ctypes.POINTER(ctypes.c_float)
+    c_uint8_p = ctypes.POINTER(ctypes.c_uint8)
+    c_double_p = ctypes.POINTER(ctypes.c_double)
+
+    rc = lib.qnc_project_depth_to_pointclouds(
+        depth_c.ctypes.data_as(c_float_p),
+        mask_c.ctypes.data_as(c_uint8_p),
+        w,
+        h,
+        K_c.ctypes.data_as(c_double_p),
+        T_c.ctypes.data_as(c_double_p),
+        q_c.ctypes.data_as(c_double_p),
+        ctypes.byref(c_cfg),
+        buf_bl.ctypes.data_as(c_float_p) if buf_bl is not None else ctypes.cast(0, c_float_p),
+        max_pts if buf_bl is not None else 0,
+        buf_bg.ctypes.data_as(c_float_p) if buf_bg is not None else ctypes.cast(0, c_float_p),
+        max_pts if buf_bg is not None else 0,
+        ctypes.byref(stats),
+    )
+    _check_status(lib, rc, "project_depth_to_pointclouds")
+
+    pts_bl = buf_bl[: stats.num_points_base_link].copy() if buf_bl is not None else None
+    pts_bg = buf_bg[: stats.num_points_base_gravity].copy() if buf_bg is not None else None
+    return PointCloudResult(
+        points_base_link=pts_bl,
+        points_base_gravity=pts_bg,
+        valid_pixel_count=int(stats.valid_pixel_count),
+        filtered_self_mask_count=int(stats.filtered_self_mask_count),
+        filtered_roi_count=int(stats.filtered_roi_count),
+        roll_rad=float(stats.roll_rad),
+        pitch_rad=float(stats.pitch_rad),
+    )
+
+
+def project_depth_numpy_ref(
+    depth_frame: DepthFrame,
+    imu_quat_wxyz: np.ndarray,
+    cfg: PointCloudConfig | None = None,
+    *,
+    compute_base_link: bool = True,
+    compute_base_gravity: bool = True,
+) -> PointCloudResult:
+    """
+    纯 NumPy/Python 参考实现（用于与 C++17 核心逐点数值等价性核对及性能对比基准）。
+    """
+    pc_cfg = cfg if cfg is not None else PointCloudConfig(
+        min_depth_m=depth_frame.min_depth_m,
+        max_depth_m=depth_frame.max_depth_m,
+    )
+    q = np.asarray(imu_quat_wxyz, dtype=np.float64).reshape(4)
+    if not np.all(np.isfinite(q)) or np.linalg.norm(q) < 1e-9:
+        raise ValueError("imu_quat_wxyz 非法")
+    q = q / np.linalg.norm(q)
+    w_q, x_q, y_q, z_q = float(q[0]), float(q[1]), float(q[2]), float(q[3])
+    roll = math.atan2(2.0 * (w_q * x_q + y_q * z_q), 1.0 - 2.0 * (x_q * x_q + y_q * y_q))
+    pitch = math.asin(max(-1.0, min(1.0, 2.0 * (w_q * y_q - z_q * x_q))))
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    R_bg_b = np.array(
+        [
+            [cp, sp * sr, sp * cr],
+            [0.0, cr, -sr],
+            [-sp, cp * sr, cp * cr],
+        ],
+        dtype=np.float64,
+    )
+
+    step = max(1, int(pc_cfg.stride))
+    depth_sub = depth_frame.depth_m[::step, ::step]
+    mask_sub = depth_frame.valid_mask[::step, ::step].astype(bool)
+    valid = (
+        mask_sub
+        & np.isfinite(depth_sub)
+        & (depth_sub >= pc_cfg.min_depth_m)
+        & (depth_sub <= pc_cfg.max_depth_m)
+    )
+    valid_count = int(np.count_nonzero(valid))
+    if valid_count == 0:
+        empty = np.zeros((0, 3), dtype=np.float32)
+        return PointCloudResult(
+            points_base_link=empty.copy() if compute_base_link else None,
+            points_base_gravity=empty.copy() if compute_base_gravity else None,
+            valid_pixel_count=0,
+            filtered_self_mask_count=0,
+            filtered_roi_count=0,
+            roll_rad=roll,
+            pitch_rad=pitch,
+        )
+
+    v_idx, u_idx = np.nonzero(valid)
+    u = u_idx.astype(np.float64) * step
+    v = v_idx.astype(np.float64) * step
+    z = depth_sub[valid].astype(np.float64)
+
+    K = depth_frame.K
+    fx, fy, cx, cy = float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2])
+    pts_c = np.stack([(u - cx) * z / fx, (v - cy) * z / fy, z], axis=-1)
+
+    R_bc = depth_frame.T_BC[:3, :3]
+    t_bc = depth_frame.T_BC[:3, 3]
+    pts_b = pts_c @ R_bc.T + t_bc
+
+    self_masked = 0
+    if pc_cfg.enable_self_mask:
+        lo = np.asarray(pc_cfg.self_mask_min, dtype=np.float64)
+        hi = np.asarray(pc_cfg.self_mask_max, dtype=np.float64)
+        in_self = np.all((pts_b >= lo) & (pts_b <= hi), axis=-1)
+        self_masked = int(np.count_nonzero(in_self))
+        pts_b = pts_b[~in_self]
+
+    pts_bg = pts_b @ R_bg_b.T if compute_base_gravity else None
+
+    roi_filtered = 0
+    if pc_cfg.enable_roi_crop:
+        lo = np.asarray(pc_cfg.roi_min, dtype=np.float64)
+        hi = np.asarray(pc_cfg.roi_max, dtype=np.float64)
+        ref = pts_bg if compute_base_gravity else pts_b
+        assert ref is not None
+        keep = np.all((ref >= lo) & (ref <= hi), axis=-1)
+        roi_filtered = int(ref.shape[0] - np.count_nonzero(keep))
+        pts_b = pts_b[keep]
+        if pts_bg is not None:
+            pts_bg = pts_bg[keep]
+
+    def _voxel_ds(pts: np.ndarray, voxel_size: float) -> np.ndarray:
+        if pts.shape[0] == 0:
+            return pts.astype(np.float32)
+        keys = np.floor(pts.astype(np.float32).astype(np.float64) / float(voxel_size)).astype(np.int64)
+        # Preserve first-seen voxel order matching C++ reference
+        _, first_idx, inv = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+        order = np.argsort(first_idx)
+        n_vox = len(order)
+        rank = np.empty(n_vox, dtype=np.int64)
+        rank[order] = np.arange(n_vox)
+        group = rank[inv]
+        pts32_64 = pts.astype(np.float32).astype(np.float64)
+        counts = np.bincount(group, minlength=n_vox).astype(np.float64)
+        out = np.empty((n_vox, 3), dtype=np.float32)
+        for ax in range(3):
+            out[:, ax] = (np.bincount(group, weights=pts32_64[:, ax], minlength=n_vox) / counts).astype(np.float32)
+        return out
+
+    out_bl: np.ndarray | None = None
+    out_bg: np.ndarray | None = None
+    if compute_base_link:
+        out_bl = _voxel_ds(pts_b, pc_cfg.voxel_size_m) if pc_cfg.enable_voxel_downsample else pts_b.astype(np.float32)
+    if compute_base_gravity and pts_bg is not None:
+        out_bg = _voxel_ds(pts_bg, pc_cfg.voxel_size_m) if pc_cfg.enable_voxel_downsample else pts_bg.astype(np.float32)
+
+    return PointCloudResult(
+        points_base_link=out_bl,
+        points_base_gravity=out_bg,
+        valid_pixel_count=valid_count,
+        filtered_self_mask_count=self_masked,
+        filtered_roi_count=roi_filtered,
+        roll_rad=roll,
+        pitch_rad=pitch,
+    )
+
+
+class CppSensorStreamValidator:
+    """封装 C++17 SensorStreamValidator，严格校验单调时间戳、有限性与空帧不重用。"""
+
+    def __init__(self) -> None:
+        self._lib = get_core_lib()
+        self._handle = self._lib.qnc_validator_create()
+        if not self._handle:
+            raise MemoryError("无法创建 C++ SensorStreamValidator 实例")
+
+    def reset(self) -> None:
+        if self._handle:
+            self._lib.qnc_validator_reset(self._handle)
+
+    def validate_step(
+        self,
+        *,
+        packet_time_s: float,
+        control_step: int,
+        imu: ImuSample,
+        joints: JointSample,
+        depth_frame: DepthFrame | None,
+    ) -> None:
+        c_double_p = ctypes.POINTER(ctypes.c_double)
+        ang = np.ascontiguousarray(imu.ang_vel_body_rad_s, dtype=np.float64).reshape(3)
+        acc = np.ascontiguousarray(imu.lin_acc_body_m_s2, dtype=np.float64).reshape(3)
+        quat = np.ascontiguousarray(imu.quat_wxyz, dtype=np.float64).reshape(4)
+        grav = np.ascontiguousarray(imu.projected_gravity_body, dtype=np.float64).reshape(3)
+        q = np.ascontiguousarray(joints.q, dtype=np.float64).reshape(12)
+        dq = np.ascontiguousarray(joints.dq, dtype=np.float64).reshape(12)
+
+        has_depth = 1 if depth_frame is not None else 0
+        depth_t = float(depth_frame.sim_time_s) if depth_frame is not None else 0.0
+        depth_step = int(depth_frame.step_index) if depth_frame is not None else 0
+
+        rc = self._lib.qnc_validator_validate_step(
+            self._handle,
+            float(packet_time_s),
+            int(control_step),
+            float(imu.sim_time_s),
+            int(imu.step_index),
+            ang.ctypes.data_as(c_double_p),
+            acc.ctypes.data_as(c_double_p),
+            quat.ctypes.data_as(c_double_p),
+            grav.ctypes.data_as(c_double_p),
+            float(joints.sim_time_s),
+            int(joints.step_index),
+            q.ctypes.data_as(c_double_p),
+            dq.ctypes.data_as(c_double_p),
+            has_depth,
+            depth_t,
+            depth_step,
+        )
+        _check_status(self._lib, rc, "SensorStreamValidator.validate_step")
+
+    def close(self) -> None:
+        if getattr(self, "_handle", None):
+            self._lib.qnc_validator_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self) -> None:
+        self.close()

@@ -1,0 +1,277 @@
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <vector>
+
+#include "quad_nav_core/depth_projection.hpp"
+#include "quad_nav_core/types.hpp"
+
+#ifdef QUAD_NAV_CORE_HAS_C_API
+#include "quad_nav_core/c_api.h"
+#endif
+
+namespace {
+
+using namespace quad_nav_core;
+
+int g_failures = 0;
+
+void check(bool cond, const char* msg) {
+    if (!cond) {
+        std::cerr << "[FAIL] " << msg << "\n";
+        ++g_failures;
+    }
+}
+
+std::array<double, 4> euler_zyx_to_quat_wxyz(double roll, double pitch, double yaw) {
+    const double cr = std::cos(0.5 * roll), sr = std::sin(0.5 * roll);
+    const double cp = std::cos(0.5 * pitch), sp = std::sin(0.5 * pitch);
+    const double cy = std::cos(0.5 * yaw), sy = std::sin(0.5 * yaw);
+    return {
+        cy * cp * cr + sy * sp * sr,
+        cy * cp * sr - sy * sp * cr,
+        cy * sp * cr + sy * cp * sr,
+        sy * cp * cr - cy * sp * sr,
+    };
+}
+
+std::array<double, 9> quat_to_rot(const std::array<double, 4>& q) {
+    const double w = q[0], x = q[1], y = q[2], z = q[3];
+    return {
+        1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z),       2.0 * (x * z + w * y),
+        2.0 * (x * y + w * z),       1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x),
+        2.0 * (x * z - w * y),       2.0 * (y * z + w * x),       1.0 - 2.0 * (x * x + y * y),
+    };
+}
+
+void test_validation_and_stream_monotonicity() {
+    SensorStreamValidator val;
+    ImuData imu{};
+    JointStateData joints{};
+
+    // Step 1 valid without depth
+    imu.sim_time_s = 0.02;
+    imu.step_index = 4;
+    joints.sim_time_s = 0.02;
+    joints.step_index = 4;
+    check(val.validate_step(0.02, 1, imu, joints, false, 0.0, 0) == Status::kOk,
+          "step 1 without depth should pass");
+
+    // Step 2 valid with depth
+    imu.sim_time_s = 0.04;
+    imu.step_index = 8;
+    joints.sim_time_s = 0.04;
+    joints.step_index = 8;
+    check(val.validate_step(0.04, 2, imu, joints, true, 0.04, 8) == Status::kOk,
+          "step 2 with depth should pass");
+
+    // Non-monotonic timestamp rejected
+    check(val.validate_step(0.04, 3, imu, joints, false, 0.0, 0) == Status::kNonMonotonicTimestamp,
+          "non-monotonic step timestamp must be rejected");
+
+    // Reused depth timestamp rejected
+    imu.sim_time_s = 0.06;
+    imu.step_index = 12;
+    joints.sim_time_s = 0.06;
+    joints.step_index = 12;
+    check(val.validate_step(0.06, 3, imu, joints, true, 0.04, 8) == Status::kTimestampMismatch,
+          "stale depth timestamp must be rejected");
+
+    // NaN IMU rejected
+    ImuData bad_imu = imu;
+    bad_imu.ang_vel_body[0] = std::numeric_limits<double>::quiet_NaN();
+    check(val.validate_step(0.06, 3, bad_imu, joints, false, 0.0, 0) == Status::kNonFiniteValue,
+          "NaN in IMU must be rejected");
+
+    // Inf joint rejected
+    JointStateData bad_joints = joints;
+    bad_joints.dq[5] = std::numeric_limits<double>::infinity();
+    check(val.validate_step(0.06, 3, imu, bad_joints, false, 0.0, 0) == Status::kNonFiniteValue,
+          "Inf in joints must be rejected");
+
+    // Zero quaternion rejected
+    ImuData zero_q = imu;
+    zero_q.quat_wxyz = {0.0, 0.0, 0.0, 0.0};
+    check(val.validate_step(0.06, 3, zero_q, joints, false, 0.0, 0) == Status::kInvalidQuaternion,
+          "zero quaternion must be rejected");
+}
+
+void test_gravity_alignment_yaw_invariance() {
+    const double roll = 0.14;
+    const double pitch = -0.19;
+    std::array<double, 9> R_ref{};
+    const auto q0 = euler_zyx_to_quat_wxyz(roll, pitch, 0.0);
+    double r0 = 0.0, p0 = 0.0;
+    check(compute_gravity_alignment_rotation(q0, R_ref, &r0, &p0) == Status::kOk,
+          "gravity alignment baseline ok");
+    check(std::abs(r0 - roll) < 1e-12 && std::abs(p0 - pitch) < 1e-12,
+          "recovered roll/pitch match input");
+
+    for (double yaw : {-2.4, -0.7, 0.85, 2.9}) {
+        const auto q = euler_zyx_to_quat_wxyz(roll, pitch, yaw);
+        std::array<double, 9> R_bg_b{};
+        double r_out = 0.0, p_out = 0.0;
+        check(compute_gravity_alignment_rotation(q, R_bg_b, &r_out, &p_out) == Status::kOk,
+              "gravity alignment with yaw ok");
+        for (std::size_t i = 0; i < 9; ++i) {
+            check(std::abs(R_bg_b[i] - R_ref[i]) < 1e-12,
+                  "R_bg_b must be strictly invariant to yaw");
+        }
+        // Verify gravity vector in body frame maps to [0, 0, -1] in base_gravity
+        const auto R_wb = quat_to_rot(q);
+        // g_body = R_wb^T * [0, 0, -1] = [-R_wb[2,0], -R_wb[2,1], -R_wb[2,2]]
+        const double gx = -R_wb[6], gy = -R_wb[7], gz = -R_wb[8];
+        const double bg_x = R_bg_b[0] * gx + R_bg_b[1] * gy + R_bg_b[2] * gz;
+        const double bg_y = R_bg_b[3] * gx + R_bg_b[4] * gy + R_bg_b[5] * gz;
+        const double bg_z = R_bg_b[6] * gx + R_bg_b[7] * gy + R_bg_b[8] * gz;
+        check(std::abs(bg_x) < 1e-12 && std::abs(bg_y) < 1e-12 && std::abs(bg_z + 1.0) < 1e-12,
+              "R_bg_b must map body gravity to [0, 0, -1]");
+
+        // Verify strip_yaw_from_quat_wxyz produces yaw == 0 and identical R_bg_b
+        std::array<double, 4> q_tilt{};
+        check(strip_yaw_from_quat_wxyz(q, q_tilt) == Status::kOk, "strip_yaw ok");
+        const double tw = q_tilt[0], tx = q_tilt[1], ty = q_tilt[2], tz = q_tilt[3];
+        const double yaw_after = std::atan2(2.0 * (tw * tz + tx * ty), 1.0 - 2.0 * (ty * ty + tz * tz));
+        check(std::abs(yaw_after) < 1e-12, "stripped quaternion must have yaw == 0");
+    }
+}
+
+void test_synthetic_flat_ground_and_blind_zone() {
+    const auto intr = make_d435i_default_intrinsics(424, 240, 58.0);
+    const auto ext = make_d435i_default_extrinsics();
+    std::array<double, 16> T_bc{};
+    check(extrinsics_to_T_body_optical(ext, T_bc) == Status::kOk, "extrinsics to T_bc ok");
+
+    // Robot at height h = 0.303 m, tilted by roll = +7 deg, pitch = -9 deg, yaw = +42 deg
+    const double h = 0.303;
+    const double roll = 7.0 * 3.14159265358979323846 / 180.0;
+    const double pitch = -9.0 * 3.14159265358979323846 / 180.0;
+    const double yaw = 42.0 * 3.14159265358979323846 / 180.0;
+    const auto q_wb = euler_zyx_to_quat_wxyz(roll, pitch, yaw);
+    std::array<double, 9> R_bg_b{};
+    check(compute_gravity_alignment_rotation(q_wb, R_bg_b) == Status::kOk, "R_bg_b ok");
+
+    // Plane in base_gravity is z_bg = -h.
+    // For each pixel (u, v), ray in optical is d_opt = [(u-cx)/fx, (v-cy)/fy, 1].
+    // Transform to base_gravity: p_bg = t_bg + z * (R_bg_b * R_bc * d_opt)
+    const double tx = T_bc[3], ty = T_bc[7], tz = T_bc[11];
+    const double tbz = R_bg_b[6] * tx + R_bg_b[7] * ty + R_bg_b[8] * tz;
+    const double m20 = R_bg_b[6] * T_bc[0] + R_bg_b[7] * T_bc[4] + R_bg_b[8] * T_bc[8];
+    const double m21 = R_bg_b[6] * T_bc[1] + R_bg_b[7] * T_bc[5] + R_bg_b[8] * T_bc[9];
+    const double m22 = R_bg_b[6] * T_bc[2] + R_bg_b[7] * T_bc[6] + R_bg_b[8] * T_bc[10];
+
+    std::vector<float> depth(static_cast<std::size_t>(intr.width * intr.height),
+                             std::numeric_limits<float>::quiet_NaN());
+    std::vector<uint8_t> valid(static_cast<std::size_t>(intr.width * intr.height), 0);
+
+    for (int v = 0; v < intr.height; ++v) {
+        const double yn = (static_cast<double>(v) - intr.cy) / intr.fy;
+        for (int u = 0; u < intr.width; ++u) {
+            const double xn = (static_cast<double>(u) - intr.cx) / intr.fx;
+            const double dz_bg = m20 * xn + m21 * yn + m22;
+            const std::size_t idx = static_cast<std::size_t>(v) * intr.width + u;
+            if (dz_bg < -1e-6) {
+                const double z_opt = (-h - tbz) / dz_bg;
+                if (z_opt >= 0.28 && z_opt <= 3.50) {
+                    depth[idx] = static_cast<float>(z_opt);
+                    valid[idx] = 1;
+                }
+            }
+        }
+    }
+
+    // Inject blind-zone (< 0.28m) and NaN pixels with valid_mask=1 to verify zero leak!
+    depth[0] = 0.03f; valid[0] = 1;
+    depth[1] = 0.06f; valid[1] = 1;
+    depth[2] = 0.27f; valid[2] = 1;
+    depth[3] = std::numeric_limits<float>::quiet_NaN(); valid[3] = 1;
+    depth[4] = 4.00f; valid[4] = 1;
+
+    DepthFrameView view{};
+    view.depth_m = depth.data();
+    view.valid_mask = valid.data();
+    view.intrinsics = intr;
+    view.T_body_optical = T_bc;
+
+    PointCloudConfig cfg{};
+    cfg.min_depth_m = 0.28f;
+    cfg.max_depth_m = 3.50f;
+    cfg.stride = 1;
+
+    ProjectionOutput out{};
+    check(project_depth_to_pointclouds(view, q_wb, cfg, true, true, out) == Status::kOk,
+          "synthetic flat ground projection ok");
+    check(out.points_base_gravity.size() > 10000, "enough flat ground points");
+    check(out.points_base_link.size() == out.points_base_gravity.size(),
+          "base_link and base_gravity point counts match");
+
+    double max_err = 0.0;
+    for (const auto& pt : out.points_base_gravity) {
+        max_err = std::max(max_err, std::abs(static_cast<double>(pt.z) + h));
+    }
+    check(max_err < 1e-5, "synthetic flat ground z_bg error must be < 1e-5 m");
+
+    // Test 1cm voxel downsampling preserves ground height and reduces point count
+    PointCloudConfig cfg_vox = cfg;
+    cfg_vox.enable_voxel_downsample = true;
+    cfg_vox.voxel_size_m = 0.01f;
+    ProjectionOutput out_vox{};
+    check(project_depth_to_pointclouds(view, q_wb, cfg_vox, false, true, out_vox) == Status::kOk,
+          "voxel downsampled projection ok");
+    check(out_vox.points_base_gravity.size() < out.points_base_gravity.size(),
+          "voxel downsampling reduces point count");
+    double max_vox_err = 0.0;
+    for (const auto& pt : out_vox.points_base_gravity) {
+        max_vox_err = std::max(max_vox_err, std::abs(static_cast<double>(pt.z) + h));
+    }
+    check(max_vox_err < 1e-5, "voxel downsampled flat ground z_bg error must be < 1e-5 m");
+
+    // Test self-mask and ROI crop
+    PointCloudConfig cfg_filter = cfg;
+    cfg_filter.enable_roi_crop = true;
+    cfg_filter.roi_min = {0.5f, -0.5f, -0.4f};
+    cfg_filter.roi_max = {1.5f, 0.5f, 0.2f};
+    ProjectionOutput out_roi{};
+    check(project_depth_to_pointclouds(view, q_wb, cfg_filter, false, true, out_roi) == Status::kOk,
+          "ROI filtered projection ok");
+    check(!out_roi.points_base_gravity.empty(), "ROI contains ground points");
+    for (const auto& pt : out_roi.points_base_gravity) {
+        check(pt.x >= 0.5f - 1e-6f && pt.x <= 1.5f + 1e-6f &&
+              pt.y >= -0.5f - 1e-6f && pt.y <= 0.5f + 1e-6f &&
+              pt.z >= -0.4f - 1e-6f && pt.z <= 0.2f + 1e-6f,
+              "ROI points must stay within bounds");
+    }
+
+#ifdef QUAD_NAV_CORE_HAS_C_API
+    // C ABI round-trip test
+    qnc_pointcloud_config_t c_cfg{};
+    qnc_default_pointcloud_config(&c_cfg);
+    double K[9] = {intr.fx, 0.0, intr.cx, 0.0, intr.fy, intr.cy, 0.0, 0.0, 1.0};
+    std::vector<float> buf_bg(static_cast<std::size_t>(intr.width * intr.height) * 3);
+    qnc_projection_stats_t stats{};
+    int32_t rc = qnc_project_depth_to_pointclouds(
+        depth.data(), valid.data(), intr.width, intr.height,
+        K, T_bc.data(), q_wb.data(), &c_cfg,
+        nullptr, 0, buf_bg.data(), static_cast<uint64_t>(intr.width * intr.height), &stats);
+    check(rc == 0, "C API projection succeeds");
+    check(stats.num_points_base_gravity == out.points_base_gravity.size(),
+          "C API point count matches C++ API");
+#endif
+}
+
+}  // namespace
+
+int main() {
+    test_validation_and_stream_monotonicity();
+    test_gravity_alignment_yaw_invariance();
+    test_synthetic_flat_ground_and_blind_zone();
+
+    if (g_failures == 0) {
+        std::cout << "[PASS] All quad_nav_core C++ unit tests passed!\n";
+        return EXIT_SUCCESS;
+    }
+    std::cerr << "[FAIL] " << g_failures << " assertion(s) failed.\n";
+    return EXIT_FAILURE;
+}

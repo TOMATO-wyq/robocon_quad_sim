@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""
+轻量仿真 -> ROS 2 Humble 传感桥接工具（运行于系统 ROS 2 Python 3.10 环境）。
+
+支持将 robocon_quad_sim conda 环境导出的白名单阶段 1 传感包 (.npz) 以 25 Hz 实时发布到标准 ROS 2 话题：
+- /camera/depth/image_rect_raw (sensor_msgs/Image, 32FC1, meters)
+- /camera/depth/camera_info    (sensor_msgs/CameraInfo)
+- /imu/data                    (sensor_msgs/Imu, 已消偏航倾角四元数)
+- /camera/color/image_raw      (sensor_msgs/Image, rgb8, 若存在)
+
+用法示例：
+  source /opt/ros/humble/setup.bash
+  source ros2_ws/install/setup.bash
+  ros2 run quad_nav_ros2 sim_to_ros2_bridge.py --npz reports/stage1_preview/stage1_ros2_sample.npz --rate 25 --loop
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import CameraInfo, Image, Imu
+
+
+def _sec_to_stamp(t_s: float) -> tuple[int, int]:
+    sec = int(t_s)
+    nanosec = int(round((t_s - sec) * 1e9))
+    if nanosec >= 1_000_000_000:
+        sec += 1
+        nanosec -= 1_000_000_000
+    return sec, max(0, nanosec)
+
+
+class SimToRos2BridgeNode(Node):
+    def __init__(self, npz_path: Path, rate_hz: float, loop: bool) -> None:
+        super().__init__("sim_to_ros2_bridge")
+        data = np.load(npz_path)
+        self.timestamps = np.asarray(data["timestamps"], dtype=np.float64)
+        self.depths = np.asarray(data["depth_m"], dtype=np.float32)       # [N, H, W]
+        self.K = np.asarray(data["K"], dtype=np.float64).reshape(3, 3)
+        self.imu_quat_wxyz = np.asarray(data["imu_quat_wxyz"], dtype=np.float64)  # [N, 4]
+        self.imu_ang_vel = np.asarray(data["imu_ang_vel"], dtype=np.float64)      # [N, 3]
+        self.imu_lin_acc = np.asarray(data["imu_lin_acc"], dtype=np.float64)      # [N, 3]
+        self.rgbs = np.asarray(data["rgb"], dtype=np.uint8) if "rgb" in data.files else None
+
+        self.num_frames = int(self.depths.shape[0])
+        self.height = int(self.depths.shape[1])
+        self.width = int(self.depths.shape[2])
+        self.loop = bool(loop)
+        self.idx = 0
+        self.time_offset_s = 0.0
+
+        reliable_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
+        self.depth_pub = self.create_publisher(Image, "/camera/depth/image_rect_raw", qos_profile_sensor_data)
+        self.info_pub = self.create_publisher(CameraInfo, "/camera/depth/camera_info", reliable_qos)
+        self.imu_pub = self.create_publisher(Imu, "/imu/data", qos_profile_sensor_data)
+        self.rgb_pub = (
+            self.create_publisher(Image, "/camera/color/image_raw", qos_profile_sensor_data)
+            if self.rgbs is not None
+            else None
+        )
+
+        self.timer = self.create_timer(1.0 / max(1e-3, rate_hz), self._on_timer)
+        self.get_logger().info(
+            f"Loaded {self.num_frames} frames ({self.width}x{self.height}) from {npz_path} | rate={rate_hz:.1f}Hz loop={self.loop}"
+        )
+
+    def _on_timer(self) -> None:
+        if self.idx >= self.num_frames:
+            if self.loop:
+                self.time_offset_s += float(self.timestamps[-1] - self.timestamps[0]) + 0.04
+                self.idx = 0
+            else:
+                self.get_logger().info("Replay finished.")
+                rclpy.shutdown()
+                return
+
+        i = self.idx
+        self.idx += 1
+        t_s = float(self.timestamps[i]) + self.time_offset_s
+        sec, nanosec = _sec_to_stamp(t_s)
+
+        # 1. CameraInfo
+        info = CameraInfo()
+        info.header.stamp.sec = sec
+        info.header.stamp.nanosec = nanosec
+        info.header.frame_id = "camera_color_optical_frame"
+        info.width = self.width
+        info.height = self.height
+        info.distortion_model = "plumb_bob"
+        info.d = [0.0, 0.0, 0.0, 0.0, 0.0]
+        info.k = self.K.reshape(9).tolist()
+        info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        info.p = [
+            float(self.K[0, 0]), 0.0, float(self.K[0, 2]), 0.0,
+            0.0, float(self.K[1, 1]), float(self.K[1, 2]), 0.0,
+            0.0, 0.0, 1.0, 0.0,
+        ]
+        self.info_pub.publish(info)
+
+        # 2. Imu
+        q = self.imu_quat_wxyz[i]
+        w = self.imu_ang_vel[i]
+        a = self.imu_lin_acc[i]
+        imu = Imu()
+        imu.header.stamp.sec = sec
+        imu.header.stamp.nanosec = nanosec
+        imu.header.frame_id = "base_link"
+        imu.orientation.w = float(q[0])
+        imu.orientation.x = float(q[1])
+        imu.orientation.y = float(q[2])
+        imu.orientation.z = float(q[3])
+        imu.angular_velocity.x = float(w[0])
+        imu.angular_velocity.y = float(w[1])
+        imu.angular_velocity.z = float(w[2])
+        imu.linear_acceleration.x = float(a[0])
+        imu.linear_acceleration.y = float(a[1])
+        imu.linear_acceleration.z = float(a[2])
+        self.imu_pub.publish(imu)
+
+        # 3. Depth Image (32FC1 meters)
+        depth_msg = Image()
+        depth_msg.header.stamp.sec = sec
+        depth_msg.header.stamp.nanosec = nanosec
+        depth_msg.header.frame_id = "camera_color_optical_frame"
+        depth_msg.height = self.height
+        depth_msg.width = self.width
+        depth_msg.encoding = "32FC1"
+        depth_msg.is_bigendian = 0
+        depth_msg.step = self.width * 4
+        depth_msg.data = np.ascontiguousarray(self.depths[i], dtype=np.float32).tobytes()
+        self.depth_pub.publish(depth_msg)
+
+        # 4. Optional RGB
+        if self.rgb_pub is not None and self.rgbs is not None:
+            rgb_msg = Image()
+            rgb_msg.header = depth_msg.header
+            rgb_msg.height = self.height
+            rgb_msg.width = self.width
+            rgb_msg.encoding = "rgb8"
+            rgb_msg.is_bigendian = 0
+            rgb_msg.step = self.width * 3
+            rgb_msg.data = np.ascontiguousarray(self.rgbs[i], dtype=np.uint8).tobytes()
+            self.rgb_pub.publish(rgb_msg)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Replay Stage 1 whitelist sensor npz to ROS 2 Humble.")
+    parser.add_argument("--npz", type=Path, required=True, help="Path to exported Stage 1 .npz file")
+    parser.add_argument("--rate", type=float, default=25.0, help="Publish rate in Hz")
+    parser.add_argument("--loop", action="store_true", help="Loop playback for RViz2 inspection")
+    args, ros_args = parser.parse_known_args(argv)
+
+    rclpy.init(args=ros_args)
+    node = SimToRos2BridgeNode(args.npz, args.rate, args.loop)
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

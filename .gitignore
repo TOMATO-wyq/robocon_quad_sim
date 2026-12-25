@@ -7,3 +7,15 @@ third_party/
 
 MUJOCO_LOG.TXT
 reports/latest_run/
+
+# C++ & ROS 2 build artifacts
+cpp/quad_nav_core/build/
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+*.so
+*.a
+*.o
+
+# Generated large ROS 2 replay samples
+reports/stage1_preview/*.npz
