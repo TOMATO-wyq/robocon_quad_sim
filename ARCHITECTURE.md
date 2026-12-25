@@ -29,7 +29,7 @@ IMU 角速度、投影重力、关节反馈、相位、上一动作
 |---|---|
 | inputs/ | 只读比赛场地与两份 ONNX，默认 policy.onnx |
 | third_party/Nazarite-mjlab/ | 固定上游版本。运行时读取 XZ2 的 XML 和 STL，只有对照测试导入原生 Python 仿真模块 |
-| configs/ | 独立维护 XZ2 部署参数和相机参数 |
+| configs/ | 独立维护 XZ2 部署参数和 D435i 深度相机参数（顶板前沿前 12cm/上 4cm/下倾 20° 换算至 `base_link` 为 `(0.2888, 0, 0.1012) m`，`424×240`、`88.8°×58°`、`0.28m` 盲区） |
 | assets/scenes/flat_ground.xml | 独立平地 |
 | quad_sim/scene_manager.py | 用 MjSpec 在内存组合地形、机器人、执行器和相机 |
 | quad_sim/control.py | 线程安全的速度指令、键盘步进和复位请求 |

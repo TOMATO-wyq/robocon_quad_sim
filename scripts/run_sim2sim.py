@@ -13,6 +13,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -33,7 +34,7 @@ from quad_sim.scene_manager import SceneComposer, list_available_scenes, list_te
 from quad_sim.vision import CameraConfig, CameraExtrinsics, ForwardDepthCamera
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="ROBOCON XZ2 四足机器人 MuJoCo Sim2Sim 部署启动器")
     parser.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "sim2sim_xz2.yaml", help="Sim2Sim 配置文件")
     parser.add_argument("--camera-config", type=Path, default=REPO_ROOT / "configs" / "camera_d435i.yaml", help="前向深度相机配置")
@@ -59,13 +60,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cam-width", type=int, default=None, help="覆盖深度相机宽度")
     parser.add_argument("--cam-height", type=int, default=None, help="覆盖深度相机高度")
     parser.add_argument("--cam-fovy", type=float, default=None, help="覆盖深度相机垂直 FOV (度)")
+    parser.add_argument("--cam-min-depth", type=float, default=None, help="覆盖深度相机最小有效测距下限 (m)")
+    parser.add_argument("--cam-mount-x", type=float, default=None, help="覆盖相机相对机身前向安装位置 x (m)")
+    parser.add_argument("--cam-mount-y", type=float, default=None, help="覆盖相机相对机身左向安装位置 y (m)")
     parser.add_argument("--cam-mount-z", type=float, default=None, help="覆盖相机相对机身安装高度 z (m)")
-    parser.add_argument("--cam-pitch", type=float, default=None, help="覆盖相机向下俯仰角 (度)")
+    parser.add_argument("--cam-roll", type=float, default=None, help="覆盖相机横滚角 roll (度)")
+    parser.add_argument("--cam-pitch", type=float, default=None, help="覆盖相机向下俯仰角 pitch_down (度)")
+    parser.add_argument("--cam-yaw", type=float, default=None, help="覆盖相机偏航角 yaw (度)")
     parser.add_argument("--no-camera", action="store_true", help="关闭相机及离屏渲染")
     parser.add_argument("--show-depth", action="store_true", help="交互模式下同时打开深度伪彩色实时预览窗口")
     parser.add_argument("--scene-only", action="store_true", help="仅加载场地与前向深度相机模块")
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "reports" / "latest_run", help="无头运行输出目录")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.no_camera and (args.scene_only or args.show_depth):
         parser.error("--no-camera 与 --scene-only、--show-depth 不可同时使用")
     if not np.isfinite(args.duration) or args.duration < 0:
@@ -76,20 +82,24 @@ def parse_args() -> argparse.Namespace:
 def build_camera_config(args: argparse.Namespace) -> CameraConfig:
     cam_cfg = CameraConfig.from_yaml(args.camera_config)
     pos = list(cam_cfg.extrinsics.mount_pos_body_m)
+    if args.cam_mount_x is not None:
+        pos[0] = float(args.cam_mount_x)
+    if args.cam_mount_y is not None:
+        pos[1] = float(args.cam_mount_y)
     if args.cam_mount_z is not None:
         pos[2] = float(args.cam_mount_z)
     ext = CameraExtrinsics(
         mount_pos_body_m=(pos[0], pos[1], pos[2]),
-        roll_deg=cam_cfg.extrinsics.roll_deg,
+        roll_deg=float(args.cam_roll) if args.cam_roll is not None else cam_cfg.extrinsics.roll_deg,
         pitch_down_deg=float(args.cam_pitch) if args.cam_pitch is not None else cam_cfg.extrinsics.pitch_down_deg,
-        yaw_deg=cam_cfg.extrinsics.yaw_deg,
+        yaw_deg=float(args.cam_yaw) if args.cam_yaw is not None else cam_cfg.extrinsics.yaw_deg,
     )
     return CameraConfig(
         name=cam_cfg.name,
         width=int(args.cam_width) if args.cam_width is not None else cam_cfg.width,
         height=int(args.cam_height) if args.cam_height is not None else cam_cfg.height,
         fovy_deg=float(args.cam_fovy) if args.cam_fovy is not None else cam_cfg.fovy_deg,
-        min_depth_m=cam_cfg.min_depth_m,
+        min_depth_m=float(args.cam_min_depth) if args.cam_min_depth is not None else cam_cfg.min_depth_m,
         max_depth_m=cam_cfg.max_depth_m,
         fps=cam_cfg.fps,
         extrinsics=ext,

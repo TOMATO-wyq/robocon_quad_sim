@@ -22,8 +22,8 @@ RGB-D 预览和终端不接收遥控，切换窗口不会清零已有指令。�
 ./run_sim.sh --headless --duration 10 --vx 0.4 --onnx inputs/xz2_him.onnx
 # 无机器人场地预览，可单独使用
 ./run_sim.sh --scene-only --scene stairs --cam-width 64 --cam-height 64
-# 独立调整视觉参数
-./run_sim.sh --headless --scene flat --obstacles ramp,stairs --cam-pitch 30 --cam-mount-z 0.09 --cam-fovy 65
+# 独立调整视觉与外参（默认已对齐 XZ2 实机 D435i：424×240、88.8°×58°、0.28m 盲区、顶板前沿前12cm/上4cm/下倾20°）
+./run_sim.sh --headless --scene flat --obstacles ramp,stairs --cam-mount-x 0.2888 --cam-mount-y 0.0 --cam-mount-z 0.1012 --cam-roll 0 --cam-pitch 20 --cam-yaw 0 --cam-fovy 58 --cam-min-depth 0.28
 ```
 
 无头默认 6 个仿真秒，时长四舍五入至控制周期，至少 1 步。默认写入 `reports/latest_run/`，可用 `--output-dir` 分开各次结果。闭环生成 run_summary.json，有图像时保存最后一帧 headless_rgbd_last.png。纯场地模式保存 RGB-D 和机身系点云。用 `./run_sim.sh --help` 查看全部参数。

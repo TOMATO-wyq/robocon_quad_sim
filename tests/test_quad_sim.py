@@ -23,7 +23,7 @@ import pytest
 import yaml
 
 from scripts.analyze_inputs import extract_xz2_literals
-from scripts.run_sim2sim import make_runner
+from scripts.run_sim2sim import build_camera_config, make_runner, parse_args
 from quad_sim.control import KeyboardTeleop, MotionController
 from quad_sim.policy import (
     XZ2_EXACT_ACTION_OFFSET,
@@ -38,6 +38,7 @@ from quad_sim.scene_manager import DEFAULT_XZ2_XML, SceneComposer, list_availabl
 from quad_sim.vision import (
     CameraConfig,
     CameraExtrinsics,
+    CameraIntrinsics,
     ForwardDepthCamera,
     GroundTruthEvaluator,
 )
@@ -385,3 +386,177 @@ def test_phase_threshold_and_running_clock():
     np.testing.assert_array_equal(phase.current_obs([.06, 0., .06]), [0., 0.])
     np.testing.assert_allclose(phase.current_obs([.1, 0., 0.]), [1., 0.], atol=1e-7)
     np.testing.assert_allclose(phase.current_obs([.08, .08, 0.]), [1., 0.], atol=1e-7)
+
+
+def test_d435i_default_config_and_yaml_alignment() -> None:
+    yaml_cfg = CameraConfig.from_yaml(REPO_ROOT / "configs" / "camera_d435i.yaml")
+    default_cfg = CameraConfig()
+    assert yaml_cfg == default_cfg
+    assert yaml_cfg.width == 424
+    assert yaml_cfg.height == 240
+    assert yaml_cfg.fovy_deg == pytest.approx(58.0)
+    assert yaml_cfg.min_depth_m == pytest.approx(0.28)
+    assert yaml_cfg.max_depth_m == pytest.approx(3.50)
+    assert yaml_cfg.fps == pytest.approx(25.0)
+    assert yaml_cfg.extrinsics.mount_pos_body_m == pytest.approx((0.2888, 0.0, 0.1012), abs=1e-6)
+    assert yaml_cfg.extrinsics.roll_deg == pytest.approx(0.0)
+    assert yaml_cfg.extrinsics.pitch_down_deg == pytest.approx(20.0)
+    assert yaml_cfg.extrinsics.yaw_deg == pytest.approx(0.0)
+
+    intr = CameraIntrinsics.from_fovy(yaml_cfg.width, yaml_cfg.height, yaml_cfg.fovy_deg)
+    assert 87.0 <= intr.fovx_deg <= 89.0
+    assert intr.fovx_deg == pytest.approx(88.80, abs=0.05)
+
+    # 校验外参相对 xz2.xml base_link_collision 顶板前沿 (x_max, z_max) 精确叠加 (+0.12, 0, +0.04) m
+    res = SceneComposer().compose("flat", robot_xml_path=DEFAULT_XZ2_XML)
+    m = res.mj_model
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    base_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "base_link")
+    gid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "base_link_collision")
+    sx, sy, sz = m.geom_size[gid]
+    corners = np.array([[dx * sx, dy * sy, dz * sz] for dx in (-1, 1) for dy in (-1, 1) for dz in (-1, 1)])
+    corners_w = corners @ d.geom_xmat[gid].reshape(3, 3).T + d.geom_xpos[gid]
+    corners_b = (corners_w - d.xpos[base_id]) @ d.xmat[base_id].reshape(3, 3)
+    x_top_front = float(corners_b[:, 0].max())
+    z_top_front = float(corners_b[:, 2].max())
+    assert yaml_cfg.extrinsics.mount_pos_body_m[0] == pytest.approx(x_top_front + 0.12, abs=1e-4)
+    assert yaml_cfg.extrinsics.mount_pos_body_m[2] == pytest.approx(z_top_front + 0.04, abs=1e-4)
+
+
+def test_d435i_zero_self_occlusion_standing_and_walking() -> None:
+    cam_cfg = CameraConfig.from_yaml(REPO_ROOT / "configs" / "camera_d435i.yaml")
+    sim = MuJoCoSim2SimRunner(onnx_path=POLICY_ONNX, scene="flat", camera_cfg=cam_cfg)
+    try:
+        m = sim.model
+        ground_gid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "ground")
+        base_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, sim.base_body_name)
+        intr = sim.camera.intrinsics
+        ext = cam_cfg.extrinsics
+
+        us = np.linspace(0, cam_cfg.width - 1, 24, dtype=int)
+        vs = np.linspace(0, cam_cfg.height - 1, 16, dtype=int)
+        ug, vg = np.meshgrid(us, vs)
+        dirs_opt = np.stack(
+            [(ug - intr.cx) / intr.fx, (vg - intr.cy) / intr.fy, np.ones_like(ug, dtype=np.float64)],
+            axis=-1,
+        ).reshape(-1, 3)
+        dirs_opt /= np.linalg.norm(dirs_opt, axis=-1, keepdims=True)
+        dirs_body = dirs_opt @ ext.R_body_optical.T
+        pos_body = np.asarray(ext.mount_pos_body_m, dtype=np.float64)
+
+        gg_vis = np.array([1, 1, 1, 0, 0, 0], dtype=np.uint8)
+        gg_col = np.array([1, 0, 0, 1, 0, 0], dtype=np.uint8)
+        geomid_out = np.zeros(1, dtype=np.int32)
+
+        def assert_no_self_occlusion(telem) -> None:
+            sd = sim.sensor_data
+            R_wb = sd.xmat[base_id].reshape(3, 3)
+            p_wb = sd.xpos[base_id]
+            cam_w = p_wb + R_wb @ pos_body
+            dirs_w = dirs_body @ R_wb.T
+            for dw in dirs_w:
+                dv = mujoco.mj_ray(m, sd, cam_w, dw, gg_vis, 1, -1, geomid_out)
+                assert dv < 0 or geomid_out[0] == ground_gid, f"视觉网格发生自遮挡 geom={geomid_out[0]}"
+                dc = mujoco.mj_ray(m, sd, cam_w, dw, gg_col, 1, -1, geomid_out)
+                assert dc < 0 or geomid_out[0] == ground_gid, f"碰撞体发生自遮挡 geom={geomid_out[0]}"
+            frame = telem.camera_frame
+            assert frame is not None
+            pts_body = sim.camera.depth_to_pointcloud(frame, target_frame="body", stride=2)
+            assert pts_body.shape[0] > 1000
+            z_world = pts_body @ R_wb[2] + p_wb[2]
+            assert float(np.max(np.abs(z_world))) < 1e-3
+
+        # 1. 稳态静立检查 (1.0s 后)
+        sim.set_command(0.0, 0.0, 0.0)
+        for step in range(50):
+            telem = sim.step_control(capture_camera_override=(step == 49))
+        assert_no_self_occlusion(telem)
+
+        # 2. 行走步态全周期检查 (vx=0.5 m/s，预热 0.6s 后每 5 步抽检覆盖完整 0.6s 步态周期)
+        sim.set_command(0.5, 0.0, 0.0)
+        for _ in range(30):
+            sim.step_control(capture_camera_override=False)
+        for step in range(30):
+            check_now = (step % 5 == 0)
+            telem = sim.step_control(capture_camera_override=check_now)
+            if check_now:
+                assert_no_self_occlusion(telem)
+    finally:
+        sim.close()
+
+
+def test_d435i_near_blind_zone_masking() -> None:
+    xml = """
+    <mujoco model="d435i_blind_zone_test">
+      <statistic center="0 0 0.5" extent="4.0"/>
+      <worldbody>
+        <light pos="0 0 3" dir="0 0 -1"/>
+        <body name="cam_base" pos="0 0 0.5">
+          <camera name="front_depth_cam" pos="0 0 0" fovy="58"/>
+        </body>
+        <!-- 左侧近障：光轴深度 z = 0.20 m (< 0.28 m 盲区)，右侧远障：光轴深度 z = 0.60 m (有效区) -->
+        <geom name="near_wall" type="box" pos="0.21 0.15 0.5" size="0.01 0.14 0.4" rgba="0.8 0.2 0.2 1"/>
+        <geom name="far_wall" type="box" pos="0.61 -0.25 0.5" size="0.01 0.24 0.4" rgba="0.2 0.7 0.3 1"/>
+      </worldbody>
+    </mujoco>
+    """
+    model = mujoco.MjModel.from_xml_string(xml)
+    data = mujoco.MjData(model)
+    cfg = CameraConfig(
+        extrinsics=CameraExtrinsics(mount_pos_body_m=(0.0, 0.0, 0.0), pitch_down_deg=0.0),
+    )
+    assert cfg.min_depth_m == pytest.approx(0.28)
+    cam = ForwardDepthCamera(model, cfg)
+    try:
+        mujoco.mj_forward(model, data)
+        frame = cam.capture(data, step_index=1)
+        h, w = cfg.height, cfg.width
+        cy = h // 2
+        # 左侧像素落于近障 (0.20 m < 0.28 m)，原始深度应准确测得且被屏蔽为 NaN
+        near_roi_raw = frame.depth_raw_m[cy - 10 : cy + 10, int(w * 0.20) : int(w * 0.35)]
+        near_roi_valid = frame.valid_mask[cy - 10 : cy + 10, int(w * 0.20) : int(w * 0.35)]
+        near_roi_depth = frame.depth_m[cy - 10 : cy + 10, int(w * 0.20) : int(w * 0.35)]
+        assert np.allclose(near_roi_raw, 0.20, atol=2e-3)
+        assert not np.any(near_roi_valid)
+        assert np.all(np.isnan(near_roi_depth))
+
+        # 右侧像素落于远障 (0.60 m >= 0.28 m)，应完全有效
+        far_roi_valid = frame.valid_mask[cy - 10 : cy + 10, int(w * 0.65) : int(w * 0.80)]
+        far_roi_depth = frame.depth_m[cy - 10 : cy + 10, int(w * 0.65) : int(w * 0.80)]
+        assert np.all(far_roi_valid)
+        assert np.allclose(far_roi_depth, 0.60, atol=2e-3)
+
+        pts_opt = cam.depth_to_pointcloud(frame, target_frame="optical", stride=2)
+        assert pts_opt.shape[0] > 500
+        assert float(pts_opt[:, 2].min()) >= 0.28 - 1e-6
+        assert np.allclose(pts_opt[:, 2], 0.60, atol=2e-3)
+    finally:
+        cam.close()
+
+
+def test_cli_camera_extrinsics_overrides() -> None:
+    default_args = parse_args([])
+    default_cfg = build_camera_config(default_args)
+    assert default_cfg == CameraConfig.from_yaml(REPO_ROOT / "configs" / "camera_d435i.yaml")
+
+    args = parse_args([
+        "--cam-width", "848",
+        "--cam-height", "480",
+        "--cam-fovy", "57.5",
+        "--cam-min-depth", "0.30",
+        "--cam-mount-x", "0.31",
+        "--cam-mount-y", "-0.02",
+        "--cam-mount-z", "0.12",
+        "--cam-roll", "1.5",
+        "--cam-pitch", "25.0",
+        "--cam-yaw", "-3.0",
+    ])
+    cfg = build_camera_config(args)
+    assert (cfg.width, cfg.height) == (848, 480)
+    assert cfg.fovy_deg == pytest.approx(57.5)
+    assert cfg.min_depth_m == pytest.approx(0.30)
+    assert cfg.extrinsics.mount_pos_body_m == pytest.approx((0.31, -0.02, 0.12))
+    assert cfg.extrinsics.roll_deg == pytest.approx(1.5)
+    assert cfg.extrinsics.pitch_down_deg == pytest.approx(25.0)
+    assert cfg.extrinsics.yaw_deg == pytest.approx(-3.0)

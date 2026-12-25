@@ -6,13 +6,13 @@
     "inputs/policy.onnx": "6e5560628a4d5bb48144b9d52b3304f18aac08e9323304bda75165969d00c6cb",
     "inputs/Robocon2027.xml": "369a06d825d12acb16f9c57d3832445f04733ac02f843c6c26282df4d54c0078",
     "configs/sim2sim_xz2.yaml": "2aee82dd943114d2ffeda539964b779c13b67b10a7fc0174808e86a050f3197c",
-    "configs/camera_d435i.yaml": "e51032263df77babd6e5ea8c773a871643525bddcc5202c19c6e119adc3db22a"
+    "configs/camera_d435i.yaml": "c38b5d4a1a4c3f88a83fd5f070677d1cb9b650d2df100dbe7d9b10237983cbc3"
   },
   "scenes": {
     "status": "verified",
     "robocon2027_readonly_sha256_preserved": true,
     "robocon2027_ngeom": 1084,
-    "flat_plane_pointcloud_max_z_error_m": 2.2e-05,
+    "flat_plane_pointcloud_max_z_error_m": 1.9e-05,
     "terrain_extensions": {
       "narrow_bridge": {
         "loaded": true,
@@ -631,7 +631,7 @@
     "reset_first_step_exact": true,
     "physics_warnings_before_reset": 0,
     "camera_frames": 450,
-    "min_valid_fraction": 0.7352213541666667,
+    "min_valid_fraction": 0.6896816037735849,
     "video": "reports/videos/robocon2027_rgbd_preview.mp4"
   }
 }

@@ -104,7 +104,8 @@ def test_scenes_and_vision(logger: logging.Logger) -> dict[str, Any]:
 
     # 保存 C 方案预留 64x64 低分辨率深度预览图与 3D 点云三视图
     if featured_c64 is not None:
-        c64_u8 = np.clip((2.0 - featured_c64) / 1.9 * 255.0, 0, 255).astype(np.uint8)
+        c64_span = max(1e-6, cam_cfg.c_scheme_clip_max_m - cam_cfg.min_depth_m)
+        c64_u8 = np.clip((cam_cfg.c_scheme_clip_max_m - featured_c64) / c64_span * 255.0, 0, 255).astype(np.uint8)
         c64_color = cv2.applyColorMap(c64_u8, cv2.COLORMAP_TURBO)
         c64_big = cv2.resize(c64_color, (256, 256), interpolation=cv2.INTER_NEAREST)
         c64_path = SCREENSHOTS_DIR / "c_scheme_reserved_64x64_depth.png"
@@ -229,7 +230,8 @@ def record_frame(sim, sample, renderer, writer, name):
     frame, gt = sample.camera_frame, sample.gt_eval
     assert frame.step_index == sample.physics_step == sample.imu.step_index == gt.step_index
     assert frame.sim_time_s == gt.sim_time_s == sample.imu.sim_time_s == sample.sim_time_s
-    assert frame.rgb.shape == (240, 320, 3) and frame.depth_m.shape == (240, 320)
+    assert frame.rgb.shape == (240, 424, 3) and frame.depth_m.shape == (240, 424)
+    assert frame.rgb.shape[:2] == (sim.camera_cfg.height, sim.camera_cfg.width)
     assert frame.rgb.dtype == np.uint8 and frame.depth_m.dtype == np.float32
     assert np.isfinite(frame.depth_m[frame.valid_mask]).all() and frame.valid_mask.any()
     cam = mujoco.MjvCamera()
@@ -279,7 +281,9 @@ def test_closed_loop(scene: str, schedule: list, logger: logging.Logger) -> dict
         if recording:
             renderer = mujoco.Renderer(sim.model, height=480, width=640, max_geom=4096)
             stack.callback(renderer.close)
-            writer = stack.enter_context(imageio.get_writer(str(video_path), fps=25, codec="libx264", quality=8))
+            writer = stack.enter_context(
+                imageio.get_writer(str(video_path), fps=25, codec="libx264", quality=8, macro_block_size=8)
+            )
         log = stack.enter_context((REPORTS_DIR / f"{scene}.csv").open("w", newline=""))
         csv_out = csv.writer(log, lineterminator="\n")
         csv_out.writerow(["segment", *COLUMNS])
@@ -332,7 +336,7 @@ def test_closed_loop(scene: str, schedule: list, logger: logging.Logger) -> dict
     if recording:
         with imageio.get_reader(str(video_path)) as reader:
             assert reader.count_frames() == len(valid_ratios)
-            assert reader.get_data(0).shape == (480, 960, 3)
+            assert reader.get_data(0).shape == (480, 640 + camera_cfg.width, 3) == (480, 1064, 3)
     return {
         "segments": segments, "steps_before_reset": expected_step,
         "reset_first_step_exact": True, "physics_warnings_before_reset": 0,

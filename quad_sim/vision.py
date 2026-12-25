@@ -106,11 +106,11 @@ class CameraIntrinsics:
 
 @dataclass(frozen=True)
 class CameraExtrinsics:
-    """相机相对机器人机身的 6-DoF 安装外参。"""
+    """相机相对机器人机身的 6-DoF 安装外参（默认对齐 XZ2 实机 D435i：顶板前沿前 12cm、上 4cm、下倾 20°）。"""
 
-    mount_pos_body_m: tuple[float, float, float] = (0.24, 0.0, 0.06)
+    mount_pos_body_m: tuple[float, float, float] = (0.2888, 0.0, 0.1012)
     roll_deg: float = 0.0
-    pitch_down_deg: float = 22.0
+    pitch_down_deg: float = 20.0
     yaw_deg: float = 0.0
 
     @property
@@ -163,10 +163,10 @@ class CameraExtrinsics:
 @dataclass
 class CameraConfig:
     name: str = "front_depth_cam"
-    width: int = 320
+    width: int = 424
     height: int = 240
     fovy_deg: float = 58.0
-    min_depth_m: float = 0.10
+    min_depth_m: float = 0.28
     max_depth_m: float = 3.50
     fps: float = 25.0
     extrinsics: CameraExtrinsics = field(default_factory=CameraExtrinsics)
@@ -191,19 +191,19 @@ class CameraConfig:
         cam = raw.get("camera", raw)
         ext = cam.get("extrinsics", {})
         c_cfg = cam.get("c_scheme_preview", {})
-        pos = tuple(float(x) for x in ext.get("mount_pos_body_m", [0.24, 0.0, 0.06]))
+        pos = tuple(float(x) for x in ext.get("mount_pos_body_m", [0.2888, 0.0, 0.1012]))
         return cls(
             name=str(cam.get("name", "front_depth_cam")),
-            width=int(cam.get("width", 320)),
+            width=int(cam.get("width", 424)),
             height=int(cam.get("height", 240)),
             fovy_deg=float(cam.get("fovy_deg", 58.0)),
-            min_depth_m=float(cam.get("min_depth_m", 0.10)),
+            min_depth_m=float(cam.get("min_depth_m", 0.28)),
             max_depth_m=float(cam.get("max_depth_m", 3.50)),
             fps=float(cam.get("fps", 25.0)),
             extrinsics=CameraExtrinsics(
                 mount_pos_body_m=(pos[0], pos[1], pos[2]),
                 roll_deg=float(ext.get("roll_deg", 0.0)),
-                pitch_down_deg=float(ext.get("pitch_down_deg", 22.0)),
+                pitch_down_deg=float(ext.get("pitch_down_deg", 20.0)),
                 yaw_deg=float(ext.get("yaw_deg", 0.0)),
             ),
             c_scheme_enabled=bool(c_cfg.get("enabled", True)),
@@ -250,9 +250,9 @@ class ForwardDepthCamera:
         self._renderer = mujoco.Renderer(self.model, height=self.cfg.height, width=self.cfg.width)
 
     def _apply_camera_params_to_model(self) -> None:
-        # MuJoCo 的近远裁剪面以场景 extent 为单位，原比赛场地近面可能超过 0.1 m。
+        # MuJoCo 的近远裁剪面以场景 extent 为单位，近面须足够小（<=0.05 m）以如实渲染盲区内近距障碍并由 min_depth_m 屏蔽。
         vis = self.model.vis
-        vis.map.znear = min(vis.map.znear, self.cfg.min_depth_m * .5 / self.model.stat.extent)
+        vis.map.znear = min(vis.map.znear, min(0.05, self.cfg.min_depth_m * 0.5) / self.model.stat.extent)
         vis.map.zfar = max(vis.map.zfar, self.cfg.max_depth_m * 2 / self.model.stat.extent)
         vis.global_.offwidth = max(vis.global_.offwidth, self.cfg.width)
         vis.global_.offheight = max(vis.global_.offheight, self.cfg.height)

@@ -1,20 +1,30 @@
 # 独立前向深度相机与传感器模块配置（与 RL 控制完全解耦）
-# 本项目自选虚拟针孔相机参数，非实物 D435i 标定。
+# 已按 XZ2 实机 Intel RealSense D435i 安装参数与光学规格对齐：
+# - 实机测量基准：相对 XZ2 机身顶板前沿，前 12cm、上 4cm、下倾 20°
+# - 顶板前沿坐标换算（base_link 局部系，+X 前/+Y 左/+Z 上）：
+#   * xz2.xml `base_link_collision` 前上缘为 (x=+0.1688, z=+0.0612) m
+#     （对应 `visual_base_link.stl` 最前端 x=+0.1688 m 及顶板主平面/mid360 底面 z=+0.0605 m）
+#   * 叠加 (+0.1200, 0.0, +0.0400) m 得 base_link 下光心坐标 (0.2888, 0.0, 0.1012) m
+# - 光学与盲区对齐 D435i 原生 16:9 深度流（标称 87°±3° × 58°±1°）：
+#   * 当前默认 424×240（fovy=58.0° -> fovx=88.80°），兼顾 MuJoCo 离屏渲染帧率与 16:9 视野
+#   * 其他原生 16:9 档位参考：640×360 (MinZ≈0.21m)、848×480 (MinZ≈0.28m)、1280×720 (MinZ≈0.52m)
+#   * 仍为理想针孔模型，未模拟双目测距噪声、空洞、畸变或传输延迟。
 
 camera:
   name: "front_depth_cam"
-  width: 320
+  width: 424
   height: 240
   fovy_deg: 58.0
-  min_depth_m: 0.10
+  min_depth_m: 0.28         # 对齐 D435i 常用最小有效测距盲区 (848×480 档位约 0.28 m)，低于此值置 NaN
   max_depth_m: 3.50
   fps: 25.0                 # 50 Hz 控制频率的整数 1/2 分频，每 2 个控制周期严格同步采集 1 帧
 
   extrinsics:
     # 相对 base_link 原点的安装位置 [x_forward_m, y_left_m, z_up_m]
-    mount_pos_body_m: [0.24, 0.0, 0.06]
+    # = 顶板前沿 (0.1688, 0.0, 0.0612) + 实机安装偏移 (0.12, 0.0, 0.04)
+    mount_pos_body_m: [0.2888, 0.0, 0.1012]
     roll_deg: 0.0
-    pitch_down_deg: 22.0
+    pitch_down_deg: 20.0
     yaw_deg: 0.0
 
   c_scheme_preview:
