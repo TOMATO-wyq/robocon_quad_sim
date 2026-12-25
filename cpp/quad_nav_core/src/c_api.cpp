@@ -7,6 +7,8 @@
 #include "quad_nav_core/depth_projection.hpp"
 #include "quad_nav_core/kinematics.hpp"
 #include "quad_nav_core/leg_odom.hpp"
+#include "quad_nav_core/path_generator.hpp"
+#include "quad_nav_core/path_tracker.hpp"
 #include "quad_nav_core/types.hpp"
 
 struct qnc_validator_t {
@@ -15,6 +17,10 @@ struct qnc_validator_t {
 
 struct qnc_leg_odom_t {
     quad_nav_core::LegOdomEstimator impl;
+};
+
+struct qnc_path_tracker_t {
+    quad_nav_core::PathTracker impl;
 };
 
 namespace {
@@ -94,12 +100,149 @@ void to_c_leg_odom_state(
     out.zupt_active = s.zupt_active ? 1 : 0;
 }
 
+quad_nav_core::LegOdomState from_c_leg_odom_state(const qnc_leg_odom_state_t& c) noexcept {
+    quad_nav_core::LegOdomState s{};
+    s.sim_time_s = c.sim_time_s;
+    s.initialized = (c.initialized != 0);
+    s.health = static_cast<quad_nav_core::LegOdomHealth>(c.health);
+    s.confidence = c.confidence;
+    std::memcpy(s.pos_odom.data(), c.pos_odom, sizeof(double) * 3);
+    std::memcpy(s.quat_odom_body_wxyz.data(), c.quat_odom_body_wxyz, sizeof(double) * 4);
+    std::memcpy(s.vel_odom.data(), c.vel_odom, sizeof(double) * 3);
+    std::memcpy(s.vel_body.data(), c.vel_body, sizeof(double) * 3);
+    std::memcpy(s.ang_vel_body.data(), c.ang_vel_body, sizeof(double) * 3);
+    std::memcpy(s.gyro_bias.data(), c.gyro_bias, sizeof(double) * 3);
+    std::memcpy(s.acc_bias.data(), c.acc_bias, sizeof(double) * 3);
+    std::memcpy(s.pose_cov_6x6.data(), c.pose_cov_6x6, sizeof(double) * 36);
+    std::memcpy(s.twist_cov_6x6.data(), c.twist_cov_6x6, sizeof(double) * 36);
+    std::memcpy(s.stance_prob.data(), c.stance_prob, sizeof(double) * 4);
+    s.active_stance_legs = c.active_stance_legs;
+    s.zupt_active = (c.zupt_active != 0);
+    return s;
+}
+
+quad_nav_core::QuinticSCurveConfig from_c_quintic_config(
+    const qnc_quintic_scurve_config_t& c) noexcept {
+    quad_nav_core::QuinticSCurveConfig cfg{};
+    cfg.start_x = c.start_x;
+    cfg.start_y = c.start_y;
+    cfg.longitudinal_length_m = c.longitudinal_length_m;
+    cfg.lateral_offset_m = c.lateral_offset_m;
+    cfg.frame_yaw_rad = c.frame_yaw_rad;
+    cfg.ds_m = c.ds_m;
+    cfg.nominal_vx_m_s = c.nominal_vx_m_s;
+    cfg.max_lateral_vel_m_s = c.max_lateral_vel_m_s;
+    cfg.keep_heading_aligned_to_frame = (c.keep_heading_aligned_to_frame != 0);
+    cfg.start_heading_rad = c.start_heading_rad;
+    cfg.end_heading_rad = c.end_heading_rad;
+    return cfg;
+}
+
+quad_nav_core::PathTrackerConfig from_c_tracker_config(
+    const qnc_path_tracker_config_t& c) noexcept {
+    quad_nav_core::PathTrackerConfig cfg{};
+    cfg.cruise_speed_m_s = c.cruise_speed_m_s;
+    cfg.min_approach_speed_m_s = c.min_approach_speed_m_s;
+    cfg.decel_m_s2 = c.decel_m_s2;
+    cfg.max_lat_accel_m_s2 = c.max_lat_accel_m_s2;
+    cfg.max_vy_ff_m_s = c.max_vy_ff_m_s;
+    cfg.lookahead_min_m = c.lookahead_min_m;
+    cfg.lookahead_max_m = c.lookahead_max_m;
+    cfg.lookahead_vel_gain_s = c.lookahead_vel_gain_s;
+    cfg.proj_search_window_m = c.proj_search_window_m;
+    cfg.kp_xy = c.kp_xy;
+    cfg.kd_xy = c.kd_xy;
+    cfg.ki_xy = c.ki_xy;
+    cfg.max_int_xy_m_s = c.max_int_xy_m_s;
+    cfg.kp_yaw = c.kp_yaw;
+    cfg.kd_yaw = c.kd_yaw;
+    cfg.ki_yaw = c.ki_yaw;
+    cfg.max_int_yaw_rad_s = c.max_int_yaw_rad_s;
+    cfg.vx_bias_comp_m_s = c.vx_bias_comp_m_s;
+    cfg.vy_bias_comp_m_s = c.vy_bias_comp_m_s;
+    cfg.wz_bias_comp_rad_s = c.wz_bias_comp_rad_s;
+    cfg.min_active_cmd_norm = c.min_active_cmd_norm;
+    cfg.max_vx_fwd_m_s = c.max_vx_fwd_m_s;
+    cfg.max_vx_bwd_m_s = c.max_vx_bwd_m_s;
+    cfg.max_vy_m_s = c.max_vy_m_s;
+    cfg.max_wz_rad_s = c.max_wz_rad_s;
+    cfg.max_ax_m_s2 = c.max_ax_m_s2;
+    cfg.max_ay_m_s2 = c.max_ay_m_s2;
+    cfg.max_awz_rad_s2 = c.max_awz_rad_s2;
+    cfg.goal_pos_tol_m = c.goal_pos_tol_m;
+    cfg.goal_yaw_tol_rad = c.goal_yaw_tol_rad;
+    cfg.brake_lead_time_s = c.brake_lead_time_s;
+    cfg.min_confidence = c.min_confidence;
+    cfg.odom_timeout_s = c.odom_timeout_s;
+    cfg.max_dt_s = c.max_dt_s;
+    cfg.max_tilt_slow_rad = c.max_tilt_slow_rad;
+    cfg.max_tilt_stop_rad = c.max_tilt_stop_rad;
+    return cfg;
+}
+
+void to_c_tracker_output(
+    const quad_nav_core::TrackerOutput& s,
+    qnc_tracker_output_t& out) noexcept {
+    out.struct_size = static_cast<uint32_t>(sizeof(qnc_tracker_output_t));
+    out.vx_cmd = s.vx_cmd;
+    out.vy_cmd = s.vy_cmd;
+    out.wz_cmd = s.wz_cmd;
+    out.reached = s.reached ? 1 : 0;
+    out.saturated = s.saturated ? 1 : 0;
+    out.tracker_status = static_cast<int32_t>(s.tracker_status);
+    out.s_proj = s.s_proj;
+    out.s_remaining = s.s_remaining;
+    out.cross_track_error_m = s.cross_track_error_m;
+    out.heading_error_rad = s.heading_error_rad;
+    out.dist_to_goal_m = s.dist_to_goal_m;
+    out.ref_x = s.ref_x;
+    out.ref_y = s.ref_y;
+    out.ref_heading_rad = s.ref_heading_rad;
+    out.ref_speed_m_s = s.ref_speed_m_s;
+}
+
+int32_t copy_path_to_c_buffer(
+    const quad_nav_core::Path2D& path,
+    qnc_path_point_2d_t* out_pts,
+    uint64_t capacity,
+    uint64_t* out_count,
+    double* out_total_length) noexcept {
+    const uint64_t n = static_cast<uint64_t>(path.points.size());
+    if (out_count != nullptr) {
+        *out_count = n;
+    }
+    if (out_total_length != nullptr) {
+        *out_total_length = path.total_length;
+    }
+    if (out_pts == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kOk);
+    }
+    if (capacity < n) {
+        return static_cast<int32_t>(quad_nav_core::Status::kOutputBufferTooSmall);
+    }
+    for (std::size_t i = 0; i < path.points.size(); ++i) {
+        out_pts[i].struct_size = static_cast<uint32_t>(sizeof(qnc_path_point_2d_t));
+        out_pts[i].x = path.points[i].x;
+        out_pts[i].y = path.points[i].y;
+        out_pts[i].s = path.points[i].s;
+        out_pts[i].tangent_yaw = path.points[i].tangent_yaw;
+        out_pts[i].heading_yaw = path.points[i].heading_yaw;
+        out_pts[i].curvature = path.points[i].curvature;
+    }
+    return static_cast<int32_t>(quad_nav_core::Status::kOk);
+}
+
 }  // namespace
 
 extern "C" {
 
 const char* qnc_status_to_string(int32_t status) {
     return quad_nav_core::status_to_string(static_cast<quad_nav_core::Status>(status));
+}
+
+const char* qnc_tracker_status_to_string(int32_t tracker_status) {
+    return quad_nav_core::tracker_status_to_string(
+        static_cast<quad_nav_core::TrackerStatus>(tracker_status));
 }
 
 uint32_t quad_nav_abi_version(void) {
@@ -124,6 +267,22 @@ size_t quad_nav_leg_odom_config_size(void) {
 
 size_t quad_nav_leg_odom_state_size(void) {
     return sizeof(qnc_leg_odom_state_t);
+}
+
+size_t quad_nav_path_point_2d_size(void) {
+    return sizeof(qnc_path_point_2d_t);
+}
+
+size_t quad_nav_quintic_scurve_config_size(void) {
+    return sizeof(qnc_quintic_scurve_config_t);
+}
+
+size_t quad_nav_path_tracker_config_size(void) {
+    return sizeof(qnc_path_tracker_config_t);
+}
+
+size_t quad_nav_tracker_output_size(void) {
+    return sizeof(qnc_tracker_output_t);
 }
 
 void qnc_default_pointcloud_config(qnc_pointcloud_config_t* out_cfg) {
@@ -507,6 +666,247 @@ int32_t qnc_leg_odom_get_state(
     }
     to_c_leg_odom_state(odom->impl.state(), *out_state);
     return static_cast<int32_t>(quad_nav_core::Status::kOk);
+}
+
+void qnc_default_quintic_scurve_config(qnc_quintic_scurve_config_t* out_cfg) {
+    if (out_cfg == nullptr) {
+        return;
+    }
+    const quad_nav_core::QuinticSCurveConfig def{};
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_quintic_scurve_config_t));
+    out_cfg->start_x = def.start_x;
+    out_cfg->start_y = def.start_y;
+    out_cfg->longitudinal_length_m = def.longitudinal_length_m;
+    out_cfg->lateral_offset_m = def.lateral_offset_m;
+    out_cfg->frame_yaw_rad = def.frame_yaw_rad;
+    out_cfg->ds_m = def.ds_m;
+    out_cfg->nominal_vx_m_s = def.nominal_vx_m_s;
+    out_cfg->max_lateral_vel_m_s = def.max_lateral_vel_m_s;
+    out_cfg->keep_heading_aligned_to_frame = def.keep_heading_aligned_to_frame ? 1 : 0;
+    out_cfg->start_heading_rad = def.start_heading_rad;
+    out_cfg->end_heading_rad = def.end_heading_rad;
+}
+
+double qnc_compute_quintic_scurve_peak_vy(
+    double longitudinal_length_m,
+    double lateral_offset_m,
+    double nominal_vx_m_s) {
+    return quad_nav_core::compute_quintic_scurve_peak_vy(
+        longitudinal_length_m, lateral_offset_m, nominal_vx_m_s);
+}
+
+int32_t qnc_generate_straight_path(
+    double x0,
+    double y0,
+    double x1,
+    double y1,
+    double ds_m,
+    int32_t use_custom_heading,
+    double start_heading_rad,
+    double end_heading_rad,
+    qnc_path_point_2d_t* out_pts,
+    uint64_t capacity,
+    uint64_t* out_count,
+    double* out_total_length) {
+    if (out_count == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    quad_nav_core::Path2D path{};
+    const auto st = quad_nav_core::generate_straight_path(
+        Eigen::Vector2d(x0, y0),
+        Eigen::Vector2d(x1, y1),
+        ds_m,
+        path,
+        use_custom_heading != 0,
+        start_heading_rad,
+        end_heading_rad);
+    if (st != quad_nav_core::Status::kOk) {
+        return static_cast<int32_t>(st);
+    }
+    return copy_path_to_c_buffer(path, out_pts, capacity, out_count, out_total_length);
+}
+
+int32_t qnc_generate_quintic_scurve_path(
+    const qnc_quintic_scurve_config_t* cfg,
+    qnc_path_point_2d_t* out_pts,
+    uint64_t capacity,
+    uint64_t* out_count,
+    double* out_total_length) {
+    if (cfg == nullptr || out_count == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_quintic_scurve_config_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    quad_nav_core::Path2D path{};
+    const auto st = quad_nav_core::generate_quintic_scurve_path(
+        from_c_quintic_config(*cfg), path);
+    if (st != quad_nav_core::Status::kOk) {
+        return static_cast<int32_t>(st);
+    }
+    return copy_path_to_c_buffer(path, out_pts, capacity, out_count, out_total_length);
+}
+
+int32_t qnc_generate_catmull_rom_path(
+    const double* waypoints_xy,
+    uint64_t num_waypoints,
+    double ds_m,
+    int32_t heading_follow_tangent,
+    double fixed_heading_rad,
+    double alpha,
+    qnc_path_point_2d_t* out_pts,
+    uint64_t capacity,
+    uint64_t* out_count,
+    double* out_total_length) {
+    if (waypoints_xy == nullptr || out_count == nullptr || num_waypoints < 2 || num_waypoints > 100000ULL) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    std::vector<Eigen::Vector2d> wps;
+    wps.reserve(static_cast<std::size_t>(num_waypoints));
+    for (uint64_t i = 0; i < num_waypoints; ++i) {
+        wps.emplace_back(waypoints_xy[2 * i], waypoints_xy[2 * i + 1]);
+    }
+    quad_nav_core::Path2D path{};
+    const auto st = quad_nav_core::generate_catmull_rom_path(
+        wps, ds_m, path, heading_follow_tangent != 0, fixed_heading_rad, alpha);
+    if (st != quad_nav_core::Status::kOk) {
+        return static_cast<int32_t>(st);
+    }
+    return copy_path_to_c_buffer(path, out_pts, capacity, out_count, out_total_length);
+}
+
+void qnc_default_path_tracker_config(qnc_path_tracker_config_t* out_cfg) {
+    if (out_cfg == nullptr) {
+        return;
+    }
+    const quad_nav_core::PathTrackerConfig def{};
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_path_tracker_config_t));
+    out_cfg->cruise_speed_m_s = def.cruise_speed_m_s;
+    out_cfg->min_approach_speed_m_s = def.min_approach_speed_m_s;
+    out_cfg->decel_m_s2 = def.decel_m_s2;
+    out_cfg->max_lat_accel_m_s2 = def.max_lat_accel_m_s2;
+    out_cfg->max_vy_ff_m_s = def.max_vy_ff_m_s;
+    out_cfg->lookahead_min_m = def.lookahead_min_m;
+    out_cfg->lookahead_max_m = def.lookahead_max_m;
+    out_cfg->lookahead_vel_gain_s = def.lookahead_vel_gain_s;
+    out_cfg->proj_search_window_m = def.proj_search_window_m;
+    out_cfg->kp_xy = def.kp_xy;
+    out_cfg->kd_xy = def.kd_xy;
+    out_cfg->ki_xy = def.ki_xy;
+    out_cfg->max_int_xy_m_s = def.max_int_xy_m_s;
+    out_cfg->kp_yaw = def.kp_yaw;
+    out_cfg->kd_yaw = def.kd_yaw;
+    out_cfg->ki_yaw = def.ki_yaw;
+    out_cfg->max_int_yaw_rad_s = def.max_int_yaw_rad_s;
+    out_cfg->vx_bias_comp_m_s = def.vx_bias_comp_m_s;
+    out_cfg->vy_bias_comp_m_s = def.vy_bias_comp_m_s;
+    out_cfg->wz_bias_comp_rad_s = def.wz_bias_comp_rad_s;
+    out_cfg->min_active_cmd_norm = def.min_active_cmd_norm;
+    out_cfg->max_vx_fwd_m_s = def.max_vx_fwd_m_s;
+    out_cfg->max_vx_bwd_m_s = def.max_vx_bwd_m_s;
+    out_cfg->max_vy_m_s = def.max_vy_m_s;
+    out_cfg->max_wz_rad_s = def.max_wz_rad_s;
+    out_cfg->max_ax_m_s2 = def.max_ax_m_s2;
+    out_cfg->max_ay_m_s2 = def.max_ay_m_s2;
+    out_cfg->max_awz_rad_s2 = def.max_awz_rad_s2;
+    out_cfg->goal_pos_tol_m = def.goal_pos_tol_m;
+    out_cfg->goal_yaw_tol_rad = def.goal_yaw_tol_rad;
+    out_cfg->brake_lead_time_s = def.brake_lead_time_s;
+    out_cfg->min_confidence = def.min_confidence;
+    out_cfg->odom_timeout_s = def.odom_timeout_s;
+    out_cfg->max_dt_s = def.max_dt_s;
+    out_cfg->max_tilt_slow_rad = def.max_tilt_slow_rad;
+    out_cfg->max_tilt_stop_rad = def.max_tilt_stop_rad;
+}
+
+qnc_path_tracker_t* qnc_path_tracker_create(const qnc_path_tracker_config_t* cfg) {
+    if (cfg == nullptr) {
+        return new qnc_path_tracker_t();
+    }
+    if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_path_tracker_config_t))) {
+        return nullptr;
+    }
+    const auto cpp_cfg = from_c_tracker_config(*cfg);
+    if (quad_nav_core::validate_path_tracker_config(cpp_cfg) != quad_nav_core::Status::kOk) {
+        return nullptr;
+    }
+    auto* handle = new qnc_path_tracker_t();
+    handle->impl.configure(cpp_cfg);
+    return handle;
+}
+
+void qnc_path_tracker_destroy(qnc_path_tracker_t* tracker) {
+    delete tracker;
+}
+
+void qnc_path_tracker_reset(qnc_path_tracker_t* tracker) {
+    if (tracker != nullptr) {
+        tracker->impl.reset();
+    }
+}
+
+int32_t qnc_path_tracker_configure(
+    qnc_path_tracker_t* tracker,
+    const qnc_path_tracker_config_t* cfg) {
+    if (tracker == nullptr || cfg == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_path_tracker_config_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    return static_cast<int32_t>(tracker->impl.configure(from_c_tracker_config(*cfg)));
+}
+
+int32_t qnc_path_tracker_set_path(
+    qnc_path_tracker_t* tracker,
+    const qnc_path_point_2d_t* pts,
+    uint64_t count) {
+    if (tracker == nullptr || pts == nullptr || count < 2 || count > 200000ULL) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    quad_nav_core::Path2D path{};
+    path.points.reserve(static_cast<std::size_t>(count));
+    double max_k = 0.0;
+    for (uint64_t i = 0; i < count; ++i) {
+        if (pts[i].struct_size != static_cast<uint32_t>(sizeof(qnc_path_point_2d_t))) {
+            return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+        }
+        quad_nav_core::PathPoint2D p{};
+        p.x = pts[i].x;
+        p.y = pts[i].y;
+        p.s = pts[i].s;
+        p.tangent_yaw = pts[i].tangent_yaw;
+        p.heading_yaw = pts[i].heading_yaw;
+        p.curvature = pts[i].curvature;
+        max_k = std::max(max_k, std::abs(p.curvature));
+        path.points.push_back(p);
+    }
+    path.total_length = path.points.back().s;
+    path.max_abs_curvature = max_k;
+    return static_cast<int32_t>(tracker->impl.set_path(path));
+}
+
+int32_t qnc_path_tracker_track(
+    qnc_path_tracker_t* tracker,
+    const qnc_leg_odom_state_t* odom_state,
+    double dt,
+    double odom_age_s,
+    qnc_tracker_output_t* out_cmd) {
+    if (tracker == nullptr || odom_state == nullptr || out_cmd == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (odom_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_cmd->struct_size != 0U &&
+        out_cmd->struct_size != static_cast<uint32_t>(sizeof(qnc_tracker_output_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    quad_nav_core::TrackerOutput cpp_out{};
+    const auto st = tracker->impl.track(
+        from_c_leg_odom_state(*odom_state), dt, cpp_out, odom_age_s);
+    to_c_tracker_output(cpp_out, *out_cmd);
+    return static_cast<int32_t>(st);
 }
 
 }  // extern "C"

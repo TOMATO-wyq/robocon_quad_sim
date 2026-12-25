@@ -29,15 +29,16 @@
 - [x] 实现基于 IMU 角速度/加速度与无足力支撑腿估计（零接触真值）的纯 C++17 + Eigen 15-DoF ES-EKF 短距本体里程计（`leg_odom.hpp/cpp`），含球足滚动接触修正、ZUPT 静立漂移抑制与悬空失支撑降置信度保护，C ABI 升级至 v3 + `struct_size` 校验
 - [x] ROS 2 Humble C++ 节点 `quad_nav_ros2/leg_odom_node` 直接链接 `cpp/quad_nav_core`，按关节名乱序映射 `/joint_states` + `/imu/data`，发布 `/quad_nav/odom`、`odom -> base_link` 动态 `TF` 与 `/quad_nav/odom_path`（配套 `stage2_odom.rviz`、`STAGE2_ODOM_GUIDE.md` 与 `verify_ros2_stage2.py` 连续 5 次全过）
 - [x] **硬验收门槛**：平地静立 30 s 漂移 `0.364 cm <= 2 cm`；4 类闭环运动（`fwd/lat/turn/diag`，每类 447–549 滑窗）`0.41 m` 平移 P95 `1.06–1.65 cm <= 2 cm` / 航向 P95 `0.032°–0.079° <= 1.5°`，`0.90 m` 平移 P95 `1.93–3.44 cm <= 4 cm` / 航向 P95 `0.039°–0.138° <= 2.0°`；悬空失支撑置信度与协方差保护、动态闭环真值隔离逐字节等价、C++17 单步 `~46 us`、UBSan `ctest` 与 71/71 `pytest` 全过，输出总览图 `reports/stage2_preview/stage2_odom_overview.png`
-- [ ] **独立验收**：交由 Codex（GPT-6.3-Astra）独立复验全部阶段 2 硬门槛（当前：实现与自检全部通过，待 Codex 验收）
+- [ ] **独立验收**：交由 Codex（GPT-6.3-Astra）独立复验全部阶段 2 硬门槛（当前：实现与自检完成，待 Codex 额度重置后独立验收）
 
 ---
 
 ## 阶段 3：C++ 路径生成与 50 Hz 全向速度跟踪控制器
-- [ ] 在 `cpp/quad_nav_core/` 实现局部目标点/样条路径生成器与全向跟踪控制器（输出限幅 `(vx, vy, wz)` 并遵守速度/加速度平滑约束）
-- [ ] 集成姿态安全监护（大俯仰/横滚保护减速与停机回退）
-- [ ] ROS 2 节点订阅局部路径并发布 `/cmd_vel` (`geometry_msgs/Twist`)
-- [ ] **硬验收门槛**：直线/S 弯/原地对准闭环横向误差 `< 0.05 m`、航向对准 `< 3°`，无震荡倾覆，50 Hz 锁步稳定
+- [x] 在 `cpp/quad_nav_core/` 实现通用 `Path2D`、直线段、五次多项式平滑 S 曲线（起终点 1/2 阶导严格为 0 + 解析校验峰值横速约束）与向心 Catmull-Rom 样条路径生成器（`path_generator.hpp/cpp`），以及 50 Hz 全向解耦路径跟踪控制器（`path_tracker.hpp/cpp`，仅消费阶段 2 白名单 `LegOdomState`，含单调前向投影、弯道/终点平滑降速、速度/斜率限幅、小限幅抗饱和积分与 `configs/nav_tracker.yaml` 标定补偿），C ABI 升级至 v4 + 全部结构体 `struct_size` 严格校验
+- [x] 集成安全保护监护（低置信度 / 失支撑健康退化 / odom 超时 / 机身大俯仰横滚角 / `NaN` / `dt <= 0` 立即输出精确零速）
+- [x] ROS 2 Humble C++ 节点 `quad_nav_ros2/path_tracker_node` 直接链接 `cpp/quad_nav_core`，订阅 `/quad_nav/odom` 与 `/quad_nav/path`（严格整数纳秒时间戳与有限性校验），50 Hz 发布 `/quad_nav/cmd_vel`（`geometry_msgs/TwistStamped`，含超时零速急停保护），配套 `stage3_tracking.rviz`、`STAGE3_TRACKING_GUIDE.md` 与 `verify_ros2_stage3.py` 连续 5/5 全过
+- [x] **硬验收门槛**：真实闭环（阶段 2 `LegOdom` + 阶段 3 `PathTracker` 驱动 `policy.onnx`，离线真值按起点对齐打分，全部样本纳入统计）完成 2.0 m 直线 × 30 次与 ±0.20 m 五次多项式 S 弯 × 30 次（横向 P95 `<= 3 cm`、航向 P95 `<= 3.0°`、终点 P95 `<= 5 cm`、30/30 零跌倒），真值隔离逐字节等价、安全保护与 UBSan `ctest`/全量 `pytest`/ROS 2 全过，输出总览图 `reports/stage3_preview/stage3_tracking_overview.png`
+- [ ] **独立验收**：交由 Codex 独立复验全部阶段 3 硬门槛（当前：实现与自检完成，待 Codex 额度重置后独立验收）
 
 ---
 

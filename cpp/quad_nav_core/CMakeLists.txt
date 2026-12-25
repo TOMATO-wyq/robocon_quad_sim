@@ -11,6 +11,8 @@ add_library(quad_nav_core STATIC
     src/depth_projection.cpp
     src/kinematics.cpp
     src/leg_odom.cpp
+    src/path_generator.cpp
+    src/path_tracker.cpp
 )
 
 target_link_libraries(quad_nav_core

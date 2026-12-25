@@ -343,7 +343,7 @@ def test_stage2_truth_isolation_bit_exact_and_ast_guard() -> None:
 def test_stage2_abi_and_fault_rejection() -> None:
     """C ABI 版本与结构体大小校验 + NaN/Inf/负/零/重复/倒退时间戳拒收且不污染内部状态。"""
     lib = get_core_lib()
-    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 3
+    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION and EXPECTED_ABI_VERSION >= 3
     assert int(lib.quad_nav_proprio_packet_size()) == ctypes.sizeof(_QncProprioPacket)
     assert int(lib.quad_nav_leg_odom_config_size()) == ctypes.sizeof(_QncLegOdomConfig)
     assert int(lib.quad_nav_leg_odom_state_size()) == ctypes.sizeof(_QncLegOdomState)

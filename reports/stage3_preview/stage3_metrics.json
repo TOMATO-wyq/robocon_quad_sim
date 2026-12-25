@@ -1,0 +1,240 @@
+{
+  "stage": 3,
+  "checks": {
+    "straight_30x_pass": true,
+    "scurve_30x_pass": true,
+    "truth_isolation_pass": true,
+    "safety_protection_pass": true,
+    "cpp_speed_pass": true,
+    "ros2_status": "PASS",
+    "ros2_pass": true
+  },
+  "thresholds": {
+    "lat_p95_cm": 3.0,
+    "head_p95_deg": 3.0,
+    "endpoint_p95_cm": 5.0,
+    "fall_count": 0
+  },
+  "calibration": {
+    "stand_vel_threshold_norm": 0.1,
+    "cases": [
+      {
+        "name": "fwd_0.15",
+        "axis": "vx",
+        "cmd_vx": 0.15,
+        "cmd_vy": 0.0,
+        "cmd_wz": 0.0,
+        "ss_vx": 0.14487121099560332,
+        "ss_vy": -0.006420153700140071,
+        "ss_wz": 0.009314213496292245,
+        "brake_dist_cm": 2.3073205977214393
+      },
+      {
+        "name": "fwd_0.30",
+        "axis": "vx",
+        "cmd_vx": 0.3,
+        "cmd_vy": 0.0,
+        "cmd_wz": 0.0,
+        "ss_vx": 0.2923839911675163,
+        "ss_vy": 0.0046729485797857824,
+        "ss_wz": 0.009322628622866565,
+        "brake_dist_cm": 2.1441868682282648
+      },
+      {
+        "name": "fwd_0.40",
+        "axis": "vx",
+        "cmd_vx": 0.4,
+        "cmd_vy": 0.0,
+        "cmd_wz": 0.0,
+        "ss_vx": 0.4019524895213799,
+        "ss_vy": 0.006281309783044281,
+        "ss_wz": -0.003433477931268792,
+        "brake_dist_cm": 2.762564220930073
+      },
+      {
+        "name": "fwd_0.50",
+        "axis": "vx",
+        "cmd_vx": 0.5,
+        "cmd_vy": 0.0,
+        "cmd_wz": 0.0,
+        "ss_vx": 0.5087074248262206,
+        "ss_vy": 0.011655960656820048,
+        "ss_wz": 0.000439208717423501,
+        "brake_dist_cm": 4.072503520962321
+      },
+      {
+        "name": "bwd_0.25",
+        "axis": "vx",
+        "cmd_vx": -0.25,
+        "cmd_vy": 0.0,
+        "cmd_wz": 0.0,
+        "ss_vx": -0.1893831372516117,
+        "ss_vy": -0.002674589706049514,
+        "ss_wz": 0.016204203369891368,
+        "brake_dist_cm": 1.4157959773884852
+      },
+      {
+        "name": "bwd_0.40",
+        "axis": "vx",
+        "cmd_vx": -0.4,
+        "cmd_vy": 0.0,
+        "cmd_wz": 0.0,
+        "ss_vx": -0.34229546042231385,
+        "ss_vy": 0.014299431999484498,
+        "ss_wz": 0.021777443002014247,
+        "brake_dist_cm": 0.7179718058398393
+      },
+      {
+        "name": "latL_0.25",
+        "axis": "vy",
+        "cmd_vx": 0.0,
+        "cmd_vy": 0.25,
+        "cmd_wz": 0.0,
+        "ss_vx": 0.010758707299380905,
+        "ss_vy": 0.21173294549473412,
+        "ss_wz": 0.013924084835739115,
+        "brake_dist_cm": 3.1574471638782646
+      },
+      {
+        "name": "latR_0.25",
+        "axis": "vy",
+        "cmd_vx": 0.0,
+        "cmd_vy": -0.25,
+        "cmd_wz": 0.0,
+        "ss_vx": 0.021316467013292928,
+        "ss_vy": -0.21422895722009855,
+        "ss_wz": 0.001807578093714557,
+        "brake_dist_cm": 1.9988125144068385
+      },
+      {
+        "name": "latL_0.35",
+        "axis": "vy",
+        "cmd_vx": 0.0,
+        "cmd_vy": 0.35,
+        "cmd_wz": 0.0,
+        "ss_vx": 0.0015477725435438423,
+        "ss_vy": 0.31307060479557836,
+        "ss_wz": 0.006077128910593195,
+        "brake_dist_cm": 3.729227151913089
+      },
+      {
+        "name": "latR_0.35",
+        "axis": "vy",
+        "cmd_vx": 0.0,
+        "cmd_vy": -0.35,
+        "cmd_wz": 0.0,
+        "ss_vx": 0.021579155343789572,
+        "ss_vy": -0.31276759471605986,
+        "ss_wz": 0.0021473162931610742,
+        "brake_dist_cm": 2.030306567220606
+      },
+      {
+        "name": "yawL_0.30",
+        "axis": "wz",
+        "cmd_vx": 0.0,
+        "cmd_vy": 0.0,
+        "cmd_wz": 0.3,
+        "ss_vx": 0.016719484181754122,
+        "ss_vy": -0.01772910327199888,
+        "ss_wz": 0.27030767574199654,
+        "brake_dist_cm": 2.5133920536706484
+      },
+      {
+        "name": "yawR_0.30",
+        "axis": "wz",
+        "cmd_vx": 0.0,
+        "cmd_vy": 0.0,
+        "cmd_wz": -0.3,
+        "ss_vx": 0.016343638282660052,
+        "ss_vy": -0.0009978000397437507,
+        "ss_wz": -0.24514443577807807,
+        "brake_dist_cm": 2.143564546614957
+      },
+      {
+        "name": "yawL_0.50",
+        "axis": "wz",
+        "cmd_vx": 0.0,
+        "cmd_vy": 0.0,
+        "cmd_wz": 0.5,
+        "ss_vx": 0.0145661646684419,
+        "ss_vy": -0.022147395182721307,
+        "ss_wz": 0.4642149505410425,
+        "brake_dist_cm": 2.2419007328483365
+      },
+      {
+        "name": "yawR_0.50",
+        "axis": "wz",
+        "cmd_vx": 0.0,
+        "cmd_vy": 0.0,
+        "cmd_wz": -0.5,
+        "ss_vx": 0.015007646210436277,
+        "ss_vy": 0.0055078450940178325,
+        "ss_wz": -0.4288366915376005,
+        "brake_dist_cm": 1.9114941498734488
+      },
+      {
+        "name": "deadband_0.09",
+        "axis": "vx",
+        "cmd_vx": 0.09,
+        "cmd_vy": 0.0,
+        "cmd_wz": 0.0,
+        "ss_vx": 0.0005337295123015108,
+        "ss_vy": -3.6000318028746385e-05,
+        "ss_wz": -0.001218884253422922,
+        "brake_dist_cm": 1.9139883379278082
+      }
+    ]
+  },
+  "straight_2m_30x": {
+    "mode": "straight",
+    "num_runs": 30,
+    "reached_count": 30,
+    "fall_count": 0,
+    "lat_p95_cm": 2.274526893774056,
+    "lat_max_cm": 3.7485516975107305,
+    "lat_mean_cm": 0.7590623656074882,
+    "head_p95_deg": 0.9373013157639724,
+    "head_max_deg": 1.081919202896437,
+    "head_mean_deg": 0.5608495720426586,
+    "endpoint_p95_cm": 2.9355280376006943,
+    "endpoint_max_cm": 3.3454361605504577,
+    "endpoint_mean_cm": 2.191943554723726,
+    "odom_end_drift_mean_cm": 2.0721899243255484,
+    "est_endpoint_mean_cm": 0.8577376392099959
+  },
+  "scurve_pm020m_30x": {
+    "mode": "scurve",
+    "num_runs": 30,
+    "reached_count": 30,
+    "fall_count": 0,
+    "lat_p95_cm": 1.5707174500190693,
+    "lat_max_cm": 2.9220750947268384,
+    "lat_mean_cm": 0.5969231170719183,
+    "head_p95_deg": 0.8816201724898719,
+    "head_max_deg": 1.0928356413622424,
+    "head_mean_deg": 0.45973927019749655,
+    "endpoint_p95_cm": 2.2461543688795773,
+    "endpoint_max_cm": 2.448821618890499,
+    "endpoint_mean_cm": 1.497485697590688,
+    "odom_end_drift_mean_cm": 1.5708597775765447,
+    "est_endpoint_mean_cm": 1.0294977506096725
+  },
+  "quintic_scurve_peak_vy_m_s": 0.07125000000000001,
+  "truth_isolation_pass": true,
+  "safety_protection_pass": true,
+  "cpp_latency_1500_steps": {
+    "mean_us": 9.469794516917318,
+    "p99_us": 10.33950480632484,
+    "pass": true
+  },
+  "ros2_verification": {
+    "status": "PASS",
+    "pass": true,
+    "returncode": 0,
+    "detail": "[PASS] ROS 2 Humble path_tracker_node full regression passed | scurve_peak=(vx=0.380, vy=0.127, wz=0.180) | fault_rejection=SAFE | odom_timeout_estop=ZERO | goal_stop=ZERO"
+  },
+  "artifacts": {
+    "overview_png": "/home/tomato/code/robocon_quad_sim/reports/stage3_preview/stage3_tracking_overview.png",
+    "tracker_config_yaml": "/home/tomato/code/robocon_quad_sim/configs/nav_tracker.yaml"
+  }
+}

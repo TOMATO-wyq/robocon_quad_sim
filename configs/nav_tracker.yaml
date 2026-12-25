@@ -1,0 +1,66 @@
+# ROBOCON 阶段 3：XZ2 + inputs/policy.onnx 运动标定与 50 Hz 全向路径跟踪配置
+# 标定来源：MuJoCo 平地真实 policy.onnx 闭环测试（禁止连接真机，零真值控制）
+
+calibration:
+  policy_onnx: "inputs/policy.onnx"
+  stand_vel_threshold_norm: 0.10   # policy.onnx ||cmd||_2 < 0.10 进入站立零相位死区
+  steady_state_response:
+    fwd_vx_0_40: {cmd_vx: 0.40, measured_vx: 0.401, measured_vy_drift: 0.007, measured_wz_drift: -0.007, brake_dist_m: 0.029}
+    fwd_vx_0_50: {cmd_vx: 0.50, measured_vx: 0.505, measured_vy_drift: 0.009, measured_wz_drift: -0.002, brake_dist_m: 0.044}
+    bwd_vx_0_25: {cmd_vx: -0.25, measured_vx: -0.189, measured_vy_drift: -0.003, measured_wz_drift: 0.012, brake_dist_m: 0.014}
+    bwd_vx_0_40: {cmd_vx: -0.40, measured_vx: -0.342, measured_vy_drift: 0.013, measured_wz_drift: 0.019, brake_dist_m: 0.007}
+    lat_left_0_25: {cmd_vy: 0.25, measured_vx_coupling: 0.007, measured_vy: 0.209, brake_dist_m: 0.030}
+    lat_right_0_25: {cmd_vy: -0.25, measured_vx_coupling: 0.020, measured_vy: -0.214, brake_dist_m: 0.021}
+    yaw_left_0_50: {cmd_wz: 0.50, measured_wz: 0.461, brake_dist_m: 0.020}
+    yaw_right_0_50: {cmd_wz: -0.50, measured_wz: -0.434, brake_dist_m: 0.019}
+    creep_vx_0_13: {cmd_vx: 0.13, measured_vx: 0.127, brake_dist_m: 0.024}
+
+tracker:
+  # 参考速度与短前瞻调度（0.38 m/s 兼顾 1:1 速度跟踪与阶段 2 里程计低漂移甜点区）
+  cruise_speed_m_s: 0.38
+  min_approach_speed_m_s: 0.125
+  decel_m_s2: 0.30
+  max_lat_accel_m_s2: 0.30
+  max_vy_ff_m_s: 0.24
+  lookahead_min_m: 0.04
+  lookahead_max_m: 0.09
+  lookahead_vel_gain_s: 0.12
+  proj_search_window_m: 0.80
+
+  # 全向解耦 PD + 小限幅抗饱和积分（饱和/低置信度/超时/换段立即清零）
+  kp_xy: 2.6
+  kd_xy: 0.15
+  ki_xy: 0.45
+  max_int_xy_m_s: 0.08
+
+  kp_yaw: 4.2
+  kd_yaw: 0.15
+  ki_yaw: 0.60
+  max_int_yaw_rad_s: 0.12
+
+  # 针对 policy.onnx 标定结果的轻微侧漂偏置补偿与站立死区抬升
+  vx_bias_comp_m_s: 0.0
+  vy_bias_comp_m_s: -0.005
+  wz_bias_comp_rad_s: 0.0
+  min_active_cmd_norm: 0.115
+
+  # 保守速度限幅与加速度/斜率限幅 (rate limiter)
+  max_vx_fwd_m_s: 0.55
+  max_vx_bwd_m_s: 0.30
+  max_vy_m_s: 0.30
+  max_wz_rad_s: 0.55
+  max_ax_m_s2: 1.20
+  max_ay_m_s2: 1.00
+  max_awz_rad_s2: 1.80
+
+  # 终点位置与航向容差及制动提前量
+  goal_pos_tol_m: 0.022
+  goal_yaw_tol_rad: 0.030
+  brake_lead_time_s: 0.12
+
+  # 安全保护参数（白名单里程计置信度/超时/姿态倾角）
+  min_confidence: 0.25
+  odom_timeout_s: 0.15
+  max_dt_s: 0.25
+  max_tilt_slow_rad: 0.24
+  max_tilt_stop_rad: 0.45

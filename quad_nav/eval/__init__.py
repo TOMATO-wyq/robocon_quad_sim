@@ -7,13 +7,25 @@ from .odom_metrics import (
     quat_wxyz_to_yaw,
     wrap_angle_rad,
 )
+from .tracking_metrics import (
+    BatchTrackingMetrics,
+    SingleRunTrackingResult,
+    aggregate_batch_tracking,
+    align_gt_2d_to_odom_start,
+    evaluate_gt_against_path2d,
+)
 from .truth_logger import TruthLogger, TruthRecord
 
 __all__ = [
+    "BatchTrackingMetrics",
     "RelativeWindowMetrics",
+    "SingleRunTrackingResult",
     "TruthLogger",
     "TruthRecord",
+    "aggregate_batch_tracking",
+    "align_gt_2d_to_odom_start",
     "align_trajectory_to_start",
+    "evaluate_gt_against_path2d",
     "evaluate_relative_windows",
     "quat_wxyz_to_rotmat",
     "quat_wxyz_to_yaw",

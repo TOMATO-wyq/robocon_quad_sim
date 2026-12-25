@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""
+ROS 2 Humble 阶段 3 路径跟踪节点自环回、边界故障与超时急停验收脚本（运行于系统 ROS 2 Python 3.10 环境）。
+
+覆盖验证：
+1. 独立进程组启动/清理 C++ 节点 quad_nav_ros2/path_tracker_node（零残留孤儿进程）；
+2. 启动前等待发布者-订阅者双向匹配完成（消除首帧竞态）；
+3. 无路径/无里程计阶段确认安全发布零速 (0, 0, 0)；
+4. 发布五次多项式平滑 S 弯 (/quad_nav/path, L=2.0m, dy=+0.20m) + 50 Hz 正常 /quad_nav/odom 流：
+   - 核验 /quad_nav/cmd_vel (TwistStamped) 持续输出有限且符合物理方向的全向速度 (vx > 0, 中段 vy > 0, wz 纠偏)；
+   - 核验所有输出严格遵守速度限幅与有限性；
+   - 核验到达终点容差内输出精确零速 (0, 0, 0)；
+5. 非法/乱序消息拦截（节点存活不崩溃、不污染状态、不泄漏 NaN/Inf）：
+   - Odometry: 负秒、零戳 (0,0)、重复时间戳、倒退时间戳、NaN 位姿/速度、零四元数、负协方差；
+   - Path: 空路径、单点路径、含 NaN 路径、零长度退化路径、负秒时间戳；
+6. Odom 超时保护（> 0.15 s 停止发送新 odom）：自动回落为精确零速 (0, 0, 0) 急停；
+7. 恢复正常单调 odom 后可干净继续输出跟踪速度。
+"""
+from __future__ import annotations
+
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+
+import rclpy
+from geometry_msgs.msg import PoseStamped, TwistStamped
+from nav_msgs.msg import Odometry, Path as NavPath
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+
+
+def _sec_to_stamp(t_s: float) -> tuple[int, int]:
+    sec = int(t_s)
+    nanosec = int(round((t_s - sec) * 1e9))
+    if nanosec >= 1_000_000_000:
+        sec += 1
+        nanosec -= 1_000_000_000
+    return sec, max(0, nanosec)
+
+
+def _yaw_to_quat_wxyz(yaw: float) -> tuple[float, float, float, float]:
+    return (math.cos(0.5 * yaw), 0.0, 0.0, math.sin(0.5 * yaw))
+
+
+def _is_zero_cmd(msg: TwistStamped) -> bool:
+    t = msg.twist
+    return (
+        abs(t.linear.x) < 1e-12
+        and abs(t.linear.y) < 1e-12
+        and abs(t.linear.z) < 1e-12
+        and abs(t.angular.x) < 1e-12
+        and abs(t.angular.y) < 1e-12
+        and abs(t.angular.z) < 1e-12
+    )
+
+
+def _is_finite_cmd(msg: TwistStamped) -> bool:
+    t = msg.twist
+    vals = (t.linear.x, t.linear.y, t.linear.z, t.angular.x, t.angular.y, t.angular.z)
+    return all(math.isfinite(v) for v in vals)
+
+
+class Stage3LoopbackVerifier(Node):
+    def __init__(self) -> None:
+        super().__init__("stage3_loopback_verifier")
+        reliable_qos = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+        self.odom_pub = self.create_publisher(Odometry, "/quad_nav/odom", reliable_qos)
+        self.path_pub = self.create_publisher(NavPath, "/quad_nav/path", reliable_qos)
+        self.cmds: list[TwistStamped] = []
+        self.create_subscription(TwistStamped, "/quad_nav/cmd_vel", self._on_cmd, reliable_qos)
+
+    def _on_cmd(self, msg: TwistStamped) -> None:
+        self.cmds.append(msg)
+
+    def spin_wait(self, duration_s: float) -> None:
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < duration_s:
+            rclpy.spin_once(self, timeout_sec=0.005)
+
+    def publish_odom(
+        self,
+        sec: int,
+        nanosec: int,
+        x: float,
+        y: float,
+        yaw: float,
+        vx_body: float = 0.0,
+        vy_body: float = 0.0,
+        wz_body: float = 0.0,
+        *,
+        quat_override: tuple[float, float, float, float] | None = None,
+        pos_var: float = 0.001,
+    ) -> None:
+        msg = Odometry()
+        msg.header.stamp.sec = int(sec)
+        msg.header.stamp.nanosec = int(nanosec)
+        msg.header.frame_id = "odom"
+        msg.child_frame_id = "base_link"
+        msg.pose.pose.position.x = float(x)
+        msg.pose.pose.position.y = float(y)
+        msg.pose.pose.position.z = 0.0
+        qw, qx, qy, qz = quat_override if quat_override is not None else _yaw_to_quat_wxyz(yaw)
+        msg.pose.pose.orientation.w = float(qw)
+        msg.pose.pose.orientation.x = float(qx)
+        msg.pose.pose.orientation.y = float(qy)
+        msg.pose.pose.orientation.z = float(qz)
+        cov = [0.0] * 36
+        cov[0] = float(pos_var)
+        cov[7] = float(pos_var)
+        cov[14] = float(pos_var)
+        cov[35] = 0.001
+        msg.pose.covariance = cov
+        msg.twist.twist.linear.x = float(vx_body)
+        msg.twist.twist.linear.y = float(vy_body)
+        msg.twist.twist.angular.z = float(wz_body)
+        self.odom_pub.publish(msg)
+
+    def publish_scurve_path(self, sec: int, nanosec: int, length: float = 2.0, dy: float = 0.20) -> None:
+        msg = NavPath()
+        msg.header.stamp.sec = int(sec)
+        msg.header.stamp.nanosec = int(nanosec)
+        msg.header.frame_id = "odom"
+        n = 101
+        for i in range(n):
+            u = i / (n - 1)
+            x = u * length
+            y = dy * (10.0 * u**3 - 15.0 * u**4 + 6.0 * u**5)
+            ps = PoseStamped()
+            ps.header = msg.header
+            ps.pose.position.x = x
+            ps.pose.position.y = y
+            ps.pose.position.z = 0.0
+            ps.pose.orientation.w = 1.0  # heading aligned to corridor +X
+            msg.poses.append(ps)
+        self.path_pub.publish(msg)
+
+
+def _terminate_process_group(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=2.0)
+
+
+def main() -> int:
+    rclpy.init()
+    node_proc = subprocess.Popen(
+        [
+            "ros2", "run", "quad_nav_ros2", "path_tracker_node",
+            "--ros-args", "-p", "odom_timeout_sec:=0.15", "-p", "control_rate_hz:=50.0",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    verifier = Stage3LoopbackVerifier()
+    try:
+        # 1. Wait for full bidirectional pub/sub discovery
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 6.0:
+            rclpy.spin_once(verifier, timeout_sec=0.01)
+            if (
+                verifier.odom_pub.get_subscription_count() >= 1
+                and verifier.path_pub.get_subscription_count() >= 1
+                and verifier.count_publishers("/quad_nav/cmd_vel") >= 1
+            ):
+                break
+        assert verifier.odom_pub.get_subscription_count() >= 1, "/quad_nav/odom 订阅未建立"
+        assert verifier.path_pub.get_subscription_count() >= 1, "/quad_nav/path 订阅未建立"
+        assert verifier.count_publishers("/quad_nav/cmd_vel") >= 1, "/quad_nav/cmd_vel 发布者未建立"
+
+        # 2. Before path & odom arrive, node must publish safe zero velocity
+        verifier.cmds.clear()
+        verifier.spin_wait(0.12)
+        assert len(verifier.cmds) >= 2, "无路径/无里程计时未持续发布安全零速"
+        assert all(_is_finite_cmd(c) and _is_zero_cmd(c) for c in verifier.cmds), "无输入阶段泄漏了非零速度"
+
+        # 3. Publish quintic S-curve (+0.20m) and drive odom along the middle of S-curve
+        verifier.publish_scurve_path(1, 0, length=2.0, dy=0.20)
+        verifier.spin_wait(0.05)
+
+        verifier.cmds.clear()
+        t_sim = 1.00
+        # Walk along x = 0.0 -> 1.15 m with small yaw error -0.05 rad to exercise vx, vy, wz
+        for step in range(25):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            x = 0.85 + 0.01 * step  # mid S-curve where tangent slope dy/dx > 0
+            u = x / 2.0
+            y = 0.20 * (10.0 * u**3 - 15.0 * u**4 + 6.0 * u**5) - 0.015  # slightly right of curve -> +vy
+            verifier.publish_odom(sec, nsec, x, y, yaw=-0.04, vx_body=0.25, vy_body=0.02, wz_body=0.0)
+            verifier.spin_wait(0.02)
+
+        assert len(verifier.cmds) >= 10, f"S 弯跟踪输出消息不足: {len(verifier.cmds)}"
+        assert all(_is_finite_cmd(c) for c in verifier.cmds), "跟踪输出含非有限值"
+        max_vx = max(c.twist.linear.x for c in verifier.cmds)
+        max_vy = max(c.twist.linear.y for c in verifier.cmds)
+        max_wz = max(c.twist.angular.z for c in verifier.cmds)
+        assert max_vx > 0.15, f"S 弯中段 vx 响应不足: {max_vx:.4f}"
+        assert max_vy > 0.04, f"S 弯中段全向横移 vy 响应不足: {max_vy:.4f}"
+        assert max_wz > 0.05, f"航向纠偏 wz 响应不足: {max_wz:.4f}"
+        for c in verifier.cmds:
+            assert -0.31 <= c.twist.linear.x <= 0.56
+            assert -0.31 <= c.twist.linear.y <= 0.31
+            assert -0.56 <= c.twist.angular.z <= 0.56
+            assert c.header.frame_id == "base_link"
+
+        # 4. Fault injection (bad odom stamps/NaN/zero quat/bad cov + bad paths)
+        sec_cur, nsec_cur = _sec_to_stamp(t_sim)
+        verifier.publish_odom(sec_cur, nsec_cur, 0.0, 0.0, 0.0)            # duplicate stamp
+        verifier.publish_odom(sec_cur - 1, 0, 0.0, 0.0, 0.0)               # regressing stamp
+        verifier.publish_odom(0, 0, 0.0, 0.0, 0.0)                         # zero stamp
+        verifier.publish_odom(-2, 0, 0.0, 0.0, 0.0)                        # negative sec
+        verifier.publish_odom(sec_cur + 1, 0, float("nan"), 0.0, 0.0)      # NaN pose
+        verifier.publish_odom(sec_cur + 1, 20_000_000, 1.0, 0.0, 0.0, quat_override=(0.0, 0.0, 0.0, 0.0))
+        verifier.publish_odom(sec_cur + 1, 40_000_000, 1.0, 0.0, 0.0, pos_var=-1.0)
+
+        # Malformed paths
+        empty_path = NavPath()
+        empty_path.header.frame_id = "odom"
+        verifier.path_pub.publish(empty_path)
+
+        one_pt_path = NavPath()
+        one_pt_path.header.frame_id = "odom"
+        p0 = PoseStamped()
+        p0.pose.orientation.w = 1.0
+        one_pt_path.poses.append(p0)
+        verifier.path_pub.publish(one_pt_path)
+
+        nan_path = NavPath()
+        nan_path.header.frame_id = "odom"
+        p1 = PoseStamped(); p1.pose.orientation.w = 1.0
+        p2 = PoseStamped(); p2.pose.position.x = float("nan"); p2.pose.orientation.w = 1.0
+        nan_path.poses = [p1, p2]
+        verifier.path_pub.publish(nan_path)
+
+        neg_path = NavPath()
+        neg_path.header.stamp.sec = -1
+        neg_path.poses = [p1, p1]
+        verifier.path_pub.publish(neg_path)
+
+        verifier.spin_wait(0.05)
+        assert node_proc.poll() is None, "非法消息导致 path_tracker_node 崩溃！"
+        assert all(_is_finite_cmd(c) for c in verifier.cmds), "故障注入期间泄漏了非有限指令！"
+
+        # 5. Odom timeout safety stop (> 0.15 s without valid odom -> exact zero velocity!)
+        verifier.spin_wait(0.24)
+        verifier.cmds.clear()
+        verifier.spin_wait(0.10)
+        assert len(verifier.cmds) >= 2, "超时急停阶段未持续发布安全零速"
+        assert all(_is_zero_cmd(c) for c in verifier.cmds), (
+            f"Odom 超时 (>0.15s) 未触发零速急停！最后指令: {verifier.cmds[-1].twist}"
+        )
+
+        # 6. Clean recovery with fresh monotonic odom (mid-path -> active cmd, then at goal -> zero cmd)
+        t_sim += 2.0
+        verifier.cmds.clear()
+        for step in range(8):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom(sec, nsec, 1.30, 0.14, 0.0, vx_body=0.20, vy_body=0.0, wz_body=0.0)
+            verifier.spin_wait(0.02)
+        rec_max_vx = max(c.twist.linear.x for c in verifier.cmds)
+        assert rec_max_vx > 0.05, f"恢复正常 odom 后未重新输出有效跟踪速度: {rec_max_vx:.4f}"
+
+        # Goal arrival check
+        for step in range(6):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom(sec, nsec, 2.00, 0.20, 0.0, vx_body=0.0, vy_body=0.0, wz_body=0.0)
+            verifier.spin_wait(0.02)
+        verifier.cmds.clear()
+        t_sim += 0.02
+        sec, nsec = _sec_to_stamp(t_sim)
+        verifier.publish_odom(sec, nsec, 2.00, 0.20, 0.0, vx_body=0.0, vy_body=0.0, wz_body=0.0)
+        verifier.spin_wait(0.06)
+        assert len(verifier.cmds) >= 1 and all(_is_zero_cmd(c) for c in verifier.cmds), (
+            f"到达终点后未输出精确零速: {verifier.cmds[-1].twist}"
+        )
+
+        print(
+            f"[PASS] ROS 2 Humble path_tracker_node full regression passed | "
+            f"scurve_peak=(vx={max_vx:.3f}, vy={max_vy:.3f}, wz={max_wz:.3f}) | "
+            f"fault_rejection=SAFE | odom_timeout_estop=ZERO | goal_stop=ZERO"
+        )
+        return 0
+    finally:
+        verifier.destroy_node()
+        _terminate_process_group(node_proc)
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

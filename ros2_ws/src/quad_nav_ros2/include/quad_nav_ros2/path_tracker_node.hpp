@@ -1,0 +1,53 @@
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <string>
+
+#include <builtin_interfaces/msg/time.hpp>
+#include <geometry_msgs/msg/twist_stamped.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/path.hpp>
+#include <rclcpp/rclcpp.hpp>
+
+#include "quad_nav_core/leg_odom.hpp"
+#include "quad_nav_core/path_generator.hpp"
+#include "quad_nav_core/path_tracker.hpp"
+
+namespace quad_nav_ros2 {
+
+class PathTrackerNode : public rclcpp::Node {
+public:
+    explicit PathTrackerNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions());
+
+private:
+    void on_odom(const nav_msgs::msg::Odometry::SharedPtr msg);
+    void on_path(const nav_msgs::msg::Path::SharedPtr msg);
+    void on_timer();
+    void publish_cmd(double vx, double vy, double wz);
+
+    std::string odom_frame_id_;
+    std::string base_frame_id_;
+    double control_rate_hz_ = 50.0;
+    double control_dt_s_ = 0.02;
+    double odom_timeout_sec_ = 0.15;
+    double max_pos_var_m2_ = 1.0;
+
+    bool has_valid_odom_ = false;
+    int64_t last_odom_stamp_ns_ = 0;
+    std::chrono::steady_clock::time_point last_odom_rx_steady_{};
+    quad_nav_core::LegOdomState last_odom_state_{};
+
+    bool has_valid_path_ = false;
+    bool has_last_path_stamp_ = false;
+    int64_t last_path_stamp_ns_ = 0;
+
+    quad_nav_core::PathTracker tracker_;
+
+    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+    rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr path_sub_;
+    rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
+    rclcpp::TimerBase::SharedPtr timer_;
+};
+
+}  // namespace quad_nav_ros2

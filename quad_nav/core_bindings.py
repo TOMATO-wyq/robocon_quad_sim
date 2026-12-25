@@ -27,7 +27,7 @@ from .types import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB_PATH = REPO_ROOT / "cpp" / "quad_nav_core" / "build" / "libquad_nav_core_c.so"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_cpp_core.sh"
-EXPECTED_ABI_VERSION = 3
+EXPECTED_ABI_VERSION = 4
 
 
 class _QncPointCloudConfig(ctypes.Structure):
@@ -130,6 +130,98 @@ class _QncLegOdomState(ctypes.Structure):
     ]
 
 
+class _QncPathPoint2D(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("x", ctypes.c_double),
+        ("y", ctypes.c_double),
+        ("s", ctypes.c_double),
+        ("tangent_yaw", ctypes.c_double),
+        ("heading_yaw", ctypes.c_double),
+        ("curvature", ctypes.c_double),
+    ]
+
+
+class _QncQuinticSCurveConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("start_x", ctypes.c_double),
+        ("start_y", ctypes.c_double),
+        ("longitudinal_length_m", ctypes.c_double),
+        ("lateral_offset_m", ctypes.c_double),
+        ("frame_yaw_rad", ctypes.c_double),
+        ("ds_m", ctypes.c_double),
+        ("nominal_vx_m_s", ctypes.c_double),
+        ("max_lateral_vel_m_s", ctypes.c_double),
+        ("keep_heading_aligned_to_frame", ctypes.c_int32),
+        ("start_heading_rad", ctypes.c_double),
+        ("end_heading_rad", ctypes.c_double),
+    ]
+
+
+class _QncPathTrackerConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("cruise_speed_m_s", ctypes.c_double),
+        ("min_approach_speed_m_s", ctypes.c_double),
+        ("decel_m_s2", ctypes.c_double),
+        ("max_lat_accel_m_s2", ctypes.c_double),
+        ("max_vy_ff_m_s", ctypes.c_double),
+        ("lookahead_min_m", ctypes.c_double),
+        ("lookahead_max_m", ctypes.c_double),
+        ("lookahead_vel_gain_s", ctypes.c_double),
+        ("proj_search_window_m", ctypes.c_double),
+        ("kp_xy", ctypes.c_double),
+        ("kd_xy", ctypes.c_double),
+        ("ki_xy", ctypes.c_double),
+        ("max_int_xy_m_s", ctypes.c_double),
+        ("kp_yaw", ctypes.c_double),
+        ("kd_yaw", ctypes.c_double),
+        ("ki_yaw", ctypes.c_double),
+        ("max_int_yaw_rad_s", ctypes.c_double),
+        ("vx_bias_comp_m_s", ctypes.c_double),
+        ("vy_bias_comp_m_s", ctypes.c_double),
+        ("wz_bias_comp_rad_s", ctypes.c_double),
+        ("min_active_cmd_norm", ctypes.c_double),
+        ("max_vx_fwd_m_s", ctypes.c_double),
+        ("max_vx_bwd_m_s", ctypes.c_double),
+        ("max_vy_m_s", ctypes.c_double),
+        ("max_wz_rad_s", ctypes.c_double),
+        ("max_ax_m_s2", ctypes.c_double),
+        ("max_ay_m_s2", ctypes.c_double),
+        ("max_awz_rad_s2", ctypes.c_double),
+        ("goal_pos_tol_m", ctypes.c_double),
+        ("goal_yaw_tol_rad", ctypes.c_double),
+        ("brake_lead_time_s", ctypes.c_double),
+        ("min_confidence", ctypes.c_double),
+        ("odom_timeout_s", ctypes.c_double),
+        ("max_dt_s", ctypes.c_double),
+        ("max_tilt_slow_rad", ctypes.c_double),
+        ("max_tilt_stop_rad", ctypes.c_double),
+    ]
+
+
+class _QncTrackerOutput(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("vx_cmd", ctypes.c_double),
+        ("vy_cmd", ctypes.c_double),
+        ("wz_cmd", ctypes.c_double),
+        ("reached", ctypes.c_int32),
+        ("saturated", ctypes.c_int32),
+        ("tracker_status", ctypes.c_int32),
+        ("s_proj", ctypes.c_double),
+        ("s_remaining", ctypes.c_double),
+        ("cross_track_error_m", ctypes.c_double),
+        ("heading_error_rad", ctypes.c_double),
+        ("dist_to_goal_m", ctypes.c_double),
+        ("ref_x", ctypes.c_double),
+        ("ref_y", ctypes.c_double),
+        ("ref_heading_rad", ctypes.c_double),
+        ("ref_speed_m_s", ctypes.c_double),
+    ]
+
+
 _LIB_CACHE: ctypes.CDLL | None = None
 
 
@@ -168,6 +260,10 @@ def verify_core_abi(lib: ctypes.CDLL) -> None:
         ("quad_nav_proprio_packet_size", "qnc_proprio_packet_t", _QncProprioPacket),
         ("quad_nav_leg_odom_config_size", "qnc_leg_odom_config_t", _QncLegOdomConfig),
         ("quad_nav_leg_odom_state_size", "qnc_leg_odom_state_t", _QncLegOdomState),
+        ("quad_nav_path_point_2d_size", "qnc_path_point_2d_t", _QncPathPoint2D),
+        ("quad_nav_quintic_scurve_config_size", "qnc_quintic_scurve_config_t", _QncQuinticSCurveConfig),
+        ("quad_nav_path_tracker_config_size", "qnc_path_tracker_config_t", _QncPathTrackerConfig),
+        ("quad_nav_tracker_output_size", "qnc_tracker_output_t", _QncTrackerOutput),
     ):
         if not hasattr(lib, sym):
             raise RuntimeError(
@@ -298,6 +394,93 @@ def get_core_lib() -> ctypes.CDLL:
         ctypes.POINTER(_QncLegOdomState),
     ]
     lib.qnc_leg_odom_get_state.restype = ctypes.c_int32
+
+    # Stage 3: Path generation & omnidirectional path tracker C ABI v4
+    lib.qnc_tracker_status_to_string.argtypes = [ctypes.c_int32]
+    lib.qnc_tracker_status_to_string.restype = ctypes.c_char_p
+
+    lib.qnc_default_quintic_scurve_config.argtypes = [ctypes.POINTER(_QncQuinticSCurveConfig)]
+    lib.qnc_default_quintic_scurve_config.restype = None
+
+    lib.qnc_compute_quintic_scurve_peak_vy.argtypes = [
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+    ]
+    lib.qnc_compute_quintic_scurve_peak_vy.restype = ctypes.c_double
+
+    lib.qnc_generate_straight_path.argtypes = [
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_int32,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(_QncPathPoint2D),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.qnc_generate_straight_path.restype = ctypes.c_int32
+
+    lib.qnc_generate_quintic_scurve_path.argtypes = [
+        ctypes.POINTER(_QncQuinticSCurveConfig),
+        ctypes.POINTER(_QncPathPoint2D),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.qnc_generate_quintic_scurve_path.restype = ctypes.c_int32
+
+    lib.qnc_generate_catmull_rom_path.argtypes = [
+        c_double_p,
+        ctypes.c_uint64,
+        ctypes.c_double,
+        ctypes.c_int32,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(_QncPathPoint2D),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.qnc_generate_catmull_rom_path.restype = ctypes.c_int32
+
+    lib.qnc_default_path_tracker_config.argtypes = [ctypes.POINTER(_QncPathTrackerConfig)]
+    lib.qnc_default_path_tracker_config.restype = None
+
+    lib.qnc_path_tracker_create.argtypes = [ctypes.POINTER(_QncPathTrackerConfig)]
+    lib.qnc_path_tracker_create.restype = ctypes.c_void_p
+
+    lib.qnc_path_tracker_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_path_tracker_destroy.restype = None
+
+    lib.qnc_path_tracker_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_path_tracker_reset.restype = None
+
+    lib.qnc_path_tracker_configure.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_QncPathTrackerConfig),
+    ]
+    lib.qnc_path_tracker_configure.restype = ctypes.c_int32
+
+    lib.qnc_path_tracker_set_path.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_QncPathPoint2D),
+        ctypes.c_uint64,
+    ]
+    lib.qnc_path_tracker_set_path.restype = ctypes.c_int32
+
+    lib.qnc_path_tracker_track.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_QncLegOdomState),
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(_QncTrackerOutput),
+    ]
+    lib.qnc_path_tracker_track.restype = ctypes.c_int32
 
     _LIB_CACHE = lib
     return lib

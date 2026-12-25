@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define QUAD_NAV_CORE_ABI_VERSION 3U
+#define QUAD_NAV_CORE_ABI_VERSION 4U
 
 typedef struct qnc_pointcloud_config_t {
     uint32_t struct_size;
@@ -36,6 +36,7 @@ typedef struct qnc_projection_stats_t {
 
 typedef struct qnc_validator_t qnc_validator_t;
 typedef struct qnc_leg_odom_t qnc_leg_odom_t;
+typedef struct qnc_path_tracker_t qnc_path_tracker_t;
 
 typedef struct qnc_proprio_packet_t {
     uint32_t struct_size;
@@ -102,7 +103,92 @@ typedef struct qnc_leg_odom_state_t {
     int32_t zupt_active;
 } qnc_leg_odom_state_t;
 
+typedef struct qnc_path_point_2d_t {
+    uint32_t struct_size;
+    double x;
+    double y;
+    double s;
+    double tangent_yaw;
+    double heading_yaw;
+    double curvature;
+} qnc_path_point_2d_t;
+
+typedef struct qnc_quintic_scurve_config_t {
+    uint32_t struct_size;
+    double start_x;
+    double start_y;
+    double longitudinal_length_m;
+    double lateral_offset_m;
+    double frame_yaw_rad;
+    double ds_m;
+    double nominal_vx_m_s;
+    double max_lateral_vel_m_s;
+    int32_t keep_heading_aligned_to_frame;
+    double start_heading_rad;
+    double end_heading_rad;
+} qnc_quintic_scurve_config_t;
+
+typedef struct qnc_path_tracker_config_t {
+    uint32_t struct_size;
+    double cruise_speed_m_s;
+    double min_approach_speed_m_s;
+    double decel_m_s2;
+    double max_lat_accel_m_s2;
+    double max_vy_ff_m_s;
+    double lookahead_min_m;
+    double lookahead_max_m;
+    double lookahead_vel_gain_s;
+    double proj_search_window_m;
+    double kp_xy;
+    double kd_xy;
+    double ki_xy;
+    double max_int_xy_m_s;
+    double kp_yaw;
+    double kd_yaw;
+    double ki_yaw;
+    double max_int_yaw_rad_s;
+    double vx_bias_comp_m_s;
+    double vy_bias_comp_m_s;
+    double wz_bias_comp_rad_s;
+    double min_active_cmd_norm;
+    double max_vx_fwd_m_s;
+    double max_vx_bwd_m_s;
+    double max_vy_m_s;
+    double max_wz_rad_s;
+    double max_ax_m_s2;
+    double max_ay_m_s2;
+    double max_awz_rad_s2;
+    double goal_pos_tol_m;
+    double goal_yaw_tol_rad;
+    double brake_lead_time_s;
+    double min_confidence;
+    double odom_timeout_s;
+    double max_dt_s;
+    double max_tilt_slow_rad;
+    double max_tilt_stop_rad;
+} qnc_path_tracker_config_t;
+
+typedef struct qnc_tracker_output_t {
+    uint32_t struct_size;
+    double vx_cmd;
+    double vy_cmd;
+    double wz_cmd;
+    int32_t reached;
+    int32_t saturated;
+    int32_t tracker_status;
+    double s_proj;
+    double s_remaining;
+    double cross_track_error_m;
+    double heading_error_rad;
+    double dist_to_goal_m;
+    double ref_x;
+    double ref_y;
+    double ref_heading_rad;
+    double ref_speed_m_s;
+} qnc_tracker_output_t;
+
 const char* qnc_status_to_string(int32_t status);
+const char* qnc_tracker_status_to_string(int32_t tracker_status);
 
 uint32_t quad_nav_abi_version(void);
 size_t quad_nav_projection_config_size(void);
@@ -110,6 +196,10 @@ size_t quad_nav_projection_stats_size(void);
 size_t quad_nav_proprio_packet_size(void);
 size_t quad_nav_leg_odom_config_size(void);
 size_t quad_nav_leg_odom_state_size(void);
+size_t quad_nav_path_point_2d_size(void);
+size_t quad_nav_quintic_scurve_config_size(void);
+size_t quad_nav_path_tracker_config_size(void);
+size_t quad_nav_tracker_output_size(void);
 
 void qnc_default_pointcloud_config(qnc_pointcloud_config_t* out_cfg);
 
@@ -191,6 +281,65 @@ int32_t qnc_leg_odom_update(
 int32_t qnc_leg_odom_get_state(
     const qnc_leg_odom_t* odom,
     qnc_leg_odom_state_t* out_state);
+
+// Stage 3: Geometric Path2D generation & 50 Hz omnidirectional decoupled path tracker
+void qnc_default_quintic_scurve_config(qnc_quintic_scurve_config_t* out_cfg);
+
+double qnc_compute_quintic_scurve_peak_vy(
+    double longitudinal_length_m,
+    double lateral_offset_m,
+    double nominal_vx_m_s);
+
+int32_t qnc_generate_straight_path(
+    double x0,
+    double y0,
+    double x1,
+    double y1,
+    double ds_m,
+    int32_t use_custom_heading,
+    double start_heading_rad,
+    double end_heading_rad,
+    qnc_path_point_2d_t* out_pts,
+    uint64_t capacity,
+    uint64_t* out_count,
+    double* out_total_length);
+
+int32_t qnc_generate_quintic_scurve_path(
+    const qnc_quintic_scurve_config_t* cfg,
+    qnc_path_point_2d_t* out_pts,
+    uint64_t capacity,
+    uint64_t* out_count,
+    double* out_total_length);
+
+int32_t qnc_generate_catmull_rom_path(
+    const double* waypoints_xy,
+    uint64_t num_waypoints,
+    double ds_m,
+    int32_t heading_follow_tangent,
+    double fixed_heading_rad,
+    double alpha,
+    qnc_path_point_2d_t* out_pts,
+    uint64_t capacity,
+    uint64_t* out_count,
+    double* out_total_length);
+
+void qnc_default_path_tracker_config(qnc_path_tracker_config_t* out_cfg);
+qnc_path_tracker_t* qnc_path_tracker_create(const qnc_path_tracker_config_t* cfg);
+void qnc_path_tracker_destroy(qnc_path_tracker_t* tracker);
+void qnc_path_tracker_reset(qnc_path_tracker_t* tracker);
+int32_t qnc_path_tracker_configure(
+    qnc_path_tracker_t* tracker,
+    const qnc_path_tracker_config_t* cfg);
+int32_t qnc_path_tracker_set_path(
+    qnc_path_tracker_t* tracker,
+    const qnc_path_point_2d_t* pts,
+    uint64_t count);
+int32_t qnc_path_tracker_track(
+    qnc_path_tracker_t* tracker,
+    const qnc_leg_odom_state_t* odom_state,
+    double dt,
+    double odom_age_s,
+    qnc_tracker_output_t* out_cmd);
 
 #ifdef __cplusplus
 }

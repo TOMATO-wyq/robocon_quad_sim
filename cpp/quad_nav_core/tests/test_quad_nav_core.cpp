@@ -8,6 +8,8 @@
 #include "quad_nav_core/depth_projection.hpp"
 #include "quad_nav_core/kinematics.hpp"
 #include "quad_nav_core/leg_odom.hpp"
+#include "quad_nav_core/path_generator.hpp"
+#include "quad_nav_core/path_tracker.hpp"
 #include "quad_nav_core/types.hpp"
 
 #ifdef QUAD_NAV_CORE_HAS_C_API
@@ -526,6 +528,217 @@ void test_stage2_leg_odom_static_airborne_and_faults() {
 #endif
 }
 
+void test_stage3_path_generator_and_tracker() {
+    // 1. Straight path generation + invalid input rejection
+    Path2D straight{};
+    check(generate_straight_path(Eigen::Vector2d(0.0, 0.0), Eigen::Vector2d(2.0, 0.0), 0.02, straight) == Status::kOk,
+          "straight path 2m succeeds");
+    check(std::abs(straight.total_length - 2.0) < 1e-12, "straight length == 2.0m");
+    check(straight.points.size() == 101, "straight 2m @ 0.02m has 101 points");
+    check(std::abs(straight.max_abs_curvature) < 1e-12, "straight curvature == 0");
+
+    Path2D bad_path{};
+    check(generate_straight_path(Eigen::Vector2d(0.0, 0.0), Eigen::Vector2d(0.0, 0.0), 0.02, bad_path) != Status::kOk,
+          "zero-length straight path rejected");
+    check(generate_straight_path(
+              Eigen::Vector2d(std::numeric_limits<double>::quiet_NaN(), 0.0),
+              Eigen::Vector2d(1.0, 0.0), 0.02, bad_path) == Status::kNonFiniteValue,
+          "NaN straight path rejected");
+    check(generate_straight_path(Eigen::Vector2d(0.0, 0.0), Eigen::Vector2d(1.0, 0.0), -0.02, bad_path) != Status::kOk,
+          "negative ds rejected");
+
+    // 2. Quintic S-curve: exact 0 endpoint 1st/2nd derivatives, peak vy check, heading alignment
+    QuinticSCurveConfig scfg{};
+    scfg.start_x = 0.0;
+    scfg.start_y = 0.0;
+    scfg.longitudinal_length_m = 2.0;
+    scfg.lateral_offset_m = 0.20;
+    scfg.frame_yaw_rad = 0.35;
+    scfg.ds_m = 0.02;
+    scfg.nominal_vx_m_s = 0.40;
+    scfg.max_lateral_vel_m_s = 0.30;
+    scfg.keep_heading_aligned_to_frame = true;
+
+    const double peak_vy = compute_quintic_scurve_peak_vy(2.0, 0.20, 0.40);
+    check(std::abs(peak_vy - 0.075) < 1e-12, "quintic peak vy == 1.875 * 0.20 * 0.40 / 2.0 == 0.075");
+
+    Path2D scurve{};
+    check(generate_quintic_scurve_path(scfg, scurve) == Status::kOk, "quintic S-curve succeeds");
+    check(scurve.total_length > 2.0 && scurve.total_length < 2.05, "S-curve arc length slightly > 2.0m");
+    check(std::abs(wrap_angle_rad(scurve.points.front().tangent_yaw - scfg.frame_yaw_rad)) < 1e-12,
+          "S-curve start tangent == frame_yaw (1st derivative == 0)");
+    check(std::abs(wrap_angle_rad(scurve.points.back().tangent_yaw - scfg.frame_yaw_rad)) < 1e-12,
+          "S-curve end tangent == frame_yaw (1st derivative == 0)");
+    check(std::abs(scurve.points.front().curvature) < 1e-12, "S-curve start curvature == 0 (2nd deriv == 0)");
+    check(std::abs(scurve.points.back().curvature) < 1e-12, "S-curve end curvature == 0 (2nd deriv == 0)");
+    for (const auto& pt : scurve.points) {
+        check(std::abs(wrap_angle_rad(pt.heading_yaw - scfg.frame_yaw_rad)) < 1e-12,
+              "S-curve default heading stays aligned to corridor frame_yaw");
+    }
+
+    // Reject S-curve violating peak vy constraint
+    QuinticSCurveConfig bad_scfg = scfg;
+    bad_scfg.max_lateral_vel_m_s = 0.05;  // < 0.075
+    check(generate_quintic_scurve_path(bad_scfg, bad_path) == Status::kInvalidArgument,
+          "quintic S-curve exceeding max_lateral_vel_m_s rejected");
+    bad_scfg = scfg;
+    bad_scfg.longitudinal_length_m = 0.0;
+    check(generate_quintic_scurve_path(bad_scfg, bad_path) == Status::kInvalidArgument,
+          "quintic S-curve with non-positive length rejected");
+
+    // 3. Catmull-Rom spline generation + invalid input rejection
+    std::vector<Eigen::Vector2d> wps = {
+        {0.0, 0.0}, {0.8, 0.15}, {1.6, -0.15}, {2.4, 0.0},
+    };
+    Path2D spline{};
+    check(generate_catmull_rom_path(wps, 0.02, spline, true, 0.0, 0.5) == Status::kOk,
+          "Catmull-Rom spline succeeds");
+    check(spline.total_length > 2.4, "Catmull-Rom spline length > chord");
+    check((Eigen::Vector2d(spline.points.front().x, spline.points.front().y) - wps.front()).norm() < 1e-9,
+          "Catmull-Rom starts at first waypoint");
+    check((Eigen::Vector2d(spline.points.back().x, spline.points.back().y) - wps.back()).norm() < 1e-9,
+          "Catmull-Rom ends at last waypoint");
+
+    std::vector<Eigen::Vector2d> empty_wps;
+    check(generate_catmull_rom_path(empty_wps, 0.02, bad_path) == Status::kInvalidArgument,
+          "empty waypoints rejected");
+    std::vector<Eigen::Vector2d> dup_wps = {{0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}};
+    check(generate_catmull_rom_path(dup_wps, 0.02, bad_path) == Status::kInvalidArgument,
+          "duplicate consecutive waypoints rejected");
+
+    // 4. PathTracker omnidirectional tracking, monotonic projection, rate limiter, safety stops
+    PathTracker tracker;
+    check(tracker.set_path(straight) == Status::kOk, "tracker set_path ok");
+
+    LegOdomState odom{};
+    odom.sim_time_s = 0.02;
+    odom.initialized = true;
+    odom.health = LegOdomHealth::kHealthy;
+    odom.confidence = 0.95;
+    odom.pos_odom = {0.0, -0.05, 0.0};  // 5 cm to right of straight line
+    odom.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
+    odom.vel_odom = {0.0, 0.0, 0.0};
+    odom.ang_vel_body = {0.0, 0.0, 0.0};
+
+    TrackerOutput cmd1{};
+    check(tracker.track(odom, 0.02, cmd1) == Status::kOk, "tracker step 1 ok");
+    check(cmd1.tracker_status == TrackerStatus::kTracking && !cmd1.reached, "tracking active");
+    check(cmd1.vx_cmd > 0.0 && cmd1.vy_cmd > 0.0, "positive vx and +vy correction toward y=0");
+    // Rate limiter check on first step from 0: <= max_ax * dt
+    check(cmd1.vx_cmd <= tracker.config().max_ax_m_s2 * 0.02 + 1e-9, "vx rate limiter enforced");
+    check(cmd1.vy_cmd <= tracker.config().max_ay_m_s2 * 0.02 + 1e-9, "vy rate limiter enforced");
+
+    // Monotonic forward projection check
+    odom.sim_time_s = 0.04;
+    odom.pos_odom = {0.60, 0.0, 0.0};
+    TrackerOutput cmd2{};
+    check(tracker.track(odom, 0.02, cmd2) == Status::kOk, "tracker step 2 ok");
+    check(std::abs(cmd2.s_proj - 0.60) < 1e-6, "s_proj advanced to 0.60 m");
+    odom.sim_time_s = 0.06;
+    odom.pos_odom = {0.40, 0.0, 0.0};  // moved backward -> s_proj must stay monotonic!
+    TrackerOutput cmd3{};
+    check(tracker.track(odom, 0.02, cmd3) == Status::kOk, "tracker step 3 ok");
+    check(cmd3.s_proj >= cmd2.s_proj - 1e-12, "s_proj must be strictly monotonic non-decreasing");
+
+    // Safety stop: low confidence
+    LegOdomState low_conf = odom;
+    low_conf.confidence = 0.15;
+    TrackerOutput stop_out{};
+    check(tracker.track(low_conf, 0.02, stop_out) == Status::kOk, "low confidence handled safely");
+    check(stop_out.tracker_status == TrackerStatus::kSafetyStopLowConfidence &&
+          stop_out.vx_cmd == 0.0 && stop_out.vy_cmd == 0.0 && stop_out.wz_cmd == 0.0,
+          "low confidence emits exact zero velocity");
+
+    // Safety stop: airborne health
+    LegOdomState air_odom = odom;
+    air_odom.health = LegOdomHealth::kAirborne;
+    check(tracker.track(air_odom, 0.02, stop_out) == Status::kOk, "airborne handled safely");
+    check(stop_out.tracker_status == TrackerStatus::kSafetyStopLowConfidence &&
+          stop_out.vx_cmd == 0.0 && stop_out.vy_cmd == 0.0 && stop_out.wz_cmd == 0.0,
+          "airborne emits exact zero velocity");
+
+    // Safety stop: odom timeout
+    check(tracker.track(odom, 0.02, stop_out, 0.20) == Status::kOk, "timeout handled safely");
+    check(stop_out.tracker_status == TrackerStatus::kSafetyStopTimeout &&
+          stop_out.vx_cmd == 0.0 && stop_out.vy_cmd == 0.0 && stop_out.wz_cmd == 0.0,
+          "timeout emits exact zero velocity");
+
+    // Safety stop: large tilt
+    LegOdomState tilted = odom;
+    tilted.quat_odom_body_wxyz = euler_zyx_to_quat_wxyz(0.55, 0.0, 0.0);
+    check(tracker.track(tilted, 0.02, stop_out) == Status::kOk, "large tilt handled safely");
+    check(stop_out.tracker_status == TrackerStatus::kSafetyStopTilt &&
+          stop_out.vx_cmd == 0.0 && stop_out.vy_cmd == 0.0 && stop_out.wz_cmd == 0.0,
+          "large tilt emits exact zero velocity");
+
+    // Safety stop: NaN input and dt <= 0
+    LegOdomState nan_odom = odom;
+    nan_odom.pos_odom[0] = std::numeric_limits<double>::quiet_NaN();
+    check(tracker.track(nan_odom, 0.02, stop_out) == Status::kNonFiniteValue, "NaN odom rejected");
+    check(stop_out.vx_cmd == 0.0 && stop_out.vy_cmd == 0.0 && stop_out.wz_cmd == 0.0, "NaN emits zero vel");
+    check(tracker.track(odom, 0.0, stop_out) == Status::kInvalidArgument, "dt==0 rejected");
+    check(stop_out.vx_cmd == 0.0 && stop_out.vy_cmd == 0.0 && stop_out.wz_cmd == 0.0, "dt==0 emits zero vel");
+    check(tracker.track(odom, -0.02, stop_out) == Status::kInvalidArgument, "dt<0 rejected");
+
+    // Goal reached -> exact zero velocity and reached == true
+    LegOdomState at_goal = odom;
+    at_goal.pos_odom = {1.995, 0.002, 0.0};
+    at_goal.vel_odom = {0.0, 0.0, 0.0};
+    TrackerOutput goal_out{};
+    check(tracker.track(at_goal, 0.02, goal_out) == Status::kOk, "at_goal track ok");
+    check(goal_out.reached && goal_out.tracker_status == TrackerStatus::kReached &&
+          goal_out.vx_cmd == 0.0 && goal_out.vy_cmd == 0.0 && goal_out.wz_cmd == 0.0,
+          "at_goal outputs exact zero velocity and reached=true");
+
+#ifdef QUAD_NAV_CORE_HAS_C_API
+    check(quad_nav_abi_version() == 4U, "C ABI version upgraded to 4");
+    check(quad_nav_path_point_2d_size() == sizeof(qnc_path_point_2d_t), "C ABI path_point_2d size");
+    check(quad_nav_quintic_scurve_config_size() == sizeof(qnc_quintic_scurve_config_t), "C ABI quintic cfg size");
+    check(quad_nav_path_tracker_config_size() == sizeof(qnc_path_tracker_config_t), "C ABI tracker cfg size");
+    check(quad_nav_tracker_output_size() == sizeof(qnc_tracker_output_t), "C ABI tracker out size");
+
+    qnc_quintic_scurve_config_t c_scfg{};
+    qnc_default_quintic_scurve_config(&c_scfg);
+    uint64_t count = 0;
+    double total_len = 0.0;
+    check(qnc_generate_quintic_scurve_path(&c_scfg, nullptr, 0, &count, &total_len) == 0,
+          "C API quintic size query ok");
+    check(count >= 50 && total_len > 2.0, "C API quintic count & length valid");
+    std::vector<qnc_path_point_2d_t> c_pts(static_cast<std::size_t>(count));
+    check(qnc_generate_quintic_scurve_path(&c_scfg, c_pts.data(), count, &count, &total_len) == 0,
+          "C API quintic generation ok");
+
+    // Reject bad struct_size
+    c_scfg.struct_size = 12;
+    check(qnc_generate_quintic_scurve_path(&c_scfg, nullptr, 0, &count, &total_len) != 0,
+          "C API rejects bad quintic struct_size");
+
+    qnc_path_tracker_config_t c_tcfg{};
+    qnc_default_path_tracker_config(&c_tcfg);
+    qnc_path_tracker_t* c_tr = qnc_path_tracker_create(&c_tcfg);
+    check(c_tr != nullptr, "C API tracker create ok");
+    check(qnc_path_tracker_set_path(c_tr, c_pts.data(), count) == 0, "C API tracker set_path ok");
+
+    qnc_leg_odom_state_t c_odom{};
+    c_odom.struct_size = static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t));
+    c_odom.sim_time_s = 0.02;
+    c_odom.initialized = 1;
+    c_odom.health = static_cast<int32_t>(LegOdomHealth::kHealthy);
+    c_odom.confidence = 0.95;
+    c_odom.quat_odom_body_wxyz[0] = 1.0;
+
+    qnc_tracker_output_t c_out{};
+    c_out.struct_size = static_cast<uint32_t>(sizeof(qnc_tracker_output_t));
+    check(qnc_path_tracker_track(c_tr, &c_odom, 0.02, 0.0, &c_out) == 0, "C API tracker track ok");
+    check(c_out.vx_cmd > 0.0 && c_out.reached == 0, "C API tracker produces positive vx");
+
+    c_odom.struct_size = 8;
+    check(qnc_path_tracker_track(c_tr, &c_odom, 0.02, 0.0, &c_out) != 0,
+          "C API tracker rejects bad odom struct_size");
+    qnc_path_tracker_destroy(c_tr);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -535,6 +748,7 @@ int main() {
     test_synthetic_flat_ground_and_blind_zone();
     test_stage2_kinematics_and_finite_diff();
     test_stage2_leg_odom_static_airborne_and_faults();
+    test_stage3_path_generator_and_tracker();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All quad_nav_core C++ unit tests passed!\n";

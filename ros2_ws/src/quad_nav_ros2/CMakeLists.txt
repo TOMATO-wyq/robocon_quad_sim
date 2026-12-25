@@ -71,7 +71,27 @@ ament_target_dependencies(leg_odom_node
   tf2_ros
 )
 
-install(TARGETS depth_pointcloud_node leg_odom_node
+add_executable(path_tracker_node
+  src/path_tracker_node.cpp
+  src/path_tracker_main.cpp
+)
+
+target_include_directories(path_tracker_node PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+
+target_link_libraries(path_tracker_node
+  quad_nav_core
+)
+
+ament_target_dependencies(path_tracker_node
+  rclcpp
+  geometry_msgs
+  nav_msgs
+)
+
+install(TARGETS depth_pointcloud_node leg_odom_node path_tracker_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
