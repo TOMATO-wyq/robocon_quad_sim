@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""
+ROS 2 Humble 阶段 2 本体里程计节点自环回与边界故障验收脚本（运行于系统 ROS 2 Python 3.10 环境）。
+
+覆盖验证：
+1. 独立进程组启动/清理 C++ 节点 quad_nav_ros2/leg_odom_node（零残留孤儿进程）；
+2. 启动前等待发布者-订阅者双向匹配完成（消除首帧竞态）；
+3. 正常同步流 + 乱序 JointState 关节名映射（将 12 关节名完全打乱发布）：
+   - 核验 /quad_nav/odom、/tf (odom -> base_link) 与 /quad_nav/odom_path 严格同戳；
+   - 核验乱序关节名映射后的位姿、速度与协方差与规范顺序一致（误差 < 1e-10）；
+   - 核验连续运动（旋转 + 前进）下位姿连续更新、协方差正定且有界；
+4. 异常消息安全拦截（节点存活不崩溃、不污染状态、不泄漏非法输出）：
+   - IMU: angular_velocity_covariance[0] = -1.0、linear_acceleration_covariance[0] = -1.0、NaN、负秒/零戳/重复/倒退时间戳；
+   - JointState: 缺失关节、重复规范关节、position/velocity 长度不匹配、NaN、负秒/零戳/重复/倒退时间戳；
+   - IMU 与 JointState 时间差超门限（> max_sync_diff_sec=0.025s）不触发伪融合；
+5. 恢复正常同步消息后继续干净输出。
+"""
+from __future__ import annotations
+
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+
+import numpy as np
+import rclpy
+from nav_msgs.msg import Odometry, Path as NavPath
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import Imu, JointState
+from tf2_msgs.msg import TFMessage
+
+CANONICAL_JOINT_NAMES = [
+    "FL_hip_joint",
+    "FL_thigh_joint",
+    "FL_shank_joint",
+    "FR_hip_joint",
+    "FR_thigh_joint",
+    "FR_shank_joint",
+    "RR_hip_joint",
+    "RR_thigh_joint",
+    "RR_shank_joint",
+    "RL_hip_joint",
+    "RL_thigh_joint",
+    "RL_shank_joint",
+]
+
+SHUFFLED_PERM = [11, 2, 7, 0, 9, 4, 1, 10, 6, 3, 8, 5]
+
+
+def _stamp_key(stamp) -> tuple[int, int]:
+    return (int(stamp.sec), int(stamp.nanosec))
+
+
+def _sec_to_stamp(t_s: float) -> tuple[int, int]:
+    sec = int(t_s)
+    nanosec = int(round((t_s - sec) * 1e9))
+    if nanosec >= 1_000_000_000:
+        sec += 1
+        nanosec -= 1_000_000_000
+    return sec, max(0, nanosec)
+
+
+class Stage2LoopbackVerifier(Node):
+    def __init__(self) -> None:
+        super().__init__("stage2_loopback_verifier")
+        reliable_qos = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+        self.imu_pub = self.create_publisher(Imu, "/imu/data", qos_profile_sensor_data)
+        self.joint_pub = self.create_publisher(JointState, "/joint_states", qos_profile_sensor_data)
+
+        self.odom_by_stamp: dict[tuple[int, int], list[Odometry]] = {}
+        self.tf_by_stamp: dict[tuple[int, int], list] = {}
+        self.path_by_stamp: dict[tuple[int, int], list[NavPath]] = {}
+
+        self.create_subscription(Odometry, "/quad_nav/odom", self._on_odom, reliable_qos)
+        self.create_subscription(NavPath, "/quad_nav/odom_path", self._on_path, reliable_qos)
+        self.create_subscription(TFMessage, "/tf", self._on_tf, reliable_qos)
+
+    def _on_odom(self, msg: Odometry) -> None:
+        self.odom_by_stamp.setdefault(_stamp_key(msg.header.stamp), []).append(msg)
+
+    def _on_path(self, msg: NavPath) -> None:
+        self.path_by_stamp.setdefault(_stamp_key(msg.header.stamp), []).append(msg)
+
+    def _on_tf(self, msg: TFMessage) -> None:
+        for tr in msg.transforms:
+            if tr.header.frame_id == "odom" and tr.child_frame_id == "base_link":
+                self.tf_by_stamp.setdefault(_stamp_key(tr.header.stamp), []).append(tr)
+
+    def publish_imu(
+        self,
+        sec: int,
+        nanosec: int,
+        gyro: tuple[float, float, float],
+        acc: tuple[float, float, float],
+        *,
+        gyro_cov0: float = 0.0,
+        acc_cov0: float = 0.0,
+    ) -> None:
+        msg = Imu()
+        msg.header.stamp.sec = sec
+        msg.header.stamp.nanosec = nanosec
+        msg.header.frame_id = "base_link"
+        msg.orientation.w = 1.0
+        msg.orientation_covariance = [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        msg.angular_velocity.x = float(gyro[0])
+        msg.angular_velocity.y = float(gyro[1])
+        msg.angular_velocity.z = float(gyro[2])
+        msg.angular_velocity_covariance = [gyro_cov0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        msg.linear_acceleration.x = float(acc[0])
+        msg.linear_acceleration.y = float(acc[1])
+        msg.linear_acceleration.z = float(acc[2])
+        msg.linear_acceleration_covariance = [acc_cov0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        self.imu_pub.publish(msg)
+
+    def publish_joints(
+        self,
+        sec: int,
+        nanosec: int,
+        names: list[str],
+        q: list[float],
+        dq: list[float],
+    ) -> None:
+        msg = JointState()
+        msg.header.stamp.sec = sec
+        msg.header.stamp.nanosec = nanosec
+        msg.header.frame_id = "base_link"
+        msg.name = list(names)
+        msg.position = [float(v) for v in q]
+        msg.velocity = [float(v) for v in dq]
+        self.joint_pub.publish(msg)
+
+    def spin_wait(self, duration_s: float) -> None:
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < duration_s:
+            rclpy.spin_once(self, timeout_sec=0.005)
+
+    def wait_for_outputs(self, sec: int, nanosec: int, timeout_s: float = 2.0) -> bool:
+        key = (int(sec), int(nanosec))
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout_s:
+            rclpy.spin_once(self, timeout_sec=0.005)
+            if (
+                key in self.odom_by_stamp
+                and key in self.tf_by_stamp
+                and key in self.path_by_stamp
+            ):
+                return True
+        return False
+
+
+def _terminate_process_group(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=2.0)
+
+
+def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) -> dict:
+    node_proc = subprocess.Popen(
+        ["ros2", "run", "quad_nav_ros2", "leg_odom_node"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    verifier = Stage2LoopbackVerifier()
+    try:
+        # 1. Wait for full bidirectional pub/sub matching
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 6.0:
+            rclpy.spin_once(verifier, timeout_sec=0.01)
+            if (
+                verifier.imu_pub.get_subscription_count() >= 1
+                and verifier.joint_pub.get_subscription_count() >= 1
+                and verifier.count_publishers("/quad_nav/odom") >= 1
+                and verifier.count_publishers("/quad_nav/odom_path") >= 1
+            ):
+                break
+        assert verifier.imu_pub.get_subscription_count() >= 1, "IMU 订阅未建立"
+        assert verifier.joint_pub.get_subscription_count() >= 1, "JointState 订阅未建立"
+        assert verifier.count_publishers("/quad_nav/odom") >= 1, "/quad_nav/odom 发布者未建立"
+        verifier.spin_wait(0.10)
+
+        # Build 25-step synthetic walking + yaw rotation stream (t = 1.00s .. 1.48s @ 50Hz)
+        # Constant nominal stance pose with rotating yaw (wz = 0.5 rad/s) & slight thigh/shank motion
+        q_base = [0.02, 0.98, -1.84, -0.02, 0.98, -1.84, 0.01, 0.98, -1.84, -0.01, 0.98, -1.84]
+        dq_base = [0.0, -0.45, 0.10, 0.0, -0.45, 0.10, 0.0, -0.45, 0.10, 0.0, -0.45, 0.10]
+        wz = 0.40
+        roll0 = 0.05
+        pitch0 = -0.04
+        acc0 = (
+            -9.81 * math.sin(pitch0),
+            9.81 * math.cos(pitch0) * math.sin(roll0),
+            9.81 * math.cos(pitch0) * math.cos(roll0),
+        )
+
+        last_odom = None
+        last_tf = None
+        last_path = None
+        for step in range(25):
+            t_s = 1.00 + 0.02 * step
+            sec, nsec = _sec_to_stamp(t_s)
+            q_cur = [q_base[j] + (0.002 * math.sin(0.2 * step) if (j % 3) == 1 else 0.0) for j in range(12)]
+            dq_cur = list(dq_base)
+
+            if shuffled_joints:
+                names = [CANONICAL_JOINT_NAMES[p] for p in SHUFFLED_PERM]
+                q_pub = [q_cur[p] for p in SHUFFLED_PERM]
+                dq_pub = [dq_cur[p] for p in SHUFFLED_PERM]
+            else:
+                names = list(CANONICAL_JOINT_NAMES)
+                q_pub = q_cur
+                dq_pub = dq_cur
+
+            # Alternate arrival order (IMU first vs JointState first) to verify order-independent pairing
+            if step % 2 == 0:
+                verifier.publish_imu(sec, nsec, (0.0, 0.0, wz), acc0)
+                verifier.publish_joints(sec, nsec, names, q_pub, dq_pub)
+            else:
+                verifier.publish_joints(sec, nsec, names, q_pub, dq_pub)
+                verifier.publish_imu(sec, nsec, (0.0, 0.0, wz), acc0)
+
+            assert verifier.wait_for_outputs(sec, nsec), f"未收到 ({sec},{nsec}) 同戳 odom/tf/path"
+            last_odom = verifier.odom_by_stamp[(sec, nsec)][-1]
+            last_tf = verifier.tf_by_stamp[(sec, nsec)][-1]
+            last_path = verifier.path_by_stamp[(sec, nsec)][-1]
+
+            # Strict odom <-> TF exact same-stamp parity
+            assert last_odom.header.frame_id == "odom"
+            assert last_odom.child_frame_id == "base_link"
+            assert abs(last_odom.pose.pose.position.x - last_tf.transform.translation.x) < 1e-12
+            assert abs(last_odom.pose.pose.position.y - last_tf.transform.translation.y) < 1e-12
+            assert abs(last_odom.pose.pose.position.z - last_tf.transform.translation.z) < 1e-12
+            assert abs(last_odom.pose.pose.orientation.w - last_tf.transform.rotation.w) < 1e-12
+            assert abs(last_odom.pose.pose.orientation.x - last_tf.transform.rotation.x) < 1e-12
+            assert abs(last_odom.pose.pose.orientation.y - last_tf.transform.rotation.y) < 1e-12
+            assert abs(last_odom.pose.pose.orientation.z - last_tf.transform.rotation.z) < 1e-12
+            assert len(last_path.poses) == step + 1
+
+        assert last_odom is not None
+        final_pos = np.array([
+            last_odom.pose.pose.position.x,
+            last_odom.pose.pose.position.y,
+            last_odom.pose.pose.position.z,
+        ], dtype=np.float64)
+        final_quat = np.array([
+            last_odom.pose.pose.orientation.w,
+            last_odom.pose.pose.orientation.x,
+            last_odom.pose.pose.orientation.y,
+            last_odom.pose.pose.orientation.z,
+        ], dtype=np.float64)
+        final_vel = np.array([
+            last_odom.twist.twist.linear.x,
+            last_odom.twist.twist.linear.y,
+            last_odom.twist.twist.linear.z,
+        ], dtype=np.float64)
+        final_pose_cov = np.array(last_odom.pose.covariance, dtype=np.float64)
+
+        # Verify expected yaw integration over 24*0.02 = 0.48 s at wz = 0.40 rad/s -> ~0.192 rad
+        w, x, y, z = final_quat
+        yaw_est = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+        yaw_err_deg = abs(math.degrees(yaw_est - (wz * 24 * 0.02)))
+        assert yaw_err_deg < 0.25, f"ROS 2 odom 航向积分误差过大: {yaw_err_deg:.3f} deg"
+        assert float(np.linalg.norm(final_pos[:2])) > 0.03, f"运动期间里程计位置未前进: {final_pos}"
+        assert np.all(np.isfinite(final_pose_cov)) and final_pose_cov[0] > 0.0 and final_pose_cov[35] > 0.0
+
+        if run_fault_suite:
+            # 2. Fault injection suite (all must be safely rejected without crashing or polluting state)
+            # Duplicate / regressing / zero / negative timestamps
+            verifier.publish_imu(1, 480_000_000, (9.0, 9.0, 9.0), (50.0, 50.0, 50.0))
+            verifier.publish_joints(1, 480_000_000, CANONICAL_JOINT_NAMES, q_base, dq_base)
+            verifier.publish_imu(1, 200_000_000, (9.0, 9.0, 9.0), (50.0, 50.0, 50.0))
+            verifier.publish_joints(1, 200_000_000, CANONICAL_JOINT_NAMES, q_base, dq_base)
+            verifier.publish_imu(0, 0, (9.0, 9.0, 9.0), (50.0, 50.0, 50.0))
+            verifier.publish_joints(0, 0, CANONICAL_JOINT_NAMES, q_base, dq_base)
+            verifier.publish_imu(-1, 0, (9.0, 9.0, 9.0), (50.0, 50.0, 50.0))
+            verifier.publish_joints(-1, 0, CANONICAL_JOINT_NAMES, q_base, dq_base)
+
+            # Invalid IMU covariances (-1) and NaN values at future timestamps
+            verifier.publish_imu(1, 500_000_000, (5.0, 0.0, 0.0), acc0, gyro_cov0=-1.0)
+            verifier.publish_imu(1, 520_000_000, (0.0, 0.0, wz), (0.0, 0.0, 0.0), acc_cov0=-1.0)
+            verifier.publish_imu(1, 540_000_000, (float("nan"), 0.0, 0.0), acc0)
+
+            # Malformed JointStates (missing joint, duplicate joint, NaN, mismatched velocity size)
+            verifier.publish_joints(1, 500_000_000, CANONICAL_JOINT_NAMES[:11], q_base[:11], dq_base[:11])
+            dup_names = ["FL_hip_joint"] + CANONICAL_JOINT_NAMES[1:]
+            dup_names[1] = "FL_hip_joint"
+            verifier.publish_joints(1, 520_000_000, dup_names, q_base, dq_base)
+            q_nan = list(q_base)
+            q_nan[3] = float("nan")
+            verifier.publish_joints(1, 540_000_000, CANONICAL_JOINT_NAMES, q_nan, dq_base)
+            verifier.publish_joints(1, 560_000_000, CANONICAL_JOINT_NAMES, q_base, dq_base[:6])
+
+            # Stale sync pair test: JointState at t=2.00s while last valid IMU is t=1.48s (diff=0.52s > 0.025s)
+            verifier.publish_joints(2, 0, CANONICAL_JOINT_NAMES, q_base, dq_base)
+            verifier.spin_wait(0.25)
+
+            assert node_proc.poll() is None, "异常消息导致 leg_odom_node 崩溃！"
+            for bad_key in (
+                (0, 0),
+                (-1, 0),
+                (1, 500_000_000),
+                (1, 520_000_000),
+                (1, 540_000_000),
+                (1, 560_000_000),
+                (2, 0),
+            ):
+                assert bad_key not in verifier.odom_by_stamp, f"非法/失配时间戳 {bad_key} 泄漏了 /quad_nav/odom"
+                assert bad_key not in verifier.tf_by_stamp, f"非法/失配时间戳 {bad_key} 泄漏了 /tf"
+
+            # Duplicate stamp (1, 480ms) must still have count == 1
+            assert len(verifier.odom_by_stamp[(1, 480_000_000)]) == 1, "重复时间戳触发了重复 odom"
+
+            # 3. Clean recovery with synced IMU + shuffled JointState at t=2.02s
+            names_rec = [CANONICAL_JOINT_NAMES[p] for p in SHUFFLED_PERM]
+            q_rec = [q_base[p] for p in SHUFFLED_PERM]
+            dq_rec = [dq_base[p] for p in SHUFFLED_PERM]
+            verifier.publish_imu(2, 20_000_000, (0.0, 0.0, wz), acc0)
+            verifier.publish_joints(2, 20_000_000, names_rec, q_rec, dq_rec)
+            assert verifier.wait_for_outputs(2, 20_000_000), "恢复正常同步输入后未输出 odom/tf/path"
+
+        return {
+            "pos": final_pos,
+            "quat": final_quat,
+            "vel": final_vel,
+            "cov": final_pose_cov,
+            "yaw_err_deg": yaw_err_deg,
+        }
+    finally:
+        verifier.destroy_node()
+        _terminate_process_group(node_proc)
+
+
+def main() -> int:
+    rclpy.init()
+    try:
+        res_canon = _run_sequence_on_fresh_node(shuffled_joints=False, run_fault_suite=False)
+        res_shuf = _run_sequence_on_fresh_node(shuffled_joints=True, run_fault_suite=True)
+
+        pos_diff = float(np.max(np.abs(res_canon["pos"] - res_shuf["pos"])))
+        quat_diff = float(np.max(np.abs(res_canon["quat"] - res_shuf["quat"])))
+        vel_diff = float(np.max(np.abs(res_canon["vel"] - res_shuf["vel"])))
+        cov_diff = float(np.max(np.abs(res_canon["cov"] - res_shuf["cov"])))
+
+        assert pos_diff < 1e-10, f"乱序关节名映射位置不一致: {pos_diff}"
+        assert quat_diff < 1e-10, f"乱序关节名映射姿态不一致: {quat_diff}"
+        assert vel_diff < 1e-10, f"乱序关节名映射速度不一致: {vel_diff}"
+        assert cov_diff < 1e-10, f"乱序关节名映射协方差不一致: {cov_diff}"
+
+        print(
+            f"[PASS] ROS 2 Humble leg_odom_node full regression passed | "
+            f"shuffled_joint_diff=(pos={pos_diff:.1e}, quat={quat_diff:.1e}, vel={vel_diff:.1e}) | "
+            f"yaw_err={res_shuf['yaw_err_deg']:.4f}deg | "
+            f"odom_tf_path_sync=EXACT | fault_injection_and_recovery=SAFE"
+        )
+        return 0
+    finally:
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

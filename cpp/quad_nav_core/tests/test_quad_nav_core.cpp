@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "quad_nav_core/depth_projection.hpp"
+#include "quad_nav_core/kinematics.hpp"
+#include "quad_nav_core/leg_odom.hpp"
 #include "quad_nav_core/types.hpp"
 
 #ifdef QUAD_NAV_CORE_HAS_C_API
@@ -357,6 +359,173 @@ void test_synthetic_flat_ground_and_blind_zone() {
 #endif
 }
 
+void test_stage2_kinematics_and_finite_diff() {
+    const std::array<Eigen::Vector3d, 3> test_qs = {
+        Eigen::Vector3d(0.0, 0.98, -1.84),
+        Eigen::Vector3d(0.25, 0.72, -1.45),
+        Eigen::Vector3d(-0.31, 1.15, -2.10),
+    };
+    const double eps = 1e-7;
+    for (int li = 0; li < 4; ++li) {
+        const auto leg = static_cast<LegId>(li);
+        for (const auto& q : test_qs) {
+            Eigen::Vector3d pf = Eigen::Vector3d::Zero();
+            Eigen::Matrix3d J = Eigen::Matrix3d::Zero();
+            check(compute_foot_position_body(leg, q, pf) == Status::kOk, "FK succeeds");
+            check(compute_foot_jacobian_body(leg, q, J) == Status::kOk, "Jacobian succeeds");
+            check(pf.z() < -0.10 && pf.z() > -0.46, "foot z in physical range");
+
+            // Central finite-difference Jacobian verification (< 1e-6)
+            Eigen::Matrix3d J_fd = Eigen::Matrix3d::Zero();
+            for (int c = 0; c < 3; ++c) {
+                Eigen::Vector3d qp = q;
+                Eigen::Vector3d qm = q;
+                qp[c] += eps;
+                qm[c] -= eps;
+                Eigen::Vector3d pp, pm;
+                check(compute_foot_position_body(leg, qp, pp) == Status::kOk, "FK +eps ok");
+                check(compute_foot_position_body(leg, qm, pm) == Status::kOk, "FK -eps ok");
+                J_fd.col(c) = (pp - pm) / (2.0 * eps);
+            }
+            const double jac_err = (J - J_fd).cwiseAbs().maxCoeff();
+            check(jac_err < 1e-6, "analytical Jacobian matches finite difference < 1e-6");
+
+            // Base velocity sign & formula verification
+            const Eigen::Vector3d dq(0.2, -0.5, 0.7);
+            const Eigen::Vector3d omega(0.1, -0.2, 0.3);
+            Eigen::Vector3d v_b = Eigen::Vector3d::Zero();
+            check(compute_base_velocity_from_leg(leg, q, dq, omega, v_b) == Status::kOk,
+                  "compute_base_velocity_from_leg ok");
+            const Eigen::Vector3d v_expected = -(J * dq + omega.cross(pf));
+            check((v_b - v_expected).norm() < 1e-12, "single-leg velocity formula exact");
+        }
+    }
+
+    // Invalid leg & NaN rejection
+    Eigen::Vector3d out_v;
+    Eigen::Matrix3d out_j;
+    check(compute_foot_position_body(static_cast<LegId>(4), Eigen::Vector3d::Zero(), out_v) == Status::kInvalidArgument,
+          "reject invalid leg id");
+    check(compute_foot_jacobian_body(
+              LegId::kFL,
+              Eigen::Vector3d(std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0),
+              out_j) == Status::kNonFiniteValue,
+          "reject NaN q_leg");
+}
+
+void test_stage2_leg_odom_static_airborne_and_faults() {
+    LegOdomEstimator odom;
+    LegOdomState st{};
+
+    // Standing pose with slight roll/pitch and small gyro bias
+    const double roll = 0.06;
+    const double pitch = -0.05;
+    const double cr = std::cos(roll), sr = std::sin(roll);
+    const double cp = std::cos(pitch), sp = std::sin(pitch);
+    // R_ob = Ry(pitch) * Rx(roll) -> f_B = R_ob^T * [0,0,9.81]
+    const Eigen::Vector3d f_static(
+        -9.81 * sp,
+        9.81 * cp * sr,
+        9.81 * cp * cr);
+    const Eigen::Vector3d bg_true(0.008, -0.006, 0.012);
+
+    ProprioPacket pkt{};
+    for (int l = 0; l < 4; ++l) {
+        pkt.q[l * 3 + 0] = 0.0;
+        pkt.q[l * 3 + 1] = 0.98;
+        pkt.q[l * 3 + 2] = -1.84;
+        pkt.dq[l * 3 + 0] = 0.0;
+        pkt.dq[l * 3 + 1] = 0.0;
+        pkt.dq[l * 3 + 2] = 0.0;
+    }
+    pkt.gyro_body = {bg_true.x(), bg_true.y(), bg_true.z()};
+    pkt.acc_body = {f_static.x(), f_static.y(), f_static.z()};
+
+    // Reject zero/negative timestamps before init
+    pkt.sim_time_s = 0.0;
+    check(odom.update(pkt, st) == Status::kInvalidArgument, "reject zero timestamp");
+    pkt.sim_time_s = -0.02;
+    check(odom.update(pkt, st) == Status::kInvalidArgument, "reject negative timestamp");
+    check(!odom.is_initialized(), "failed packets must not initialize odom");
+
+    // 5s static standing (250 steps @ 50Hz)
+    for (int k = 1; k <= 250; ++k) {
+        pkt.sim_time_s = 0.02 * static_cast<double>(k);
+        check(odom.update(pkt, st) == Status::kOk, "static update ok");
+    }
+    const double drift = Eigen::Vector3d(st.pos_odom[0], st.pos_odom[1], st.pos_odom[2]).norm();
+    check(drift < 0.01, "5s static drift < 1 cm");
+    check(st.zupt_active, "ZUPT activates during sustained standing");
+    check(st.health == LegOdomHealth::kHealthy, "healthy during static standing");
+    check(st.confidence > 0.75, "high confidence during static standing");
+    // Online gyro bias should converge toward bg_true
+    const Eigen::Vector3d bg_est(st.gyro_bias[0], st.gyro_bias[1], st.gyro_bias[2]);
+    check((bg_est - bg_true).norm() < 0.005, "online gyro bias converges during ZUPT");
+
+    // Fault injection: duplicate, regressing, NaN/Inf must fail and NOT corrupt state
+    const LegOdomState before_fault = odom.state();
+    ProprioPacket bad = pkt;
+    check(odom.update(bad, st) == Status::kNonMonotonicTimestamp, "reject duplicate timestamp");
+    bad.sim_time_s = pkt.sim_time_s - 0.04;
+    check(odom.update(bad, st) == Status::kNonMonotonicTimestamp, "reject regressing timestamp");
+    bad.sim_time_s = pkt.sim_time_s + 0.02;
+    bad.gyro_body[1] = std::numeric_limits<double>::quiet_NaN();
+    check(odom.update(bad, st) == Status::kNonFiniteValue, "reject NaN gyro");
+    bad = pkt;
+    bad.sim_time_s = pkt.sim_time_s + 0.02;
+    bad.q[5] = std::numeric_limits<double>::infinity();
+    check(odom.update(bad, st) == Status::kNonFiniteValue, "reject Inf joint q");
+    const LegOdomState after_fault = odom.state();
+    check(after_fault.sim_time_s == before_fault.sim_time_s &&
+          after_fault.pos_odom == before_fault.pos_odom &&
+          after_fault.quat_odom_body_wxyz == before_fault.quat_odom_body_wxyz,
+          "faulty packets must not corrupt internal state");
+
+    // Airborne / free-fall degradation check
+    const double cov_trace_before =
+        before_fault.pose_cov_6x6[0] + before_fault.pose_cov_6x6[7] + before_fault.pose_cov_6x6[14];
+    const double conf_before = before_fault.confidence;
+    for (int k = 1; k <= 20; ++k) {
+        ProprioPacket air = pkt;
+        air.sim_time_s = before_fault.sim_time_s + 0.02 * static_cast<double>(k);
+        air.acc_body = {0.0, 0.0, 0.2};  // free-fall specific force ~ 0
+        check(odom.update(air, st) == Status::kOk, "airborne update ok without crash");
+    }
+    const double cov_trace_after =
+        st.pose_cov_6x6[0] + st.pose_cov_6x6[7] + st.pose_cov_6x6[14];
+    check(st.confidence < conf_before * 0.35, "airborne drops confidence sharply");
+    check(cov_trace_after > cov_trace_before * 5.0, "airborne inflates position covariance");
+    check(st.health == LegOdomHealth::kAirborne, "airborne health flag set");
+
+#ifdef QUAD_NAV_CORE_HAS_C_API
+    check(quad_nav_proprio_packet_size() == sizeof(qnc_proprio_packet_t), "C ABI proprio packet size");
+    check(quad_nav_leg_odom_config_size() == sizeof(qnc_leg_odom_config_t), "C ABI leg odom config size");
+    check(quad_nav_leg_odom_state_size() == sizeof(qnc_leg_odom_state_t), "C ABI leg odom state size");
+
+    qnc_leg_odom_config_t lcfg{};
+    qnc_default_leg_odom_config(&lcfg);
+    qnc_leg_odom_t* c_odom = qnc_leg_odom_create(&lcfg);
+    check(c_odom != nullptr, "C API leg_odom_create succeeds");
+
+    qnc_proprio_packet_t c_pkt{};
+    c_pkt.struct_size = static_cast<uint32_t>(sizeof(qnc_proprio_packet_t));
+    c_pkt.sim_time_s = 0.02;
+    c_pkt.acc_body[2] = 9.81;
+    for (int l = 0; l < 4; ++l) {
+        c_pkt.q[l * 3 + 1] = 0.98;
+        c_pkt.q[l * 3 + 2] = -1.84;
+    }
+    qnc_leg_odom_state_t c_st{};
+    c_st.struct_size = static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t));
+    check(qnc_leg_odom_update(c_odom, &c_pkt, &c_st) == 0, "C API leg_odom_update succeeds");
+    check(c_st.initialized == 1, "C API leg_odom initialized");
+
+    c_pkt.struct_size = 16;
+    check(qnc_leg_odom_update(c_odom, &c_pkt, &c_st) != 0, "C API rejects bad proprio struct_size");
+    qnc_leg_odom_destroy(c_odom);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -364,6 +533,8 @@ int main() {
     test_gravity_alignment_yaw_invariance();
     test_voxel_overflow_and_lower_bound();
     test_synthetic_flat_ground_and_blind_zone();
+    test_stage2_kinematics_and_finite_diff();
+    test_stage2_leg_odom_static_airborne_and_faults();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All quad_nav_core C++ unit tests passed!\n";

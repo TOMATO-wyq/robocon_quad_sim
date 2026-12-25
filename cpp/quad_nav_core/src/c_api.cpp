@@ -5,10 +5,16 @@
 #include <cstring>
 
 #include "quad_nav_core/depth_projection.hpp"
+#include "quad_nav_core/kinematics.hpp"
+#include "quad_nav_core/leg_odom.hpp"
 #include "quad_nav_core/types.hpp"
 
 struct qnc_validator_t {
     quad_nav_core::SensorStreamValidator impl;
+};
+
+struct qnc_leg_odom_t {
+    quad_nav_core::LegOdomEstimator impl;
 };
 
 namespace {
@@ -29,6 +35,65 @@ quad_nav_core::PointCloudConfig from_c_config(const qnc_pointcloud_config_t& c) 
     return cfg;
 }
 
+quad_nav_core::LegOdomConfig from_c_leg_odom_config(const qnc_leg_odom_config_t& c) noexcept {
+    quad_nav_core::LegOdomConfig cfg{};
+    cfg.gravity_m_s2 = c.gravity_m_s2;
+    cfg.foot_radius_m = c.foot_radius_m;
+    cfg.max_dt_s = c.max_dt_s;
+    cfg.gyro_noise_rad_s = c.gyro_noise_rad_s;
+    cfg.acc_noise_m_s2 = c.acc_noise_m_s2;
+    cfg.gyro_bias_rw_rad_s2 = c.gyro_bias_rw_rad_s2;
+    cfg.acc_bias_rw_m_s3 = c.acc_bias_rw_m_s3;
+    cfg.leg_vel_noise_xy_m_s = c.leg_vel_noise_xy_m_s;
+    cfg.leg_vel_noise_z_m_s = c.leg_vel_noise_z_m_s;
+    cfg.gravity_dir_noise = c.gravity_dir_noise;
+    cfg.gravity_acc_gate_m_s2 = c.gravity_acc_gate_m_s2;
+    cfg.stance_height_sigma_m = c.stance_height_sigma_m;
+    cfg.stance_vz_sigma_m_s = c.stance_vz_sigma_m_s;
+    cfg.stance_innov_sigma_m_s = c.stance_innov_sigma_m_s;
+    cfg.stance_prob_min_update = c.stance_prob_min_update;
+    cfg.stance_alpha_up = c.stance_alpha_up;
+    cfg.stance_alpha_down = c.stance_alpha_down;
+    cfg.leg_min_z_grav_m = c.leg_min_z_grav_m;
+    cfg.freefall_acc_min_m_s2 = c.freefall_acc_min_m_s2;
+    cfg.freefall_acc_max_m_s2 = c.freefall_acc_max_m_s2;
+    cfg.huber_threshold_sigma = c.huber_threshold_sigma;
+    cfg.reject_threshold_sigma = c.reject_threshold_sigma;
+    cfg.zupt_dq_max_rad_s = c.zupt_dq_max_rad_s;
+    cfg.zupt_gyro_max_rad_s = c.zupt_gyro_max_rad_s;
+    cfg.zupt_acc_dev_m_s2 = c.zupt_acc_dev_m_s2;
+    cfg.zupt_vel_noise_m_s = c.zupt_vel_noise_m_s;
+    cfg.zupt_gyro_bias_noise_rad_s = c.zupt_gyro_bias_noise_rad_s;
+    cfg.zupt_min_steps = c.zupt_min_steps;
+    cfg.foot_z_anchor_noise_m = c.foot_z_anchor_noise_m;
+    cfg.foot_z_anchor_prob_thresh = c.foot_z_anchor_prob_thresh;
+    cfg.no_support_vel_noise_scale = c.no_support_vel_noise_scale;
+    cfg.no_support_pos_noise_m_s = c.no_support_pos_noise_m_s;
+    return cfg;
+}
+
+void to_c_leg_odom_state(
+    const quad_nav_core::LegOdomState& s,
+    qnc_leg_odom_state_t& out) noexcept {
+    out.struct_size = static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t));
+    out.sim_time_s = s.sim_time_s;
+    out.initialized = s.initialized ? 1 : 0;
+    out.health = static_cast<int32_t>(s.health);
+    out.confidence = s.confidence;
+    std::memcpy(out.pos_odom, s.pos_odom.data(), sizeof(double) * 3);
+    std::memcpy(out.quat_odom_body_wxyz, s.quat_odom_body_wxyz.data(), sizeof(double) * 4);
+    std::memcpy(out.vel_odom, s.vel_odom.data(), sizeof(double) * 3);
+    std::memcpy(out.vel_body, s.vel_body.data(), sizeof(double) * 3);
+    std::memcpy(out.ang_vel_body, s.ang_vel_body.data(), sizeof(double) * 3);
+    std::memcpy(out.gyro_bias, s.gyro_bias.data(), sizeof(double) * 3);
+    std::memcpy(out.acc_bias, s.acc_bias.data(), sizeof(double) * 3);
+    std::memcpy(out.pose_cov_6x6, s.pose_cov_6x6.data(), sizeof(double) * 36);
+    std::memcpy(out.twist_cov_6x6, s.twist_cov_6x6.data(), sizeof(double) * 36);
+    std::memcpy(out.stance_prob, s.stance_prob.data(), sizeof(double) * 4);
+    out.active_stance_legs = s.active_stance_legs;
+    out.zupt_active = s.zupt_active ? 1 : 0;
+}
+
 }  // namespace
 
 extern "C" {
@@ -47,6 +112,18 @@ size_t quad_nav_projection_config_size(void) {
 
 size_t quad_nav_projection_stats_size(void) {
     return sizeof(qnc_projection_stats_t);
+}
+
+size_t quad_nav_proprio_packet_size(void) {
+    return sizeof(qnc_proprio_packet_t);
+}
+
+size_t quad_nav_leg_odom_config_size(void) {
+    return sizeof(qnc_leg_odom_config_t);
+}
+
+size_t quad_nav_leg_odom_state_size(void) {
+    return sizeof(qnc_leg_odom_state_t);
 }
 
 void qnc_default_pointcloud_config(qnc_pointcloud_config_t* out_cfg) {
@@ -244,6 +321,192 @@ int32_t qnc_validator_validate_step(
         depth_time_s,
         depth_step_index);
     return static_cast<int32_t>(st);
+}
+
+void qnc_default_leg_odom_config(qnc_leg_odom_config_t* out_cfg) {
+    if (out_cfg == nullptr) {
+        return;
+    }
+    const quad_nav_core::LegOdomConfig def{};
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_leg_odom_config_t));
+    out_cfg->gravity_m_s2 = def.gravity_m_s2;
+    out_cfg->foot_radius_m = def.foot_radius_m;
+    out_cfg->max_dt_s = def.max_dt_s;
+    out_cfg->gyro_noise_rad_s = def.gyro_noise_rad_s;
+    out_cfg->acc_noise_m_s2 = def.acc_noise_m_s2;
+    out_cfg->gyro_bias_rw_rad_s2 = def.gyro_bias_rw_rad_s2;
+    out_cfg->acc_bias_rw_m_s3 = def.acc_bias_rw_m_s3;
+    out_cfg->leg_vel_noise_xy_m_s = def.leg_vel_noise_xy_m_s;
+    out_cfg->leg_vel_noise_z_m_s = def.leg_vel_noise_z_m_s;
+    out_cfg->gravity_dir_noise = def.gravity_dir_noise;
+    out_cfg->gravity_acc_gate_m_s2 = def.gravity_acc_gate_m_s2;
+    out_cfg->stance_height_sigma_m = def.stance_height_sigma_m;
+    out_cfg->stance_vz_sigma_m_s = def.stance_vz_sigma_m_s;
+    out_cfg->stance_innov_sigma_m_s = def.stance_innov_sigma_m_s;
+    out_cfg->stance_prob_min_update = def.stance_prob_min_update;
+    out_cfg->stance_alpha_up = def.stance_alpha_up;
+    out_cfg->stance_alpha_down = def.stance_alpha_down;
+    out_cfg->leg_min_z_grav_m = def.leg_min_z_grav_m;
+    out_cfg->freefall_acc_min_m_s2 = def.freefall_acc_min_m_s2;
+    out_cfg->freefall_acc_max_m_s2 = def.freefall_acc_max_m_s2;
+    out_cfg->huber_threshold_sigma = def.huber_threshold_sigma;
+    out_cfg->reject_threshold_sigma = def.reject_threshold_sigma;
+    out_cfg->zupt_dq_max_rad_s = def.zupt_dq_max_rad_s;
+    out_cfg->zupt_gyro_max_rad_s = def.zupt_gyro_max_rad_s;
+    out_cfg->zupt_acc_dev_m_s2 = def.zupt_acc_dev_m_s2;
+    out_cfg->zupt_vel_noise_m_s = def.zupt_vel_noise_m_s;
+    out_cfg->zupt_gyro_bias_noise_rad_s = def.zupt_gyro_bias_noise_rad_s;
+    out_cfg->zupt_min_steps = def.zupt_min_steps;
+    out_cfg->foot_z_anchor_noise_m = def.foot_z_anchor_noise_m;
+    out_cfg->foot_z_anchor_prob_thresh = def.foot_z_anchor_prob_thresh;
+    out_cfg->no_support_vel_noise_scale = def.no_support_vel_noise_scale;
+    out_cfg->no_support_pos_noise_m_s = def.no_support_pos_noise_m_s;
+}
+
+int32_t qnc_compute_foot_position_body(
+    int32_t leg_id,
+    const double q_leg[3],
+    double out_foot_pos_body[3]) {
+    if (q_leg == nullptr || out_foot_pos_body == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    Eigen::Vector3d pos = Eigen::Vector3d::Zero();
+    const auto st = quad_nav_core::compute_foot_position_body(
+        static_cast<quad_nav_core::LegId>(leg_id),
+        Eigen::Vector3d(q_leg[0], q_leg[1], q_leg[2]),
+        pos);
+    if (st == quad_nav_core::Status::kOk) {
+        out_foot_pos_body[0] = pos.x();
+        out_foot_pos_body[1] = pos.y();
+        out_foot_pos_body[2] = pos.z();
+    }
+    return static_cast<int32_t>(st);
+}
+
+int32_t qnc_compute_foot_jacobian_body(
+    int32_t leg_id,
+    const double q_leg[3],
+    double out_J_row_major[9]) {
+    if (q_leg == nullptr || out_J_row_major == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    Eigen::Matrix3d J = Eigen::Matrix3d::Zero();
+    const auto st = quad_nav_core::compute_foot_jacobian_body(
+        static_cast<quad_nav_core::LegId>(leg_id),
+        Eigen::Vector3d(q_leg[0], q_leg[1], q_leg[2]),
+        J);
+    if (st == quad_nav_core::Status::kOk) {
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                out_J_row_major[r * 3 + c] = J(r, c);
+            }
+        }
+    }
+    return static_cast<int32_t>(st);
+}
+
+int32_t qnc_compute_base_velocity_from_leg(
+    int32_t leg_id,
+    const double q_leg[3],
+    const double dq_leg[3],
+    const double omega_body[3],
+    double out_vel_body[3]) {
+    if (q_leg == nullptr || dq_leg == nullptr || omega_body == nullptr || out_vel_body == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    Eigen::Vector3d vel = Eigen::Vector3d::Zero();
+    const auto st = quad_nav_core::compute_base_velocity_from_leg(
+        static_cast<quad_nav_core::LegId>(leg_id),
+        Eigen::Vector3d(q_leg[0], q_leg[1], q_leg[2]),
+        Eigen::Vector3d(dq_leg[0], dq_leg[1], dq_leg[2]),
+        Eigen::Vector3d(omega_body[0], omega_body[1], omega_body[2]),
+        vel);
+    if (st == quad_nav_core::Status::kOk) {
+        out_vel_body[0] = vel.x();
+        out_vel_body[1] = vel.y();
+        out_vel_body[2] = vel.z();
+    }
+    return static_cast<int32_t>(st);
+}
+
+qnc_leg_odom_t* qnc_leg_odom_create(const qnc_leg_odom_config_t* cfg) {
+    if (cfg == nullptr) {
+        return new qnc_leg_odom_t();
+    }
+    if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_config_t))) {
+        return nullptr;
+    }
+    const auto cpp_cfg = from_c_leg_odom_config(*cfg);
+    if (quad_nav_core::validate_leg_odom_config(cpp_cfg) != quad_nav_core::Status::kOk) {
+        return nullptr;
+    }
+    auto* handle = new qnc_leg_odom_t();
+    handle->impl.configure(cpp_cfg);
+    return handle;
+}
+
+void qnc_leg_odom_destroy(qnc_leg_odom_t* odom) {
+    delete odom;
+}
+
+void qnc_leg_odom_reset(qnc_leg_odom_t* odom) {
+    if (odom != nullptr) {
+        odom->impl.reset();
+    }
+}
+
+int32_t qnc_leg_odom_configure(qnc_leg_odom_t* odom, const qnc_leg_odom_config_t* cfg) {
+    if (odom == nullptr || cfg == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_config_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    return static_cast<int32_t>(odom->impl.configure(from_c_leg_odom_config(*cfg)));
+}
+
+int32_t qnc_leg_odom_update(
+    qnc_leg_odom_t* odom,
+    const qnc_proprio_packet_t* pkt,
+    qnc_leg_odom_state_t* out_state) {
+    if (odom == nullptr || pkt == nullptr || out_state == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (pkt->struct_size != static_cast<uint32_t>(sizeof(qnc_proprio_packet_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_state->struct_size != 0U &&
+        out_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+
+    quad_nav_core::ProprioPacket cpp_pkt{};
+    cpp_pkt.sim_time_s = pkt->sim_time_s;
+    std::memcpy(cpp_pkt.gyro_body.data(), pkt->gyro_body, sizeof(double) * 3);
+    std::memcpy(cpp_pkt.acc_body.data(), pkt->acc_body, sizeof(double) * 3);
+    std::memcpy(cpp_pkt.q.data(), pkt->q, sizeof(double) * 12);
+    std::memcpy(cpp_pkt.dq.data(), pkt->dq, sizeof(double) * 12);
+
+    quad_nav_core::LegOdomState cpp_state{};
+    const auto st = odom->impl.update(cpp_pkt, cpp_state);
+    if (st == quad_nav_core::Status::kOk) {
+        to_c_leg_odom_state(cpp_state, *out_state);
+    }
+    return static_cast<int32_t>(st);
+}
+
+int32_t qnc_leg_odom_get_state(
+    const qnc_leg_odom_t* odom,
+    qnc_leg_odom_state_t* out_state) {
+    if (odom == nullptr || out_state == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_state->struct_size != 0U &&
+        out_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    to_c_leg_odom_state(odom->impl.state(), *out_state);
+    return static_cast<int32_t>(quad_nav_core::Status::kOk);
 }
 
 }  // extern "C"

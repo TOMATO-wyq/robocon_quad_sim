@@ -4,9 +4,18 @@ project(quad_nav_core VERSION 0.1.0 LANGUAGES CXX)
 option(QUAD_NAV_CORE_BUILD_C_API "Build shared C ABI library for Python ctypes binding" ON)
 option(QUAD_NAV_CORE_BUILD_TESTS "Build native C++ unit tests" ON)
 
+find_package(Eigen3 3.3 REQUIRED NO_MODULE)
+
 add_library(quad_nav_core STATIC
     src/types.cpp
     src/depth_projection.cpp
+    src/kinematics.cpp
+    src/leg_odom.cpp
+)
+
+target_link_libraries(quad_nav_core
+    PUBLIC
+        Eigen3::Eigen
 )
 
 target_include_directories(quad_nav_core

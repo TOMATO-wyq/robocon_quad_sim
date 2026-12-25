@@ -3,6 +3,7 @@
 """
 from __future__ import annotations
 
+import enum
 import hashlib
 import math
 import struct
@@ -131,6 +132,133 @@ class SensorPacket:
             h.update(df.valid_mask.tobytes())
             h.update(df.K.tobytes())
             h.update(df.T_BC.tobytes())
+        return h.digest()
+
+
+@dataclass(frozen=True)
+class ProprioPacket:
+    """
+    阶段 2 本体里程计白名单传感包（深拷贝、只读）。
+
+    严格仅包含：同拍 sim_time_s、机体系角速度 gyro_body[3]、机体系比力加速度 acc_body[3]、
+    规范序 12 关节位置 q[12] 与速度 dq[12]。
+    严禁包含任何世界位姿/速度/偏航、接触碰撞真值、控制指令 cmd 或 gt_eval。
+    """
+
+    sim_time_s: float
+    gyro_body: np.ndarray  # float64 [3], rad/s, read-only
+    acc_body: np.ndarray   # float64 [3], m/s^2, read-only
+    q: np.ndarray          # float64 [12], rad, read-only
+    dq: np.ndarray         # float64 [12], rad/s, read-only
+
+    @classmethod
+    def from_sensor_packet(cls, pkt: SensorPacket) -> "ProprioPacket":
+        return cls(
+            sim_time_s=float(pkt.sim_time_s),
+            gyro_body=make_readonly_copy(pkt.imu.ang_vel_body_rad_s, np.float64),
+            acc_body=make_readonly_copy(pkt.imu.lin_acc_body_m_s2, np.float64),
+            q=make_readonly_copy(pkt.joints.q, np.float64),
+            dq=make_readonly_copy(pkt.joints.dq, np.float64),
+        )
+
+    def digest_bytes(self) -> bytes:
+        h = hashlib.sha256()
+        h.update(struct.pack("<d", self.sim_time_s))
+        h.update(self.gyro_body.tobytes())
+        h.update(self.acc_body.tobytes())
+        h.update(self.q.tobytes())
+        h.update(self.dq.tobytes())
+        return h.digest()
+
+
+class LegOdomHealth(enum.IntEnum):
+    UNINITIALIZED = 0
+    HEALTHY = 1
+    DEGRADED = 2
+    AIRBORNE = 3
+    FAULT = 4
+
+
+@dataclass(frozen=True)
+class LegOdomConfig:
+    """C++17 + Eigen 短距本体里程计 ES-EKF 配置（与 C++ LegOdomConfig 字段一一对应）。"""
+
+    gravity_m_s2: float = 9.81
+    foot_radius_m: float = 0.024
+    max_dt_s: float = 0.25
+    gyro_noise_rad_s: float = 0.015
+    acc_noise_m_s2: float = 0.65
+    gyro_bias_rw_rad_s2: float = 1e-4
+    acc_bias_rw_m_s3: float = 5e-3
+    leg_vel_noise_xy_m_s: float = 0.055
+    leg_vel_noise_z_m_s: float = 0.28
+    gravity_dir_noise: float = 0.12
+    gravity_acc_gate_m_s2: float = 1.6
+    stance_height_sigma_m: float = 0.032
+    stance_vz_sigma_m_s: float = 0.14
+    stance_innov_sigma_m_s: float = 0.35
+    stance_prob_min_update: float = 0.25
+    stance_alpha_up: float = 0.45
+    stance_alpha_down: float = 0.72
+    leg_min_z_grav_m: float = -0.405
+    freefall_acc_min_m_s2: float = 5.5
+    freefall_acc_max_m_s2: float = 22.0
+    huber_threshold_sigma: float = 2.0
+    reject_threshold_sigma: float = 5.5
+    zupt_dq_max_rad_s: float = 0.08
+    zupt_gyro_max_rad_s: float = 0.05
+    zupt_acc_dev_m_s2: float = 0.35
+    zupt_vel_noise_m_s: float = 0.004
+    zupt_gyro_bias_noise_rad_s: float = 0.01
+    zupt_min_steps: int = 4
+    foot_z_anchor_noise_m: float = 0.008
+    foot_z_anchor_prob_thresh: float = 0.55
+    no_support_vel_noise_scale: float = 6.0
+    no_support_pos_noise_m_s: float = 0.25
+
+
+@dataclass(frozen=True)
+class LegOdomState:
+    """C++17 + Eigen 本体里程计单拍输出状态（只读、可逐字节摘要）。"""
+
+    sim_time_s: float
+    initialized: bool
+    health: LegOdomHealth
+    confidence: float
+    pos_odom: np.ndarray            # float64 [3]
+    quat_odom_body_wxyz: np.ndarray # float64 [4]
+    vel_odom: np.ndarray            # float64 [3]
+    vel_body: np.ndarray            # float64 [3]
+    ang_vel_body: np.ndarray        # float64 [3]
+    gyro_bias: np.ndarray           # float64 [3]
+    acc_bias: np.ndarray            # float64 [3]
+    pose_cov_6x6: np.ndarray        # float64 [6, 6]
+    twist_cov_6x6: np.ndarray       # float64 [6, 6]
+    stance_prob: np.ndarray         # float64 [4]
+    active_stance_legs: int
+    zupt_active: bool
+
+    def digest_bytes(self) -> bytes:
+        h = hashlib.sha256()
+        h.update(struct.pack(
+            "<diidii",
+            self.sim_time_s,
+            1 if self.initialized else 0,
+            int(self.health),
+            self.confidence,
+            int(self.active_stance_legs),
+            1 if self.zupt_active else 0,
+        ))
+        h.update(self.pos_odom.tobytes())
+        h.update(self.quat_odom_body_wxyz.tobytes())
+        h.update(self.vel_odom.tobytes())
+        h.update(self.vel_body.tobytes())
+        h.update(self.ang_vel_body.tobytes())
+        h.update(self.gyro_bias.tobytes())
+        h.update(self.acc_bias.tobytes())
+        h.update(self.pose_cov_6x6.tobytes())
+        h.update(self.twist_cov_6x6.tobytes())
+        h.update(self.stance_prob.tobytes())
         return h.digest()
 
 

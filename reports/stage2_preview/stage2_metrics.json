@@ -1,0 +1,129 @@
+{
+  "stage": 2,
+  "checks": {
+    "standing_30s_pass": true,
+    "four_motions_pass": true,
+    "airborne_degradation_pass": true,
+    "truth_isolation_pass": true,
+    "cpp_speed_pass": true,
+    "ros2_status": "PASS",
+    "ros2_pass": true
+  },
+  "standing_30s": {
+    "steps": 1500,
+    "duration_s": 29.999999999998316,
+    "final_drift_cm": 0.3637324485126665,
+    "max_drift_cm": 0.3637324485126665,
+    "threshold_cm": 2.0
+  },
+  "cpp_latency_1500_steps": {
+    "mean_us": 46.3818714779336,
+    "p99_us": 92.20610721968114
+  },
+  "motions": {
+    "fwd": {
+      "label": "Forward (vx=0.50)",
+      "pass": true,
+      "window_0_41m": {
+        "num_windows": 549,
+        "trans_3d_p95_cm": 1.0595355548699397,
+        "trans_3d_max_cm": 1.4342161797938147,
+        "trans_2d_p95_cm": 0.5707480332377237,
+        "yaw_p95_deg": 0.04270951934465953,
+        "yaw_max_deg": 0.08916397899316987
+      },
+      "window_0_90m": {
+        "num_windows": 501,
+        "trans_3d_p95_cm": 1.9338246092750213,
+        "trans_3d_max_cm": 2.19433004874473,
+        "trans_2d_p95_cm": 0.7070723331797749,
+        "yaw_p95_deg": 0.05184547176907083,
+        "yaw_max_deg": 0.08626916880250393
+      }
+    },
+    "lat": {
+      "label": "Lateral (vy=0.35)",
+      "pass": true,
+      "window_0_41m": {
+        "num_windows": 524,
+        "trans_3d_p95_cm": 1.65224759003554,
+        "trans_3d_max_cm": 1.9189372367423612,
+        "trans_2d_p95_cm": 1.3816809241476702,
+        "yaw_p95_deg": 0.03197505766481632,
+        "yaw_max_deg": 0.04860798396206937
+      },
+      "window_0_90m": {
+        "num_windows": 447,
+        "trans_3d_p95_cm": 3.443984034278804,
+        "trans_3d_max_cm": 3.925387527966985,
+        "trans_2d_p95_cm": 2.730187493177254,
+        "yaw_p95_deg": 0.03891066921014156,
+        "yaw_max_deg": 0.061604495903083964
+      }
+    },
+    "turn": {
+      "label": "Turn+Fwd (vx=0.45, wz=0.40)",
+      "pass": true,
+      "window_0_41m": {
+        "num_windows": 545,
+        "trans_3d_p95_cm": 1.2084697095158008,
+        "trans_3d_max_cm": 1.4631794832561,
+        "trans_2d_p95_cm": 1.1358055019768813,
+        "yaw_p95_deg": 0.04908597221168824,
+        "yaw_max_deg": 0.07902215736818617
+      },
+      "window_0_90m": {
+        "num_windows": 490,
+        "trans_3d_p95_cm": 2.181745089089686,
+        "trans_3d_max_cm": 2.2767935020989145,
+        "trans_2d_p95_cm": 2.0659399294271767,
+        "yaw_p95_deg": 0.07869834312360145,
+        "yaw_max_deg": 0.12335985632235034
+      }
+    },
+    "diag": {
+      "label": "Diagonal (vx=0.40, vy=0.25)",
+      "pass": true,
+      "window_0_41m": {
+        "num_windows": 544,
+        "trans_3d_p95_cm": 1.2034136280582555,
+        "trans_3d_max_cm": 1.3872695963679955,
+        "trans_2d_p95_cm": 0.5137466771583169,
+        "yaw_p95_deg": 0.07913972659258324,
+        "yaw_max_deg": 0.09851041064010477
+      },
+      "window_0_90m": {
+        "num_windows": 490,
+        "trans_3d_p95_cm": 2.2374785146135188,
+        "trans_3d_max_cm": 2.826343867406759,
+        "trans_2d_p95_cm": 0.8297494817259702,
+        "yaw_p95_deg": 0.13801210166011338,
+        "yaw_max_deg": 0.15931837667253096
+      }
+    }
+  },
+  "airborne_degradation": {
+    "pass": true,
+    "ground_confidence": 0.993605796504799,
+    "airborne_min_confidence": 0.050000002018847176,
+    "ground_pos_cov_trace": 2.181398623383756e-05,
+    "airborne_max_pos_cov_trace": 1.9357342650370346,
+    "cov_inflation_ratio": 88738.21796193994,
+    "saw_airborne_or_degraded_health": true
+  },
+  "truth_isolation": {
+    "pass": true,
+    "steps": 100,
+    "bit_exact": true
+  },
+  "ros2_verification": {
+    "status": "PASS",
+    "pass": true,
+    "returncode": 0,
+    "detail": "[PASS] ROS 2 Humble leg_odom_node full regression passed | shuffled_joint_diff=(pos=0.0e+00, quat=0.0e+00, vel=0.0e+00) | yaw_err=0.0088deg | odom_tf_path_sync=EXACT | fault_injection_and_recovery=SAFE"
+  },
+  "artifacts": {
+    "overview_png": "/home/tomato/code/robocon_quad_sim/reports/stage2_preview/stage2_odom_overview.png",
+    "ros2_sample_npz": "/home/tomato/code/robocon_quad_sim/reports/stage2_preview/stage2_ros2_sample.npz"
+  }
+}

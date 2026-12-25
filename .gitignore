@@ -19,3 +19,4 @@ ros2_ws/log/
 
 # Generated large ROS 2 replay samples
 reports/stage1_preview/*.npz
+reports/stage2_preview/*.npz

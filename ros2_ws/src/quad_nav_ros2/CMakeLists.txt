@@ -15,6 +15,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 
 # Directly reuse the single-source-of-truth pure C++17 core library (zero code duplication)
@@ -48,7 +49,29 @@ ament_target_dependencies(depth_pointcloud_node
   tf2_ros
 )
 
-install(TARGETS depth_pointcloud_node
+add_executable(leg_odom_node
+  src/leg_odom_node.cpp
+  src/leg_odom_main.cpp
+)
+
+target_include_directories(leg_odom_node PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+
+target_link_libraries(leg_odom_node
+  quad_nav_core
+)
+
+ament_target_dependencies(leg_odom_node
+  rclcpp
+  sensor_msgs
+  geometry_msgs
+  nav_msgs
+  tf2_ros
+)
+
+install(TARGETS depth_pointcloud_node leg_odom_node
   DESTINATION lib/${PROJECT_NAME}
 )
 

@@ -21,6 +21,7 @@ from ..types import (
     DepthFrame,
     ImuSample,
     JointSample,
+    ProprioPacket,
     SensorPacket,
     VelocityCmd,
     make_readonly_copy,
@@ -155,6 +156,14 @@ class SimSensorAdapter:
             joints=joints,
             depth_frame=depth_frame,
         )
+
+    def step_proprio(
+        self,
+        cmd: VelocityCmd | tuple[float, float, float],
+    ) -> ProprioPacket:
+        """推进 1 个 50 Hz 控制周期，仅返回阶段 2 本体里程计白名单 ProprioPacket。"""
+        pkt = self.step(cmd, capture_camera_override=False)
+        return ProprioPacket.from_sensor_packet(pkt)
 
     def close(self) -> None:
         self._validator.close()

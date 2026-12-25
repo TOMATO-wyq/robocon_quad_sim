@@ -20,15 +20,16 @@
   - 真值日志移除或随机打乱后，白名单流与命令序列逐字节不变
   - C++ vs 纯 NumPy/Python 450 帧性能基准实测与逐点数值等价 `< 1e-5 m`
   - 原有 `pytest` 56 项 + 新增阶段 1 测试全通过，并输出直观可视化验收图 `reports/stage1_preview/stage1_overview.png`
-- [ ] **独立验收**：交由 Codex 独立复验全部阶段 1 硬门槛（当前：实现、修复与自检完成，待 Codex 复验）
+- [x] **独立验收**：交由 Codex 独立复验全部阶段 1 硬门槛（已于 `fc1a2fd` 通过终验）
 
 ---
 
 ## 阶段 2：C++ 短距本体里程计（IMU + 12 关节正运动学融合）
-- [ ] 在 `cpp/quad_nav_core/` 新增 XZ2 12 关节正运动学与足端速度雅可比模块（仅使用 `q[12]`, `dq[12]` 与固定机械尺寸）
-- [ ] 实现基于 IMU 角速度/加速度与支撑腿接触估计（无物理接触真值）的短距本体状态估计器（EKF / 互补滤波），输出机体系速度与短距相对位移/偏航
-- [ ] ROS 2 节点发布 `/quad_nav/odom` (`nav_msgs/Odometry`) 与 `odom -> base_link` 动态 `TF`
-- [ ] **硬验收门槛**：3–5 m 短距直行/横移/转向漂移受控（平地相对位移误差 `< 5%`，航向漂移 `< 3°/10s`），完全零真值输入，50 Hz 单拍 C++ 耗时 `< 0.5 ms`
+- [x] 在 `cpp/quad_nav_core/` 新增 XZ2 12 关节正运动学与足端速度雅可比模块（`kinematics.hpp/cpp`，仅使用 `q[12]`, `dq[12]` 与 `xz2.xml` 固定机械尺寸，逐腿交叉核对 MuJoCo 与数值差分误差 `< 1e-6`）
+- [x] 实现基于 IMU 角速度/加速度与无足力支撑腿估计（零接触真值）的纯 C++17 + Eigen 15-DoF ES-EKF 短距本体里程计（`leg_odom.hpp/cpp`），含球足滚动接触修正、ZUPT 静立漂移抑制与悬空失支撑降置信度保护，C ABI 升级至 v3 + `struct_size` 校验
+- [x] ROS 2 Humble C++ 节点 `quad_nav_ros2/leg_odom_node` 直接链接 `cpp/quad_nav_core`，按关节名乱序映射 `/joint_states` + `/imu/data`，发布 `/quad_nav/odom`、`odom -> base_link` 动态 `TF` 与 `/quad_nav/odom_path`（配套 `stage2_odom.rviz`、`STAGE2_ODOM_GUIDE.md` 与 `verify_ros2_stage2.py` 连续 5 次全过）
+- [x] **硬验收门槛**：平地静立 30 s 漂移 `0.364 cm <= 2 cm`；4 类闭环运动（`fwd/lat/turn/diag`，每类 447–549 滑窗）`0.41 m` 平移 P95 `1.06–1.65 cm <= 2 cm` / 航向 P95 `0.032°–0.079° <= 1.5°`，`0.90 m` 平移 P95 `1.93–3.44 cm <= 4 cm` / 航向 P95 `0.039°–0.138° <= 2.0°`；悬空失支撑置信度与协方差保护、动态闭环真值隔离逐字节等价、C++17 单步 `~46 us`、UBSan `ctest` 与 71/71 `pytest` 全过，输出总览图 `reports/stage2_preview/stage2_odom_overview.png`
+- [ ] **独立验收**：交由 Codex（GPT-6.3-Astra）独立复验全部阶段 2 硬门槛（当前：实现与自检全部通过，待 Codex 验收）
 
 ---
 

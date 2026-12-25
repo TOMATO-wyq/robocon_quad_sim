@@ -11,12 +11,23 @@ from pathlib import Path
 
 import numpy as np
 
-from .types import DepthFrame, ImuSample, JointSample, PointCloudConfig, PointCloudResult
+from .types import (
+    DepthFrame,
+    ImuSample,
+    JointSample,
+    LegOdomConfig,
+    LegOdomHealth,
+    LegOdomState,
+    PointCloudConfig,
+    PointCloudResult,
+    ProprioPacket,
+    make_readonly_copy,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB_PATH = REPO_ROOT / "cpp" / "quad_nav_core" / "build" / "libquad_nav_core_c.so"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_cpp_core.sh"
-EXPECTED_ABI_VERSION = 2
+EXPECTED_ABI_VERSION = 3
 
 
 class _QncPointCloudConfig(ctypes.Structure):
@@ -48,6 +59,77 @@ class _QncProjectionStats(ctypes.Structure):
     ]
 
 
+class _QncProprioPacket(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("sim_time_s", ctypes.c_double),
+        ("gyro_body", ctypes.c_double * 3),
+        ("acc_body", ctypes.c_double * 3),
+        ("q", ctypes.c_double * 12),
+        ("dq", ctypes.c_double * 12),
+    ]
+
+
+class _QncLegOdomConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("gravity_m_s2", ctypes.c_double),
+        ("foot_radius_m", ctypes.c_double),
+        ("max_dt_s", ctypes.c_double),
+        ("gyro_noise_rad_s", ctypes.c_double),
+        ("acc_noise_m_s2", ctypes.c_double),
+        ("gyro_bias_rw_rad_s2", ctypes.c_double),
+        ("acc_bias_rw_m_s3", ctypes.c_double),
+        ("leg_vel_noise_xy_m_s", ctypes.c_double),
+        ("leg_vel_noise_z_m_s", ctypes.c_double),
+        ("gravity_dir_noise", ctypes.c_double),
+        ("gravity_acc_gate_m_s2", ctypes.c_double),
+        ("stance_height_sigma_m", ctypes.c_double),
+        ("stance_vz_sigma_m_s", ctypes.c_double),
+        ("stance_innov_sigma_m_s", ctypes.c_double),
+        ("stance_prob_min_update", ctypes.c_double),
+        ("stance_alpha_up", ctypes.c_double),
+        ("stance_alpha_down", ctypes.c_double),
+        ("leg_min_z_grav_m", ctypes.c_double),
+        ("freefall_acc_min_m_s2", ctypes.c_double),
+        ("freefall_acc_max_m_s2", ctypes.c_double),
+        ("huber_threshold_sigma", ctypes.c_double),
+        ("reject_threshold_sigma", ctypes.c_double),
+        ("zupt_dq_max_rad_s", ctypes.c_double),
+        ("zupt_gyro_max_rad_s", ctypes.c_double),
+        ("zupt_acc_dev_m_s2", ctypes.c_double),
+        ("zupt_vel_noise_m_s", ctypes.c_double),
+        ("zupt_gyro_bias_noise_rad_s", ctypes.c_double),
+        ("zupt_min_steps", ctypes.c_int32),
+        ("foot_z_anchor_noise_m", ctypes.c_double),
+        ("foot_z_anchor_prob_thresh", ctypes.c_double),
+        ("no_support_vel_noise_scale", ctypes.c_double),
+        ("no_support_pos_noise_m_s", ctypes.c_double),
+    ]
+
+
+class _QncLegOdomState(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("sim_time_s", ctypes.c_double),
+        ("initialized", ctypes.c_int32),
+        ("health", ctypes.c_int32),
+        ("confidence", ctypes.c_double),
+        ("pos_odom", ctypes.c_double * 3),
+        ("quat_odom_body_wxyz", ctypes.c_double * 4),
+        ("vel_odom", ctypes.c_double * 3),
+        ("vel_body", ctypes.c_double * 3),
+        ("ang_vel_body", ctypes.c_double * 3),
+        ("gyro_bias", ctypes.c_double * 3),
+        ("acc_bias", ctypes.c_double * 3),
+        ("pose_cov_6x6", ctypes.c_double * 36),
+        ("twist_cov_6x6", ctypes.c_double * 36),
+        ("stance_prob", ctypes.c_double * 4),
+        ("active_stance_legs", ctypes.c_int32),
+        ("zupt_active", ctypes.c_int32),
+    ]
+
+
 _LIB_CACHE: ctypes.CDLL | None = None
 
 
@@ -65,24 +147,14 @@ def _ensure_library_built(lib_path: Path) -> Path:
 
 def verify_core_abi(lib: ctypes.CDLL) -> None:
     """校验 C++17 核心共享库 ABI 版本与结构体字节大小，防止加载旧 .so 静默内存错位。"""
-    for sym in (
-        "quad_nav_abi_version",
-        "quad_nav_projection_config_size",
-        "quad_nav_projection_stats_size",
-    ):
-        if not hasattr(lib, sym):
-            raise RuntimeError(
-                f"libquad_nav_core_c.so 缺少 ABI 校验符号 '{sym}'（可能为旧版编译产物），"
-                "请运行 ./scripts/build_cpp_core.sh 重新编译 C++17 核心库。"
-            )
+    if not hasattr(lib, "quad_nav_abi_version"):
+        raise RuntimeError(
+            "libquad_nav_core_c.so 缺少 ABI 校验符号 'quad_nav_abi_version'（可能为旧版编译产物），"
+            "请运行 ./scripts/build_cpp_core.sh 重新编译 C++17 核心库。"
+        )
 
     lib.quad_nav_abi_version.argtypes = []
     lib.quad_nav_abi_version.restype = ctypes.c_uint32
-    lib.quad_nav_projection_config_size.argtypes = []
-    lib.quad_nav_projection_config_size.restype = ctypes.c_size_t
-    lib.quad_nav_projection_stats_size.argtypes = []
-    lib.quad_nav_projection_stats_size.restype = ctypes.c_size_t
-
     got_ver = int(lib.quad_nav_abi_version())
     if got_ver != EXPECTED_ABI_VERSION:
         raise RuntimeError(
@@ -90,21 +162,28 @@ def verify_core_abi(lib: ctypes.CDLL) -> None:
             "请运行 ./scripts/build_cpp_core.sh 重新编译 C++17 核心库。"
         )
 
-    exp_cfg_sz = ctypes.sizeof(_QncPointCloudConfig)
-    got_cfg_sz = int(lib.quad_nav_projection_config_size())
-    if got_cfg_sz != exp_cfg_sz:
-        raise RuntimeError(
-            f"quad_nav_core C ABI 结构体 qnc_pointcloud_config_t 字节大小不匹配: "
-            f"Python={exp_cfg_sz}, C++={got_cfg_sz}，请运行 ./scripts/build_cpp_core.sh 重新编译。"
-        )
-
-    exp_stats_sz = ctypes.sizeof(_QncProjectionStats)
-    got_stats_sz = int(lib.quad_nav_projection_stats_size())
-    if got_stats_sz != exp_stats_sz:
-        raise RuntimeError(
-            f"quad_nav_core C ABI 结构体 qnc_projection_stats_t 字节大小不匹配: "
-            f"Python={exp_stats_sz}, C++={got_stats_sz}，请运行 ./scripts/build_cpp_core.sh 重新编译。"
-        )
+    for sym, cname, struct_cls in (
+        ("quad_nav_projection_config_size", "qnc_pointcloud_config_t", _QncPointCloudConfig),
+        ("quad_nav_projection_stats_size", "qnc_projection_stats_t", _QncProjectionStats),
+        ("quad_nav_proprio_packet_size", "qnc_proprio_packet_t", _QncProprioPacket),
+        ("quad_nav_leg_odom_config_size", "qnc_leg_odom_config_t", _QncLegOdomConfig),
+        ("quad_nav_leg_odom_state_size", "qnc_leg_odom_state_t", _QncLegOdomState),
+    ):
+        if not hasattr(lib, sym):
+            raise RuntimeError(
+                f"libquad_nav_core_c.so 缺少 ABI 校验符号 '{sym}'（可能为旧版编译产物），"
+                "请运行 ./scripts/build_cpp_core.sh 重新编译 C++17 核心库。"
+            )
+        fn = getattr(lib, sym)
+        fn.argtypes = []
+        fn.restype = ctypes.c_size_t
+        exp_sz = ctypes.sizeof(struct_cls)
+        got_sz = int(fn())
+        if got_sz != exp_sz:
+            raise RuntimeError(
+                f"quad_nav_core C ABI 结构体 {cname} 字节大小不匹配: "
+                f"Python={exp_sz}, C++={got_sz}，请运行 ./scripts/build_cpp_core.sh 重新编译。"
+            )
 
 
 def get_core_lib() -> ctypes.CDLL:
@@ -180,6 +259,45 @@ def get_core_lib() -> ctypes.CDLL:
         ctypes.c_int64,
     ]
     lib.qnc_validator_validate_step.restype = ctypes.c_int32
+
+    lib.qnc_default_leg_odom_config.argtypes = [ctypes.POINTER(_QncLegOdomConfig)]
+    lib.qnc_default_leg_odom_config.restype = None
+
+    lib.qnc_compute_foot_position_body.argtypes = [ctypes.c_int32, c_double_p, c_double_p]
+    lib.qnc_compute_foot_position_body.restype = ctypes.c_int32
+
+    lib.qnc_compute_foot_jacobian_body.argtypes = [ctypes.c_int32, c_double_p, c_double_p]
+    lib.qnc_compute_foot_jacobian_body.restype = ctypes.c_int32
+
+    lib.qnc_compute_base_velocity_from_leg.argtypes = [
+        ctypes.c_int32, c_double_p, c_double_p, c_double_p, c_double_p
+    ]
+    lib.qnc_compute_base_velocity_from_leg.restype = ctypes.c_int32
+
+    lib.qnc_leg_odom_create.argtypes = [ctypes.POINTER(_QncLegOdomConfig)]
+    lib.qnc_leg_odom_create.restype = ctypes.c_void_p
+
+    lib.qnc_leg_odom_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_leg_odom_destroy.restype = None
+
+    lib.qnc_leg_odom_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_leg_odom_reset.restype = None
+
+    lib.qnc_leg_odom_configure.argtypes = [ctypes.c_void_p, ctypes.POINTER(_QncLegOdomConfig)]
+    lib.qnc_leg_odom_configure.restype = ctypes.c_int32
+
+    lib.qnc_leg_odom_update.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_QncProprioPacket),
+        ctypes.POINTER(_QncLegOdomState),
+    ]
+    lib.qnc_leg_odom_update.restype = ctypes.c_int32
+
+    lib.qnc_leg_odom_get_state.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_QncLegOdomState),
+    ]
+    lib.qnc_leg_odom_get_state.restype = ctypes.c_int32
 
     _LIB_CACHE = lib
     return lib
@@ -517,6 +635,176 @@ class CppSensorStreamValidator:
     def close(self) -> None:
         if getattr(self, "_handle", None):
             self._lib.qnc_validator_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self) -> None:
+        self.close()
+
+
+def _to_c_leg_odom_config(cfg: LegOdomConfig) -> _QncLegOdomConfig:
+    c = _QncLegOdomConfig()
+    c.struct_size = ctypes.sizeof(_QncLegOdomConfig)
+    c.gravity_m_s2 = float(cfg.gravity_m_s2)
+    c.foot_radius_m = float(cfg.foot_radius_m)
+    c.max_dt_s = float(cfg.max_dt_s)
+    c.gyro_noise_rad_s = float(cfg.gyro_noise_rad_s)
+    c.acc_noise_m_s2 = float(cfg.acc_noise_m_s2)
+    c.gyro_bias_rw_rad_s2 = float(cfg.gyro_bias_rw_rad_s2)
+    c.acc_bias_rw_m_s3 = float(cfg.acc_bias_rw_m_s3)
+    c.leg_vel_noise_xy_m_s = float(cfg.leg_vel_noise_xy_m_s)
+    c.leg_vel_noise_z_m_s = float(cfg.leg_vel_noise_z_m_s)
+    c.gravity_dir_noise = float(cfg.gravity_dir_noise)
+    c.gravity_acc_gate_m_s2 = float(cfg.gravity_acc_gate_m_s2)
+    c.stance_height_sigma_m = float(cfg.stance_height_sigma_m)
+    c.stance_vz_sigma_m_s = float(cfg.stance_vz_sigma_m_s)
+    c.stance_innov_sigma_m_s = float(cfg.stance_innov_sigma_m_s)
+    c.stance_prob_min_update = float(cfg.stance_prob_min_update)
+    c.stance_alpha_up = float(cfg.stance_alpha_up)
+    c.stance_alpha_down = float(cfg.stance_alpha_down)
+    c.leg_min_z_grav_m = float(cfg.leg_min_z_grav_m)
+    c.freefall_acc_min_m_s2 = float(cfg.freefall_acc_min_m_s2)
+    c.freefall_acc_max_m_s2 = float(cfg.freefall_acc_max_m_s2)
+    c.huber_threshold_sigma = float(cfg.huber_threshold_sigma)
+    c.reject_threshold_sigma = float(cfg.reject_threshold_sigma)
+    c.zupt_dq_max_rad_s = float(cfg.zupt_dq_max_rad_s)
+    c.zupt_gyro_max_rad_s = float(cfg.zupt_gyro_max_rad_s)
+    c.zupt_acc_dev_m_s2 = float(cfg.zupt_acc_dev_m_s2)
+    c.zupt_vel_noise_m_s = float(cfg.zupt_vel_noise_m_s)
+    c.zupt_gyro_bias_noise_rad_s = float(cfg.zupt_gyro_bias_noise_rad_s)
+    c.zupt_min_steps = int(cfg.zupt_min_steps)
+    c.foot_z_anchor_noise_m = float(cfg.foot_z_anchor_noise_m)
+    c.foot_z_anchor_prob_thresh = float(cfg.foot_z_anchor_prob_thresh)
+    c.no_support_vel_noise_scale = float(cfg.no_support_vel_noise_scale)
+    c.no_support_pos_noise_m_s = float(cfg.no_support_pos_noise_m_s)
+    return c
+
+
+def _from_c_leg_odom_state(cs: _QncLegOdomState) -> LegOdomState:
+    return LegOdomState(
+        sim_time_s=float(cs.sim_time_s),
+        initialized=bool(cs.initialized),
+        health=LegOdomHealth(int(cs.health)),
+        confidence=float(cs.confidence),
+        pos_odom=make_readonly_copy(np.ctypeslib.as_array(cs.pos_odom), np.float64),
+        quat_odom_body_wxyz=make_readonly_copy(np.ctypeslib.as_array(cs.quat_odom_body_wxyz), np.float64),
+        vel_odom=make_readonly_copy(np.ctypeslib.as_array(cs.vel_odom), np.float64),
+        vel_body=make_readonly_copy(np.ctypeslib.as_array(cs.vel_body), np.float64),
+        ang_vel_body=make_readonly_copy(np.ctypeslib.as_array(cs.ang_vel_body), np.float64),
+        gyro_bias=make_readonly_copy(np.ctypeslib.as_array(cs.gyro_bias), np.float64),
+        acc_bias=make_readonly_copy(np.ctypeslib.as_array(cs.acc_bias), np.float64),
+        pose_cov_6x6=make_readonly_copy(np.ctypeslib.as_array(cs.pose_cov_6x6).reshape(6, 6), np.float64),
+        twist_cov_6x6=make_readonly_copy(np.ctypeslib.as_array(cs.twist_cov_6x6).reshape(6, 6), np.float64),
+        stance_prob=make_readonly_copy(np.ctypeslib.as_array(cs.stance_prob), np.float64),
+        active_stance_legs=int(cs.active_stance_legs),
+        zupt_active=bool(cs.zupt_active),
+    )
+
+
+def compute_foot_position_body_cpp(leg_id: int, q_leg: np.ndarray) -> np.ndarray:
+    """调用 C++17 核心计算单腿足心在 base_link 坐标系下的位置 r_B[3]。"""
+    lib = get_core_lib()
+    q_in = np.ascontiguousarray(q_leg, dtype=np.float64).reshape(3)
+    out = np.empty(3, dtype=np.float64)
+    c_dp = ctypes.POINTER(ctypes.c_double)
+    rc = lib.qnc_compute_foot_position_body(int(leg_id), q_in.ctypes.data_as(c_dp), out.ctypes.data_as(c_dp))
+    _check_status(lib, rc, "compute_foot_position_body")
+    return out
+
+
+def compute_foot_jacobian_body_cpp(leg_id: int, q_leg: np.ndarray) -> np.ndarray:
+    """调用 C++17 核心计算单腿足心解析线速度雅可比 J[3, 3]。"""
+    lib = get_core_lib()
+    q_in = np.ascontiguousarray(q_leg, dtype=np.float64).reshape(3)
+    out = np.empty((3, 3), dtype=np.float64)
+    c_dp = ctypes.POINTER(ctypes.c_double)
+    rc = lib.qnc_compute_foot_jacobian_body(int(leg_id), q_in.ctypes.data_as(c_dp), out.ctypes.data_as(c_dp))
+    _check_status(lib, rc, "compute_foot_jacobian_body")
+    return out
+
+
+def compute_base_velocity_from_leg_cpp(
+    leg_id: int,
+    q_leg: np.ndarray,
+    dq_leg: np.ndarray,
+    omega_body: np.ndarray,
+) -> np.ndarray:
+    """调用 C++17 核心按单腿公式 v_B = -(J*dq + omega_B x r_B) 推算机身线速度。"""
+    lib = get_core_lib()
+    q_in = np.ascontiguousarray(q_leg, dtype=np.float64).reshape(3)
+    dq_in = np.ascontiguousarray(dq_leg, dtype=np.float64).reshape(3)
+    w_in = np.ascontiguousarray(omega_body, dtype=np.float64).reshape(3)
+    out = np.empty(3, dtype=np.float64)
+    c_dp = ctypes.POINTER(ctypes.c_double)
+    rc = lib.qnc_compute_base_velocity_from_leg(
+        int(leg_id),
+        q_in.ctypes.data_as(c_dp),
+        dq_in.ctypes.data_as(c_dp),
+        w_in.ctypes.data_as(c_dp),
+        out.ctypes.data_as(c_dp),
+    )
+    _check_status(lib, rc, "compute_base_velocity_from_leg")
+    return out
+
+
+class CppLegOdomEstimator:
+    """封装 C++17 + Eigen 短距本体里程计 ES-EKF（仅接受白名单 ProprioPacket）。"""
+
+    def __init__(self, cfg: LegOdomConfig | None = None) -> None:
+        self._lib = get_core_lib()
+        if cfg is None:
+            self._handle = self._lib.qnc_leg_odom_create(None)
+        else:
+            c_cfg = _to_c_leg_odom_config(cfg)
+            self._handle = self._lib.qnc_leg_odom_create(ctypes.byref(c_cfg))
+        if not self._handle:
+            raise ValueError("无法创建 C++ LegOdomEstimator（配置非法或内存不足）")
+        self._c_pkt = _QncProprioPacket()
+        self._c_pkt.struct_size = ctypes.sizeof(_QncProprioPacket)
+        self._c_state = _QncLegOdomState()
+        self._c_state.struct_size = ctypes.sizeof(_QncLegOdomState)
+
+    def reset(self) -> None:
+        if self._handle:
+            self._lib.qnc_leg_odom_reset(self._handle)
+
+    def configure(self, cfg: LegOdomConfig) -> None:
+        c_cfg = _to_c_leg_odom_config(cfg)
+        rc = self._lib.qnc_leg_odom_configure(self._handle, ctypes.byref(c_cfg))
+        _check_status(self._lib, rc, "LegOdomEstimator.configure")
+
+    def update(self, pkt: ProprioPacket) -> LegOdomState:
+        if not isinstance(pkt, ProprioPacket):
+            raise TypeError(f"LegOdomEstimator.update 仅接受白名单 ProprioPacket，收到: {type(pkt).__name__}")
+        cp = self._c_pkt
+        cp.struct_size = ctypes.sizeof(_QncProprioPacket)
+        cp.sim_time_s = float(pkt.sim_time_s)
+        g = np.ascontiguousarray(pkt.gyro_body, dtype=np.float64).reshape(3)
+        a = np.ascontiguousarray(pkt.acc_body, dtype=np.float64).reshape(3)
+        q = np.ascontiguousarray(pkt.q, dtype=np.float64).reshape(12)
+        dq = np.ascontiguousarray(pkt.dq, dtype=np.float64).reshape(12)
+        ctypes.memmove(cp.gyro_body, g.ctypes.data, 24)
+        ctypes.memmove(cp.acc_body, a.ctypes.data, 24)
+        ctypes.memmove(cp.q, q.ctypes.data, 96)
+        ctypes.memmove(cp.dq, dq.ctypes.data, 96)
+
+        self._c_state.struct_size = ctypes.sizeof(_QncLegOdomState)
+        rc = self._lib.qnc_leg_odom_update(
+            self._handle,
+            ctypes.byref(cp),
+            ctypes.byref(self._c_state),
+        )
+        _check_status(self._lib, rc, "LegOdomEstimator.update")
+        return _from_c_leg_odom_state(self._c_state)
+
+    def state(self) -> LegOdomState:
+        self._c_state.struct_size = ctypes.sizeof(_QncLegOdomState)
+        rc = self._lib.qnc_leg_odom_get_state(self._handle, ctypes.byref(self._c_state))
+        _check_status(self._lib, rc, "LegOdomEstimator.state")
+        return _from_c_leg_odom_state(self._c_state)
+
+    def close(self) -> None:
+        if getattr(self, "_handle", None):
+            self._lib.qnc_leg_odom_destroy(self._handle)
             self._handle = None
 
     def __del__(self) -> None:
