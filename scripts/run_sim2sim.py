@@ -76,6 +76,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("--no-camera 与 --scene-only、--show-depth 不可同时使用")
     if not np.isfinite(args.duration) or args.duration < 0:
         parser.error("duration 必须是非负有限值")
+    for flag, val in (
+        ("--vx", args.vx),
+        ("--vy", args.vy),
+        ("--wz", args.wz),
+        ("--cam-fovy", args.cam_fovy),
+        ("--cam-min-depth", args.cam_min_depth),
+        ("--cam-mount-x", args.cam_mount_x),
+        ("--cam-mount-y", args.cam_mount_y),
+        ("--cam-mount-z", args.cam_mount_z),
+        ("--cam-roll", args.cam_roll),
+        ("--cam-pitch", args.cam_pitch),
+        ("--cam-yaw", args.cam_yaw),
+    ):
+        if val is not None and not np.isfinite(val):
+            parser.error(f"{flag} 必须为有限实数，收到: {val}")
     return args
 
 

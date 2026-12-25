@@ -84,8 +84,8 @@ class CameraIntrinsics:
     def from_fovy(cls, width: int, height: int, fovy_deg: float) -> "CameraIntrinsics":
         if width <= 0 or height <= 0:
             raise ValueError(f"相机分辨率必须为正整数: {width}x{height}")
-        if not (1.0 < fovy_deg < 175.0):
-            raise ValueError(f"垂直视场角 fovy_deg 必须在 (1, 175) 度之间: {fovy_deg}")
+        if not math.isfinite(fovy_deg) or not (1.0 < fovy_deg < 175.0):
+            raise ValueError(f"垂直视场角 fovy_deg 必须为 (1, 175) 度内的有限实数: {fovy_deg}")
         fovy_rad = math.radians(float(fovy_deg))
         fy = (height / 2.0) / math.tan(fovy_rad / 2.0)
         fx = fy  # OpenGL/MuJoCo 透视投影为正方形像素
@@ -106,12 +106,25 @@ class CameraIntrinsics:
 
 @dataclass(frozen=True)
 class CameraExtrinsics:
-    """相机相对机器人机身的 6-DoF 安装外参（默认对齐 XZ2 实机 D435i：顶板前沿前 12cm、上 4cm、下倾 20°）。"""
+    """相机相对机器人机身的 6-DoF 安装外参（默认对齐 XZ2 实机 D435i：STL 顶板前框上沿前 12cm、上 4cm、下倾 20°）。"""
 
-    mount_pos_body_m: tuple[float, float, float] = (0.2888, 0.0, 0.1012)
+    mount_pos_body_m: tuple[float, float, float] = (0.2800, 0.0, 0.1050)
     roll_deg: float = 0.0
     pitch_down_deg: float = 20.0
     yaw_deg: float = 0.0
+
+    def __post_init__(self) -> None:
+        if len(self.mount_pos_body_m) != 3 or not all(
+            math.isfinite(float(v)) for v in self.mount_pos_body_m
+        ):
+            raise ValueError(f"mount_pos_body_m 必须包含 3 个有限实数: {self.mount_pos_body_m}")
+        for fname, val in (
+            ("roll_deg", self.roll_deg),
+            ("pitch_down_deg", self.pitch_down_deg),
+            ("yaw_deg", self.yaw_deg),
+        ):
+            if not math.isfinite(float(val)):
+                raise ValueError(f"相机姿态外参 {fname} 必须为有限实数: {val}")
 
     @property
     def mount_height_m(self) -> float:
@@ -177,12 +190,19 @@ class CameraConfig:
 
     def __post_init__(self) -> None:
         CameraIntrinsics.from_fovy(self.width, self.height, self.fovy_deg)
-        if not 0 < self.min_depth_m < self.max_depth_m < math.inf:
+        if (
+            not math.isfinite(self.min_depth_m)
+            or not math.isfinite(self.max_depth_m)
+            or not (0.0 < self.min_depth_m < self.max_depth_m)
+        ):
             raise ValueError("深度范围须为正、有限、递增")
-        if not 0 < self.fps < math.inf:
+        if not math.isfinite(self.fps) or not (0.0 < self.fps):
             raise ValueError("fps 必须为正有限数")
-        if self.c_scheme_enabled and (min(self.c_scheme_width, self.c_scheme_height) < 1
-                                      or self.c_scheme_clip_max_m <= self.min_depth_m):
+        if self.c_scheme_enabled and (
+            min(self.c_scheme_width, self.c_scheme_height) < 1
+            or not math.isfinite(self.c_scheme_clip_max_m)
+            or self.c_scheme_clip_max_m <= self.min_depth_m
+        ):
             raise ValueError("无效的 C 方案预览分辨率或深度上限")
 
     @classmethod
@@ -191,7 +211,10 @@ class CameraConfig:
         cam = raw.get("camera", raw)
         ext = cam.get("extrinsics", {})
         c_cfg = cam.get("c_scheme_preview", {})
-        pos = tuple(float(x) for x in ext.get("mount_pos_body_m", [0.2888, 0.0, 0.1012]))
+        pos_raw = ext.get("mount_pos_body_m", [0.2800, 0.0, 0.1050])
+        if len(pos_raw) != 3:
+            raise ValueError(f"mount_pos_body_m 必须包含 3 个数值: {pos_raw}")
+        pos = tuple(float(x) for x in pos_raw)
         return cls(
             name=str(cam.get("name", "front_depth_cam")),
             width=int(cam.get("width", 424)),
@@ -250,10 +273,11 @@ class ForwardDepthCamera:
         self._renderer = mujoco.Renderer(self.model, height=self.cfg.height, width=self.cfg.width)
 
     def _apply_camera_params_to_model(self) -> None:
-        # MuJoCo 的近远裁剪面以场景 extent 为单位，近面须足够小（<=0.05 m）以如实渲染盲区内近距障碍并由 min_depth_m 屏蔽。
+        # MuJoCo 的近远裁剪面以场景 extent 为单位，将近面压至 <=0.002 m，防止贴近镜头的近障被近裁剪面穿透泄露后方背景，同时在有效量程内维持亚毫米级深度缓冲精度。
         vis = self.model.vis
-        vis.map.znear = min(vis.map.znear, min(0.05, self.cfg.min_depth_m * 0.5) / self.model.stat.extent)
-        vis.map.zfar = max(vis.map.zfar, self.cfg.max_depth_m * 2 / self.model.stat.extent)
+        extent = max(1e-6, float(self.model.stat.extent))
+        vis.map.znear = min(vis.map.znear, min(0.002, self.cfg.min_depth_m * 0.5) / extent)
+        vis.map.zfar = max(vis.map.zfar, self.cfg.max_depth_m * 2 / extent)
         vis.global_.offwidth = max(vis.global_.offwidth, self.cfg.width)
         vis.global_.offheight = max(vis.global_.offheight, self.cfg.height)
         self.model.cam_pos[self.cam_id] = np.asarray(self.cfg.extrinsics.mount_pos_body_m, dtype=np.float64)

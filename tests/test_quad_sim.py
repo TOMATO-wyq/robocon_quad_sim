@@ -398,7 +398,7 @@ def test_d435i_default_config_and_yaml_alignment() -> None:
     assert yaml_cfg.min_depth_m == pytest.approx(0.28)
     assert yaml_cfg.max_depth_m == pytest.approx(3.50)
     assert yaml_cfg.fps == pytest.approx(25.0)
-    assert yaml_cfg.extrinsics.mount_pos_body_m == pytest.approx((0.2888, 0.0, 0.1012), abs=1e-6)
+    assert yaml_cfg.extrinsics.mount_pos_body_m == pytest.approx((0.2800, 0.0, 0.1050), abs=1e-6)
     assert yaml_cfg.extrinsics.roll_deg == pytest.approx(0.0)
     assert yaml_cfg.extrinsics.pitch_down_deg == pytest.approx(20.0)
     assert yaml_cfg.extrinsics.yaw_deg == pytest.approx(0.0)
@@ -407,21 +407,29 @@ def test_d435i_default_config_and_yaml_alignment() -> None:
     assert 87.0 <= intr.fovx_deg <= 89.0
     assert intr.fovx_deg == pytest.approx(88.80, abs=0.05)
 
-    # 校验外参相对 xz2.xml base_link_collision 顶板前沿 (x_max, z_max) 精确叠加 (+0.12, 0, +0.04) m
+    # 校验外参相对 visual_base_link.stl 真实顶板前框上沿 (160.0, 0, 65.0) mm 精确叠加 (+120, 0, +40) mm
+    # （区别于顶板主平面 (155.4, 0, 60.5) mm 及简化碰撞盒包络 (168.8, 0, 61.2) mm）
     res = SceneComposer().compose("flat", robot_xml_path=DEFAULT_XZ2_XML)
     m = res.mj_model
     d = mujoco.MjData(m)
     mujoco.mj_forward(m, d)
     base_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "base_link")
-    gid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "base_link_collision")
-    sx, sy, sz = m.geom_size[gid]
-    corners = np.array([[dx * sx, dy * sy, dz * sz] for dx in (-1, 1) for dy in (-1, 1) for dz in (-1, 1)])
-    corners_w = corners @ d.geom_xmat[gid].reshape(3, 3).T + d.geom_xpos[gid]
-    corners_b = (corners_w - d.xpos[base_id]) @ d.xmat[base_id].reshape(3, 3)
-    x_top_front = float(corners_b[:, 0].max())
-    z_top_front = float(corners_b[:, 2].max())
-    assert yaml_cfg.extrinsics.mount_pos_body_m[0] == pytest.approx(x_top_front + 0.12, abs=1e-4)
-    assert yaml_cfg.extrinsics.mount_pos_body_m[2] == pytest.approx(z_top_front + 0.04, abs=1e-4)
+    mesh_gid = next(
+        gid for gid in range(m.ngeom)
+        if m.geom_bodyid[gid] == base_id and m.geom_type[gid] == mujoco.mjtGeom.mjGEOM_MESH
+    )
+    mid = m.geom_dataid[mesh_gid]
+    v_adr, v_num = m.mesh_vertadr[mid], m.mesh_vertnum[mid]
+    verts_w = m.mesh_vert[v_adr : v_adr + v_num] @ d.geom_xmat[mesh_gid].reshape(3, 3).T + d.geom_xpos[mesh_gid]
+    verts_b = (verts_w - d.xpos[base_id]) @ d.xmat[base_id].reshape(3, 3)
+
+    top_lip = verts_b[np.abs(verts_b[:, 2] - 0.0650) < 2e-4]
+    x_top_lip = float(top_lip[:, 0].max())
+    z_top_lip = float(np.median(top_lip[:, 2]))
+    assert x_top_lip == pytest.approx(0.1600, abs=1e-4)
+    assert z_top_lip == pytest.approx(0.0650, abs=1e-4)
+    assert yaml_cfg.extrinsics.mount_pos_body_m[0] == pytest.approx(x_top_lip + 0.12, abs=1e-4)
+    assert yaml_cfg.extrinsics.mount_pos_body_m[2] == pytest.approx(z_top_lip + 0.04, abs=1e-4)
 
 
 def test_d435i_zero_self_occlusion_standing_and_walking() -> None:
@@ -560,3 +568,95 @@ def test_cli_camera_extrinsics_overrides() -> None:
     assert cfg.extrinsics.roll_deg == pytest.approx(1.5)
     assert cfg.extrinsics.pitch_down_deg == pytest.approx(25.0)
     assert cfg.extrinsics.yaw_deg == pytest.approx(-3.0)
+
+
+@pytest.mark.parametrize("near_dist_m", [0.03, 0.01])
+def test_d435i_coaxial_very_near_obstacle_no_penetration(near_dist_m: float) -> None:
+    """同轴 1cm/3cm 近障挡板后接 1m 远墙时，近裁剪面不得穿透挡板泄露后方点云。"""
+    half_thick = 0.002
+    near_center_x = near_dist_m + half_thick
+    xml = f"""
+    <mujoco model="coaxial_near_obstacle_test">
+      <statistic center="0 0 0.5" extent="14.0"/>
+      <worldbody>
+        <light pos="0 0 3" dir="0 0 -1"/>
+        <body name="cam_base" pos="0 0 0.5">
+          <camera name="front_depth_cam" pos="0 0 0" fovy="58"/>
+        </body>
+        <geom name="near_blocker" type="box" pos="{near_center_x:.6f} 0 0.5" size="{half_thick} 0.5 0.5" rgba="0.8 0.2 0.2 1"/>
+        <geom name="back_wall" type="box" pos="1.01 0 0.5" size="0.01 2.0 2.0" rgba="0.2 0.7 0.3 1"/>
+      </worldbody>
+    </mujoco>
+    """
+    model = mujoco.MjModel.from_xml_string(xml)
+    data = mujoco.MjData(model)
+    cfg = CameraConfig(
+        extrinsics=CameraExtrinsics(mount_pos_body_m=(0.0, 0.0, 0.0), pitch_down_deg=0.0),
+    )
+    cam = ForwardDepthCamera(model, cfg)
+    try:
+        mujoco.mj_forward(model, data)
+        frame = cam.capture(data, step_index=1)
+        assert np.allclose(frame.depth_raw_m, near_dist_m, atol=2e-3)
+        assert int(frame.valid_mask.sum()) == 0
+        assert np.all(np.isnan(frame.depth_m))
+        pts = cam.depth_to_pointcloud(frame, target_frame="optical")
+        assert pts.shape == (0, 3)
+    finally:
+        cam.close()
+
+
+def test_stairs_3cm_close_surface_returns_zero_points() -> None:
+    """复现 stairs 场景镜头距台阶顶面仅 3cm 的俯视工况：不得穿透台阶输出地面假点。"""
+    cfg = CameraConfig(
+        extrinsics=CameraExtrinsics(mount_pos_body_m=(2.45, 0.0, 0.044), pitch_down_deg=90.0),
+    )
+    composed = SceneComposer().compose("stairs", robot_xml_path=None, camera_cfg=cfg, spawn_pos=(0.0, 0.0, 0.306))
+    data = mujoco.MjData(composed.mj_model)
+    cam = ForwardDepthCamera(composed.mj_model, cfg)
+    try:
+        mujoco.mj_forward(composed.mj_model, data)
+        frame = cam.capture(data, step_index=0)
+        assert np.allclose(frame.depth_raw_m, 0.030, atol=2e-3)
+        assert int(frame.valid_mask.sum()) == 0
+        pts = cam.depth_to_pointcloud(frame, target_frame="body", stride=2, with_rgb=True)
+        assert pts.shape == (0, 6)
+    finally:
+        cam.close()
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_camera_rejects_nonfinite_params_and_cli_args(bad: float) -> None:
+    with pytest.raises(ValueError):
+        CameraExtrinsics(mount_pos_body_m=(bad, 0.0, 0.1))
+    with pytest.raises(ValueError):
+        CameraExtrinsics(mount_pos_body_m=(0.28, bad, 0.1))
+    with pytest.raises(ValueError):
+        CameraExtrinsics(mount_pos_body_m=(0.28, 0.0, bad))
+    with pytest.raises(ValueError):
+        CameraExtrinsics(roll_deg=bad)
+    with pytest.raises(ValueError):
+        CameraExtrinsics(pitch_down_deg=bad)
+    with pytest.raises(ValueError):
+        CameraExtrinsics(yaw_deg=bad)
+    with pytest.raises(ValueError):
+        CameraConfig(fovy_deg=bad)
+    with pytest.raises(ValueError):
+        CameraConfig(min_depth_m=bad)
+    with pytest.raises(ValueError):
+        CameraConfig(max_depth_m=bad)
+    with pytest.raises(ValueError):
+        CameraConfig(fps=bad)
+    with pytest.raises(ValueError):
+        CameraConfig(c_scheme_clip_max_m=bad)
+
+    bad_str = str(bad)
+    for flag in (
+        "--cam-mount-x", "--cam-mount-y", "--cam-mount-z",
+        "--cam-roll", "--cam-pitch", "--cam-yaw",
+        "--cam-fovy", "--cam-min-depth",
+        "--vx", "--vy", "--wz",
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            parse_args([flag, bad_str])
+        assert exc_info.value.code != 0
