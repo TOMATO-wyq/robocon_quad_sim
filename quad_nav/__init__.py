@@ -25,6 +25,19 @@ from .detect_bridge import (
     CppBridgeDetector,
     EvidenceStatus,
 )
+from .fsm import (
+    BridgeDeckAheadObs,
+    BridgeFsmConfig,
+    BridgeFsmOutput,
+    BridgeFsmState,
+    BridgeHoldReason,
+    CppBridgeSkillFSM,
+    observe_bridge_deck_ahead_cpp,
+)
+from .skills import (
+    BridgeSkillStepResult,
+    NarrowBridgeSkill,
+)
 from .path import (
     Path2D,
     PathPoint2D,
@@ -65,12 +78,19 @@ from .types import (
 
 __all__ = [
     "BridgeAnchorSet",
+    "BridgeDeckAheadObs",
     "BridgeDetectionResult",
     "BridgeDetectorConfig",
+    "BridgeFsmConfig",
+    "BridgeFsmOutput",
+    "BridgeFsmState",
+    "BridgeHoldReason",
     "BridgeRejectReason",
+    "BridgeSkillStepResult",
     "BridgeTrackState",
     "CANONICAL_JOINT_NAMES",
     "CppBridgeDetector",
+    "CppBridgeSkillFSM",
     "CppLegOdomEstimator",
     "CppObstacleTrackBank",
     "CppPathTracker",
@@ -82,6 +102,7 @@ __all__ = [
     "LegOdomConfig",
     "LegOdomHealth",
     "LegOdomState",
+    "NarrowBridgeSkill",
     "ObstacleTrackConfig",
     "Path2D",
     "PathPoint2D",
@@ -104,6 +125,7 @@ __all__ = [
     "generate_quintic_scurve_path",
     "generate_straight_path",
     "generate_straight_path_from_heading",
+    "observe_bridge_deck_ahead_cpp",
     "project_depth_cpp",
     "project_depth_numpy_ref",
     "strip_yaw_from_quat_wxyz",

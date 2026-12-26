@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define QUAD_NAV_CORE_ABI_VERSION 5U
+#define QUAD_NAV_CORE_ABI_VERSION 6U
 
 typedef struct qnc_pointcloud_config_t {
     uint32_t struct_size;
@@ -39,6 +39,7 @@ typedef struct qnc_leg_odom_t qnc_leg_odom_t;
 typedef struct qnc_path_tracker_t qnc_path_tracker_t;
 typedef struct qnc_bridge_detector_t qnc_bridge_detector_t;
 typedef struct qnc_obstacle_track_bank_t qnc_obstacle_track_bank_t;
+typedef struct qnc_bridge_fsm_t qnc_bridge_fsm_t;
 
 typedef struct qnc_proprio_packet_t {
     uint32_t struct_size;
@@ -342,11 +343,133 @@ typedef struct qnc_bridge_track_state_t {
     double p4_bg[3];
 } qnc_bridge_track_state_t;
 
+typedef struct qnc_bridge_fsm_config_t {
+    uint32_t struct_size;
+    double search_speed_m_s;
+    double search_step_m;
+    double search_max_dist_m;
+    double approach_offset_a_m;
+    double pre_entry_gate_dist_m;
+    double min_pre_entry_standoff_m;
+    double align_lat_tol_m;
+    double align_yaw_tol_rad;
+    double align_speed_m_s;
+    double cross_speed_m_s;
+    double verify_speed_m_s;
+    double exit_clear_target_extra_m;
+    double path_ds_m;
+    double default_bridge_length_m;
+    double default_bridge_width_m;
+    double foot_radius_m;
+    double foot_contact_pad_m;
+    double foot_swing_margin_m;
+    double tracking_margin_m;
+    double cov_sigma_mult;
+    double lock_lat_std_m;
+    double lock_yaw_std_rad;
+    double min_clearance_margin_m;
+    double default_blind_dist_m;
+    double max_brake_decel_m_s2;
+    double brake_lead_time_s;
+    double min_support_runway_m;
+    double reproject_pos_thresh_m;
+    double reproject_yaw_thresh_deg;
+    double entrance_freeze_dist_m;
+    double exit_freeze_dist_m;
+    double far_edge_alpha_lat;
+    double far_edge_alpha_yaw;
+    double far_edge_max_lat_innov_m;
+    double far_edge_max_yaw_innov_deg;
+    double exit_alpha_lon;
+    double exit_max_lon_innov_m;
+    int32_t min_exit_obs_votes;
+    double blind_window_start_m;
+    int32_t max_early_vision_loss_frames;
+    double early_vision_timeout_s;
+    int32_t allow_reacquire;
+    int32_t max_reacquire_attempts;
+    double max_blind_dist_m;
+    double max_blind_time_s;
+    double max_blind_pos_std_m;
+    double max_blind_yaw_std_rad;
+    double min_odom_confidence_align;
+    double min_odom_confidence_cross;
+    int32_t max_low_conf_cross_ticks;
+    double odom_timeout_s;
+    double max_tilt_stop_rad;
+    double rear_foot_clear_margin_m;
+    double verify_max_tilt_rad;
+    double verify_max_speed_m_s;
+    double verify_max_wz_rad_s;
+    int32_t verify_settle_ticks;
+    qnc_path_tracker_config_t tracker;
+} qnc_bridge_fsm_config_t;
+
+typedef struct qnc_bridge_deck_obs_t {
+    uint32_t struct_size;
+    double sim_time_s;
+    int32_t valid_frame;
+    double valid_depth_ratio;
+    int32_t deck_visible;
+    double lateral_center_bg_m;
+    double deck_yaw_bg_rad;
+    double measured_width_m;
+    double deck_x_min_bg_m;
+    double deck_x_max_bg_m;
+    int32_t exit_edge_visible;
+    double exit_pos_bg[3];
+    double confidence;
+} qnc_bridge_deck_obs_t;
+
+typedef struct qnc_bridge_fsm_output_t {
+    uint32_t struct_size;
+    int32_t state;
+    int32_t hold_reason;
+    double vx_cmd;
+    double vy_cmd;
+    double wz_cmd;
+    int32_t entrance_frozen;
+    int32_t exit_locked;
+    int32_t exit_frozen;
+    int32_t blind_mode_active;
+    int32_t clearance_gate_passed;
+    int32_t all_feet_cleared_exit;
+    int32_t skill_completed;
+    int32_t plan_version;
+    int32_t exit_obs_votes;
+    int32_t early_vision_loss_count;
+    double bridge_width_m;
+    double bridge_length_m;
+    double bridge_axis_yaw_odom;
+    double p1_odom[3];
+    double p2_odom[3];
+    double p4_odom[3];
+    double robot_x_in_h_m;
+    double robot_y_in_h_m;
+    double robot_yaw_in_h_rad;
+    double measured_foot_half_width_m;
+    double clearance_required_m;
+    double clearance_available_m;
+    double clearance_margin_m;
+    double brake_dist_m;
+    double blind_dist_m;
+    double blind_time_s;
+    double odom_pos_std_m;
+    double odom_yaw_std_rad;
+    double rear_foot_min_s_past_exit_m;
+    double foot_pos_odom[12];
+    double foot_s_in_h[4];
+    double foot_t_in_h[4];
+    qnc_tracker_output_t tracker_out;
+} qnc_bridge_fsm_output_t;
+
 const char* qnc_status_to_string(int32_t status);
 const char* qnc_tracker_status_to_string(int32_t tracker_status);
 const char* qnc_evidence_status_to_string(int32_t evidence_status);
 const char* qnc_bridge_reject_reason_to_string(int32_t reject_reason);
 const char* qnc_track_state_to_string(int32_t track_state);
+const char* qnc_fsm_state_to_string(int32_t fsm_state);
+const char* qnc_hold_reason_to_string(int32_t hold_reason);
 
 uint32_t quad_nav_abi_version(void);
 size_t quad_nav_projection_config_size(void);
@@ -362,6 +485,9 @@ size_t quad_nav_bridge_detector_config_size(void);
 size_t quad_nav_bridge_detection_size(void);
 size_t quad_nav_obstacle_track_config_size(void);
 size_t quad_nav_bridge_track_state_size(void);
+size_t quad_nav_bridge_fsm_config_size(void);
+size_t quad_nav_bridge_deck_obs_size(void);
+size_t quad_nav_bridge_fsm_output_size(void);
 
 void qnc_default_pointcloud_config(qnc_pointcloud_config_t* out_cfg);
 
@@ -553,6 +679,47 @@ int32_t qnc_obstacle_track_bank_predict_for_odom(
     const qnc_leg_odom_state_t* current_odom,
     const double R_bg_b_opt[9],
     qnc_bridge_track_state_t* out_track);
+
+// Stage 5: Single-stage autonomous BridgeSkillFSM, clearance gate & blind-zone handover
+void qnc_default_bridge_fsm_config(qnc_bridge_fsm_config_t* out_cfg);
+qnc_bridge_fsm_t* qnc_bridge_fsm_create(const qnc_bridge_fsm_config_t* cfg);
+void qnc_bridge_fsm_destroy(qnc_bridge_fsm_t* fsm);
+void qnc_bridge_fsm_reset(qnc_bridge_fsm_t* fsm);
+int32_t qnc_bridge_fsm_configure(
+    qnc_bridge_fsm_t* fsm,
+    const qnc_bridge_fsm_config_t* cfg);
+int32_t qnc_observe_bridge_deck_ahead(
+    double sim_time_s,
+    int64_t step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    double expected_width_m,
+    double expected_height_m,
+    double expected_yaw_bg_rad,
+    double expected_lat_bg_m,
+    qnc_bridge_deck_obs_t* out_obs);
+int32_t qnc_bridge_fsm_step(
+    qnc_bridge_fsm_t* fsm,
+    double sim_time_s,
+    const qnc_leg_odom_state_t* odom_state,
+    double odom_age_s,
+    const double q_joints[12],
+    const qnc_bridge_track_state_t* track_opt,
+    int32_t has_new_vision_frame,
+    int32_t vision_frame_valid,
+    const qnc_bridge_deck_obs_t* deck_obs_opt,
+    qnc_bridge_fsm_output_t* out_fsm);
+int32_t qnc_bridge_fsm_get_active_path(
+    const qnc_bridge_fsm_t* fsm,
+    qnc_path_point_2d_t* out_pts,
+    uint64_t capacity,
+    uint64_t* out_count,
+    double* out_total_length);
 
 #ifdef __cplusplus
 }

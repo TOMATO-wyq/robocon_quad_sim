@@ -95,7 +95,7 @@ def _make_healthy_odom(t_s: float, x: float = 0.0, y: float = 0.0, yaw: float = 
 def test_stage4_abi_v5_and_yaml_configs() -> None:
     """校验 C ABI v5、全部阶段 4 结构体 struct_size 以及 YAML 配置与 narrow_bridge_ext 预设。"""
     lib = get_core_lib()
-    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 5
+    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION and EXPECTED_ABI_VERSION >= 5
     assert int(lib.quad_nav_bridge_detector_config_size()) == ctypes.sizeof(_QncBridgeDetectorConfig)
     assert int(lib.quad_nav_bridge_detection_size()) == ctypes.sizeof(_QncBridgeDetection)
     assert int(lib.quad_nav_obstacle_track_config_size()) == ctypes.sizeof(_QncObstacleTrackConfig)

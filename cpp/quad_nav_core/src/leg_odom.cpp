@@ -407,8 +407,10 @@ void LegOdomEstimator::update_velocity_measurement(
     }
 
     const Vec15 dx = K * innov;
-    // Prevent leg velocity from touching yaw through any residual cross-covariance
+    // Decoupled velocity measurement update: refine velocity and acc bias without retroactively
+    // teleporting position via noisy P_pv cross-covariance during ledge step-up / step-down impacts.
     Vec15 dx_clean = dx;
+    dx_clean.segment<3>(0).setZero();
     dx_clean.segment<3>(6).setZero();
     dx_clean.segment<3>(9).setZero();
     inject_error_state(dx_clean, false);
@@ -603,15 +605,36 @@ Status LegOdomEstimator::update(const ProprioPacket& pkt, LegOdomState& state_ou
         foot_z_grav[i] = up_body.dot(pf) - cfg_.foot_radius_m;
         foot_z_body[i] = pf.z() - cfg_.foot_radius_m;
         foot_vz_odom[i] = v_odom_.z() + up_body.dot(v_rel_b);
-        min_z_grav = std::min(min_z_grav, foot_z_grav[i]);
-        min_z_body = std::min(min_z_body, foot_z_body[i]);
     }
 
-    // Build consensus velocity from the lowest legs (helps handle rapid body acceleration without false rejection)
+    // Compute lowest supporting foot height excluding legs actively plunging downward off a ledge
+    // (on flat ground all stance legs satisfy |foot_vz_odom| < 0.22 so behavior is bit-identical).
+    for (std::size_t i = 0; i < kNumLegs; ++i) {
+        if (std::abs(foot_vz_odom[i]) < 0.22) {
+            min_z_grav = std::min(min_z_grav, foot_z_grav[i]);
+            min_z_body = std::min(min_z_body, foot_z_body[i]);
+        }
+    }
+    if (!std::isfinite(min_z_body)) {
+        for (std::size_t i = 0; i < kNumLegs; ++i) {
+            min_z_grav = std::min(min_z_grav, foot_z_grav[i]);
+            min_z_body = std::min(min_z_body, foot_z_body[i]);
+        }
+    }
+
+    // Build consensus velocity from the lowest legs (helps handle rapid body acceleration without false rejection).
+    // When front and rear feet span a multi-elevation step/ledge (> 5.5 cm vertical separation),
+    // prefer legs with tightest inertial velocity agreement instead of a plunging/impacting lower foot.
     std::array<std::size_t, kNumLegs> order = {0, 1, 2, 3};
     std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
         return foot_z_body[a] < foot_z_body[b];
     });
+    const bool multi_level_step = (foot_z_body[order[2]] - foot_z_body[order[0]]) > 0.055;
+    if (multi_level_step) {
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            return (v_odom_leg[a] - v_odom_).norm() < (v_odom_leg[b] - v_odom_).norm();
+        });
+    }
     const Eigen::Vector3d v_low_pair = 0.5 * (v_odom_leg[order[0]] + v_odom_leg[order[1]]);
     const double low_pair_spread = (v_odom_leg[order[0]] - v_odom_leg[order[1]]).norm();
 
@@ -636,8 +659,15 @@ Status LegOdomEstimator::update(const ProprioPacket& pkt, LegOdomState& state_ou
         const double dz = 0.7 * dz_body + 0.3 * std::min(dz_body, dz_grav);
         const double s_h = std::exp(-std::pow(dz / cfg_.stance_height_sigma_m, 2));
 
-        // Foot vertical speed near zero in odom frame
-        const double s_vz = std::exp(-std::pow(foot_vz_odom[i] / cfg_.stance_vz_sigma_m_s, 2));
+        // Foot vertical speed near zero in odom frame.
+        // When consecutive no-support ticks accumulate (e.g. stepping down a 10 cm ledge impact),
+        // widen vz_sigma with vertical velocity uncertainty P_(5,5) just like innov_sigma above
+        // so stance re-acquisition cannot deadlock after touchdown while flat/airborne remain intact.
+        const double vz_cov_std = std::sqrt(std::max(0.0, P_(5, 5)));
+        const double vz_sigma = (no_support_streak_ >= 2)
+            ? std::max(cfg_.stance_vz_sigma_m_s, 2.0 * vz_cov_std + 0.15)
+            : cfg_.stance_vz_sigma_m_s;
+        const double s_vz = std::exp(-std::pow(foot_vz_odom[i] / vz_sigma, 2));
 
         // Innovation consistency vs inertial prediction (and multi-leg consensus when pair agrees)
         const double err_pred = (v_odom_leg[i] - v_odom_).norm();
@@ -648,7 +678,15 @@ Status LegOdomEstimator::update(const ProprioPacket& pkt, LegOdomState& state_ou
         }
         const double s_innov = std::exp(-std::pow(err_ref / innov_sigma, 2));
 
-        raw_prob[i] = std::clamp(s_reach * s_h * s_vz * s_innov, 0.0, 1.0);
+        // Multi-elevation step/ledge support: when front and rear feet stand on surfaces differing
+        // by up to ~14 cm (e.g. climbing onto or stepping off a 10 cm bridge), a kinematically
+        // stationary foot (low |foot_vz_odom| and tight velocity agreement) remains in stance.
+        const double s_h_eff =
+            (std::abs(foot_vz_odom[i]) < 0.18 && err_pred < 0.24 && dz > 0.038 && dz < 0.14)
+                ? std::max(s_h, 0.85)
+                : s_h;
+
+        raw_prob[i] = std::clamp(s_reach * s_h_eff * s_vz * s_innov, 0.0, 1.0);
     }
 
     // Asymmetric hysteresis smoothing: fast drop on liftoff/slip/airborne, cautious rise on touchdown impact

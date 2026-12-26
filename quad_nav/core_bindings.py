@@ -27,7 +27,7 @@ from .types import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB_PATH = REPO_ROOT / "cpp" / "quad_nav_core" / "build" / "libquad_nav_core_c.so"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_cpp_core.sh"
-EXPECTED_ABI_VERSION = 5
+EXPECTED_ABI_VERSION = 6
 
 
 class _QncPointCloudConfig(ctypes.Structure):
@@ -383,6 +383,132 @@ class _QncBridgeTrackState(ctypes.Structure):
     ]
 
 
+class _QncBridgeFsmConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("search_speed_m_s", ctypes.c_double),
+        ("search_step_m", ctypes.c_double),
+        ("search_max_dist_m", ctypes.c_double),
+        ("approach_offset_a_m", ctypes.c_double),
+        ("pre_entry_gate_dist_m", ctypes.c_double),
+        ("min_pre_entry_standoff_m", ctypes.c_double),
+        ("align_lat_tol_m", ctypes.c_double),
+        ("align_yaw_tol_rad", ctypes.c_double),
+        ("align_speed_m_s", ctypes.c_double),
+        ("cross_speed_m_s", ctypes.c_double),
+        ("verify_speed_m_s", ctypes.c_double),
+        ("exit_clear_target_extra_m", ctypes.c_double),
+        ("path_ds_m", ctypes.c_double),
+        ("default_bridge_length_m", ctypes.c_double),
+        ("default_bridge_width_m", ctypes.c_double),
+        ("foot_radius_m", ctypes.c_double),
+        ("foot_contact_pad_m", ctypes.c_double),
+        ("foot_swing_margin_m", ctypes.c_double),
+        ("tracking_margin_m", ctypes.c_double),
+        ("cov_sigma_mult", ctypes.c_double),
+        ("lock_lat_std_m", ctypes.c_double),
+        ("lock_yaw_std_rad", ctypes.c_double),
+        ("min_clearance_margin_m", ctypes.c_double),
+        ("default_blind_dist_m", ctypes.c_double),
+        ("max_brake_decel_m_s2", ctypes.c_double),
+        ("brake_lead_time_s", ctypes.c_double),
+        ("min_support_runway_m", ctypes.c_double),
+        ("reproject_pos_thresh_m", ctypes.c_double),
+        ("reproject_yaw_thresh_deg", ctypes.c_double),
+        ("entrance_freeze_dist_m", ctypes.c_double),
+        ("exit_freeze_dist_m", ctypes.c_double),
+        ("far_edge_alpha_lat", ctypes.c_double),
+        ("far_edge_alpha_yaw", ctypes.c_double),
+        ("far_edge_max_lat_innov_m", ctypes.c_double),
+        ("far_edge_max_yaw_innov_deg", ctypes.c_double),
+        ("exit_alpha_lon", ctypes.c_double),
+        ("exit_max_lon_innov_m", ctypes.c_double),
+        ("min_exit_obs_votes", ctypes.c_int32),
+        ("blind_window_start_m", ctypes.c_double),
+        ("max_early_vision_loss_frames", ctypes.c_int32),
+        ("early_vision_timeout_s", ctypes.c_double),
+        ("allow_reacquire", ctypes.c_int32),
+        ("max_reacquire_attempts", ctypes.c_int32),
+        ("max_blind_dist_m", ctypes.c_double),
+        ("max_blind_time_s", ctypes.c_double),
+        ("max_blind_pos_std_m", ctypes.c_double),
+        ("max_blind_yaw_std_rad", ctypes.c_double),
+        ("min_odom_confidence_align", ctypes.c_double),
+        ("min_odom_confidence_cross", ctypes.c_double),
+        ("max_low_conf_cross_ticks", ctypes.c_int32),
+        ("odom_timeout_s", ctypes.c_double),
+        ("max_tilt_stop_rad", ctypes.c_double),
+        ("rear_foot_clear_margin_m", ctypes.c_double),
+        ("verify_max_tilt_rad", ctypes.c_double),
+        ("verify_max_speed_m_s", ctypes.c_double),
+        ("verify_max_wz_rad_s", ctypes.c_double),
+        ("verify_settle_ticks", ctypes.c_int32),
+        ("tracker", _QncPathTrackerConfig),
+    ]
+
+
+class _QncBridgeDeckObs(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("sim_time_s", ctypes.c_double),
+        ("valid_frame", ctypes.c_int32),
+        ("valid_depth_ratio", ctypes.c_double),
+        ("deck_visible", ctypes.c_int32),
+        ("lateral_center_bg_m", ctypes.c_double),
+        ("deck_yaw_bg_rad", ctypes.c_double),
+        ("measured_width_m", ctypes.c_double),
+        ("deck_x_min_bg_m", ctypes.c_double),
+        ("deck_x_max_bg_m", ctypes.c_double),
+        ("exit_edge_visible", ctypes.c_int32),
+        ("exit_pos_bg", ctypes.c_double * 3),
+        ("confidence", ctypes.c_double),
+    ]
+
+
+class _QncBridgeFsmOutput(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("state", ctypes.c_int32),
+        ("hold_reason", ctypes.c_int32),
+        ("vx_cmd", ctypes.c_double),
+        ("vy_cmd", ctypes.c_double),
+        ("wz_cmd", ctypes.c_double),
+        ("entrance_frozen", ctypes.c_int32),
+        ("exit_locked", ctypes.c_int32),
+        ("exit_frozen", ctypes.c_int32),
+        ("blind_mode_active", ctypes.c_int32),
+        ("clearance_gate_passed", ctypes.c_int32),
+        ("all_feet_cleared_exit", ctypes.c_int32),
+        ("skill_completed", ctypes.c_int32),
+        ("plan_version", ctypes.c_int32),
+        ("exit_obs_votes", ctypes.c_int32),
+        ("early_vision_loss_count", ctypes.c_int32),
+        ("bridge_width_m", ctypes.c_double),
+        ("bridge_length_m", ctypes.c_double),
+        ("bridge_axis_yaw_odom", ctypes.c_double),
+        ("p1_odom", ctypes.c_double * 3),
+        ("p2_odom", ctypes.c_double * 3),
+        ("p4_odom", ctypes.c_double * 3),
+        ("robot_x_in_h_m", ctypes.c_double),
+        ("robot_y_in_h_m", ctypes.c_double),
+        ("robot_yaw_in_h_rad", ctypes.c_double),
+        ("measured_foot_half_width_m", ctypes.c_double),
+        ("clearance_required_m", ctypes.c_double),
+        ("clearance_available_m", ctypes.c_double),
+        ("clearance_margin_m", ctypes.c_double),
+        ("brake_dist_m", ctypes.c_double),
+        ("blind_dist_m", ctypes.c_double),
+        ("blind_time_s", ctypes.c_double),
+        ("odom_pos_std_m", ctypes.c_double),
+        ("odom_yaw_std_rad", ctypes.c_double),
+        ("rear_foot_min_s_past_exit_m", ctypes.c_double),
+        ("foot_pos_odom", ctypes.c_double * 12),
+        ("foot_s_in_h", ctypes.c_double * 4),
+        ("foot_t_in_h", ctypes.c_double * 4),
+        ("tracker_out", _QncTrackerOutput),
+    ]
+
+
 _LIB_CACHE: ctypes.CDLL | None = None
 
 
@@ -429,6 +555,9 @@ def verify_core_abi(lib: ctypes.CDLL) -> None:
         ("quad_nav_bridge_detection_size", "qnc_bridge_detection_t", _QncBridgeDetection),
         ("quad_nav_obstacle_track_config_size", "qnc_obstacle_track_config_t", _QncObstacleTrackConfig),
         ("quad_nav_bridge_track_state_size", "qnc_bridge_track_state_t", _QncBridgeTrackState),
+        ("quad_nav_bridge_fsm_config_size", "qnc_bridge_fsm_config_t", _QncBridgeFsmConfig),
+        ("quad_nav_bridge_deck_obs_size", "qnc_bridge_deck_obs_t", _QncBridgeDeckObs),
+        ("quad_nav_bridge_fsm_output_size", "qnc_bridge_fsm_output_t", _QncBridgeFsmOutput),
     ):
         if not hasattr(lib, sym):
             raise RuntimeError(
@@ -728,6 +857,64 @@ def get_core_lib() -> ctypes.CDLL:
         ctypes.POINTER(_QncBridgeTrackState),
     ]
     lib.qnc_obstacle_track_bank_predict_for_odom.restype = ctypes.c_int32
+
+    # Stage 5: BridgeSkillFSM & on-deck visual observer C ABI v6
+    lib.qnc_fsm_state_to_string.argtypes = [ctypes.c_int32]
+    lib.qnc_fsm_state_to_string.restype = ctypes.c_char_p
+    lib.qnc_hold_reason_to_string.argtypes = [ctypes.c_int32]
+    lib.qnc_hold_reason_to_string.restype = ctypes.c_char_p
+
+    lib.qnc_default_bridge_fsm_config.argtypes = [ctypes.POINTER(_QncBridgeFsmConfig)]
+    lib.qnc_default_bridge_fsm_config.restype = None
+    lib.qnc_bridge_fsm_create.argtypes = [ctypes.POINTER(_QncBridgeFsmConfig)]
+    lib.qnc_bridge_fsm_create.restype = ctypes.c_void_p
+    lib.qnc_bridge_fsm_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_bridge_fsm_destroy.restype = None
+    lib.qnc_bridge_fsm_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_bridge_fsm_reset.restype = None
+    lib.qnc_bridge_fsm_configure.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_QncBridgeFsmConfig),
+    ]
+    lib.qnc_bridge_fsm_configure.restype = ctypes.c_int32
+    lib.qnc_observe_bridge_deck_ahead.argtypes = [
+        ctypes.c_double,
+        ctypes.c_int64,
+        c_float_p,
+        c_uint8_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        c_double_p,
+        c_double_p,
+        c_double_p,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(_QncBridgeDeckObs),
+    ]
+    lib.qnc_observe_bridge_deck_ahead.restype = ctypes.c_int32
+    lib.qnc_bridge_fsm_step.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_double,
+        ctypes.POINTER(_QncLegOdomState),
+        ctypes.c_double,
+        c_double_p,
+        ctypes.POINTER(_QncBridgeTrackState),
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(_QncBridgeDeckObs),
+        ctypes.POINTER(_QncBridgeFsmOutput),
+    ]
+    lib.qnc_bridge_fsm_step.restype = ctypes.c_int32
+    lib.qnc_bridge_fsm_get_active_path.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_QncPathPoint2D),
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.qnc_bridge_fsm_get_active_path.restype = ctypes.c_int32
 
     _LIB_CACHE = lib
     return lib

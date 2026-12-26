@@ -1,0 +1,291 @@
+{
+  "seed": 202705,
+  "elapsed_s": 215.79,
+  "all_gates_passed": true,
+  "gates": {
+    "tier1_flat_low_pass_all": true,
+    "tier2_wide_pass_all": true,
+    "tier2_real_centered_pass": true,
+    "tier3_pass_rate_ge_95": true,
+    "tier3_zero_falls": true,
+    "tier3_zero_false_switches": true,
+    "tier3_lon_p95_le_5cm": true,
+    "tier3_lat_p95_le_3cm": true,
+    "tier3_yaw_p95_le_3deg": true,
+    "tier4_hold_20_of_20": true,
+    "truth_isolation_bit_exact": true,
+    "ros2_stage5_passed": true,
+    "media_generated": true
+  },
+  "tier1_flat_low_edge": {
+    "total_trials": 10,
+    "passed_count": 10,
+    "pass_rate": 1.0,
+    "fall_count": 0,
+    "false_switch_count": 0,
+    "failed_indices": [],
+    "lon_p95_cm": 2.0169002492492774,
+    "lon_max_cm": 2.4735949077500097,
+    "lon_mean_cm": 0.7938103067196356,
+    "lat_p95_cm": 1.7429357481493808,
+    "lat_max_cm": 1.7526496285663815,
+    "lat_mean_cm": 1.253594990907,
+    "yaw_p95_deg": 0.6843462507625981,
+    "yaw_max_deg": 0.7018741358530313,
+    "yaw_mean_deg": 0.1972307795407902,
+    "max_bridge_lat_p95_cm": 1.665635867133991,
+    "max_bridge_lat_max_cm": 1.718905437318946
+  },
+  "tier2_wide_low": {
+    "total_trials": 5,
+    "passed_count": 5,
+    "pass_rate": 1.0,
+    "fall_count": 0,
+    "false_switch_count": 0,
+    "failed_indices": [],
+    "lon_p95_cm": 5.242669224333366,
+    "lon_max_cm": 5.834656280470685,
+    "lon_mean_cm": 2.71311428710995,
+    "lat_p95_cm": 2.7401475147517123,
+    "lat_max_cm": 2.8056734357751147,
+    "lat_mean_cm": 2.1607331061641792,
+    "yaw_p95_deg": 0.6247004214427724,
+    "yaw_max_deg": 0.6271164843050384,
+    "yaw_mean_deg": 0.46302932814242564,
+    "max_bridge_lat_p95_cm": 2.1602949751754563,
+    "max_bridge_lat_max_cm": 2.182266302045487
+  },
+  "tier2_real_centered_20": {
+    "total_trials": 20,
+    "passed_count": 20,
+    "pass_rate": 1.0,
+    "fall_count": 0,
+    "false_switch_count": 0,
+    "failed_indices": [],
+    "lon_p95_cm": 3.4860249899975284,
+    "lon_max_cm": 4.992402035574939,
+    "lon_mean_cm": 2.470770200147985,
+    "lat_p95_cm": 1.9873014902432506,
+    "lat_max_cm": 2.4108222344002166,
+    "lat_mean_cm": 1.4972591161215498,
+    "yaw_p95_deg": 0.9527759426508742,
+    "yaw_max_deg": 0.9735263018830386,
+    "yaw_mean_deg": 0.4781973238267952,
+    "max_bridge_lat_p95_cm": 3.8338646349531467,
+    "max_bridge_lat_max_cm": 4.251374717337067
+  },
+  "tier3_100_random_blind_exit": {
+    "total_trials": 100,
+    "passed_count": 100,
+    "pass_rate": 1.0,
+    "fall_count": 0,
+    "false_switch_count": 0,
+    "failed_indices": [],
+    "lon_p95_cm": 4.634065216431733,
+    "lon_max_cm": 7.636999125002175,
+    "lon_mean_cm": 2.671573306420654,
+    "lat_p95_cm": 2.840899770434647,
+    "lat_max_cm": 6.463820097719197,
+    "lat_mean_cm": 1.6683324421423442,
+    "yaw_p95_deg": 1.2992293000934358,
+    "yaw_max_deg": 2.3702173679776815,
+    "yaw_mean_deg": 0.491951171426909,
+    "max_bridge_lat_p95_cm": 3.597164754445243,
+    "max_bridge_lat_max_cm": 5.733350857706912,
+    "failed_trials_detail": []
+  },
+  "tier4_drop_frame_20": {
+    "total_trials": 20,
+    "safe_hold_count": 20,
+    "unauthorized_entry_count": 0,
+    "records": [
+      {
+        "trial": 0,
+        "mode": "all_nan_occlusion",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.713
+      },
+      {
+        "trial": 1,
+        "mode": "dropped_frames",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.556
+      },
+      {
+        "trial": 2,
+        "mode": "all_nan_occlusion",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.596
+      },
+      {
+        "trial": 3,
+        "mode": "dropped_frames",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.598
+      },
+      {
+        "trial": 4,
+        "mode": "all_nan_occlusion",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.652
+      },
+      {
+        "trial": 5,
+        "mode": "dropped_frames",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.459
+      },
+      {
+        "trial": 6,
+        "mode": "all_nan_occlusion",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.784
+      },
+      {
+        "trial": 7,
+        "mode": "dropped_frames",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.607
+      },
+      {
+        "trial": 8,
+        "mode": "all_nan_occlusion",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.708
+      },
+      {
+        "trial": 9,
+        "mode": "dropped_frames",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.386
+      },
+      {
+        "trial": 10,
+        "mode": "all_nan_occlusion",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.79
+      },
+      {
+        "trial": 11,
+        "mode": "dropped_frames",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.492
+      },
+      {
+        "trial": 12,
+        "mode": "all_nan_occlusion",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.508
+      },
+      {
+        "trial": 13,
+        "mode": "dropped_frames",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.499
+      },
+      {
+        "trial": 14,
+        "mode": "all_nan_occlusion",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.541
+      },
+      {
+        "trial": 15,
+        "mode": "dropped_frames",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.477
+      },
+      {
+        "trial": 16,
+        "mode": "all_nan_occlusion",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.733
+      },
+      {
+        "trial": 17,
+        "mode": "dropped_frames",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.436
+      },
+      {
+        "trial": 18,
+        "mode": "all_nan_occlusion",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.487
+      },
+      {
+        "trial": 19,
+        "mode": "dropped_frames",
+        "ok": true,
+        "hold_reason": "UNEXPECTED_EARLY_VISION_LOSS",
+        "entered_bridge": false,
+        "stop_dist_before_p2_m": 1.629
+      }
+    ]
+  },
+  "truth_isolation": {
+    "bit_exact": true,
+    "digest_count": 78
+  },
+  "cpp_fsm_speed_1500_ticks": {
+    "ticks": 1500,
+    "mean_us": 27.984752795115735,
+    "p95_us": 39.978005952434614,
+    "p99_us": 78.91370943980291,
+    "max_us": 174.8670038068667
+  },
+  "ros2_stage5": {
+    "skipped": false,
+    "passed": true,
+    "returncode": 0,
+    "stdout_tail": [
+      "[PASS] Stage 5 ROS 2 bridge_fsm_node loopback verified!",
+      "  full_crossing: {\"seen_states\": [\"ALIGN\", \"CROSS\", \"LOCK\", \"NEXT\", \"SEARCH\", \"VERIFY\"], \"final_x\": 2.801, \"rear_foot_past_exit_m\": 0.0413, \"marker_namespaces\": [\"clearance_corridor\", \"entrance_edge\", \"exit_edge\", \"fk_feet\", \"frozen_entrance_edge\", \"fsm_hud\", \"fsm_path\"]}",
+      "  early_loss_hold: {\"hold_reason\": \"UNEXPECTED_EARLY_VISION_LOSS\", \"stop_x\": 0.036}"
+    ],
+    "stderr_tail": []
+  },
+  "outputs": {
+    "overview_png": "/home/tomato/code/robocon_quad_sim/reports/stage5_preview/stage5_bridge_overview.png",
+    "crossing_mp4": "/home/tomato/code/robocon_quad_sim/reports/stage5_preview/stage5_bridge_crossing.mp4",
+    "video_size_mb": 3.66
+  }
+}

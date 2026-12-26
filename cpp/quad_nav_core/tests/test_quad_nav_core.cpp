@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "quad_nav_core/bridge_detector.hpp"
+#include "quad_nav_core/bridge_fsm.hpp"
 #include "quad_nav_core/depth_projection.hpp"
 #include "quad_nav_core/geometry_verifier.hpp"
 #include "quad_nav_core/kinematics.hpp"
@@ -1006,7 +1007,7 @@ void test_stage4_bridge_detector_and_track_bank() {
     }
 
 #ifdef QUAD_NAV_CORE_HAS_C_API
-    check(quad_nav_abi_version() == 5U, "C ABI version upgraded to 5");
+    check(quad_nav_abi_version() >= 5U, "C ABI version >= 5");
     check(quad_nav_bridge_detector_config_size() == sizeof(qnc_bridge_detector_config_t), "C ABI bridge cfg size");
     check(quad_nav_bridge_detection_size() == sizeof(qnc_bridge_detection_t), "C ABI bridge det size");
     check(quad_nav_obstacle_track_config_size() == sizeof(qnc_obstacle_track_config_t), "C ABI track cfg size");
@@ -1031,6 +1032,208 @@ void test_stage4_bridge_detector_and_track_bank() {
 #endif
 }
 
+void test_stage5_bridge_fsm_and_c_abi_v6() {
+    using namespace quad_nav_core;
+
+    // Helper: standing canonical XZ2 joint angles
+    const std::array<double, 12> q_stand = {
+        0.0, 0.72, -1.44,
+        0.0, 0.72, -1.44,
+        0.0, 0.72, -1.44,
+        0.0, 0.72, -1.44,
+    };
+
+    auto make_odom = [](double t, double x, double y, double yaw, double conf = 0.92,
+                        double var_xy = 1e-4, double var_yaw = 1e-4) {
+        LegOdomState st{};
+        st.sim_time_s = t;
+        st.initialized = true;
+        st.health = LegOdomHealth::kHealthy;
+        st.confidence = conf;
+        st.pos_odom = {x, y, 0.0};
+        st.quat_odom_body_wxyz = {std::cos(0.5 * yaw), 0.0, 0.0, std::sin(0.5 * yaw)};
+        st.pose_cov_6x6[0] = var_xy;
+        st.pose_cov_6x6[7] = var_xy;
+        st.pose_cov_6x6[14] = 1e-4;
+        st.pose_cov_6x6[35] = var_yaw;
+        return st;
+    };
+
+    auto make_locked_track = [](double t, double ex, double ey, double yaw, double w, bool len_known, double L) {
+        BridgeTrackState tr{};
+        tr.track_id = 1;
+        tr.state = TrackState::kLocked;
+        tr.is_locked = true;
+        tr.last_update_time_s = t;
+        tr.entrance_odom = {ex, ey, -0.20};
+        tr.axis_yaw_odom = yaw;
+        tr.width_m = w;
+        tr.height_m = 0.10;
+        tr.length_known = len_known;
+        tr.length_m = len_known ? L : std::numeric_limits<double>::quiet_NaN();
+        tr.consistent_votes = 4;
+        tr.window_count = 6;
+        tr.confidence = 0.90;
+        return tr;
+    };
+
+    // 1. Full SEARCH -> LOCK -> ALIGN -> CROSS -> VERIFY -> NEXT kinematic closed-loop with FK(q) clearance
+    BridgeSkillFSM fsm;
+    BridgeFsmOutput out{};
+    double t = 1.0;
+    double rx = 0.0, ry = 0.06, ryaw = 0.05;
+    bool saw_search = false, saw_lock = false, saw_align = false, saw_cross = false, saw_verify = false, saw_next = false;
+
+    for (int k = 0; k < 600; ++k) {
+        t += 0.02;
+        auto odom = make_odom(t, rx, ry, ryaw);
+        BridgeTrackState tr = make_locked_track(t, 1.30, 0.0, 0.0, 0.40, true, 1.50);
+        const BridgeTrackState* tr_ptr = (k >= 5 && rx < 2.00) ? &tr : nullptr;
+        const bool new_vis = (k % 2 == 0);
+        // Simulate forced blind zone past x = 2.0 m (0.8 m before exit at 2.80 m, ~1.12 m total blind run)
+        const bool vis_valid = (rx < 2.00);
+        check(fsm.step(t, odom, 0.0, q_stand, tr_ptr, new_vis, vis_valid, nullptr, out) == Status::kOk,
+              "Stage5 FSM step ok");
+
+        if (out.state == BridgeFsmState::kSearch) saw_search = true;
+        if (out.state == BridgeFsmState::kLock) saw_lock = true;
+        if (out.state == BridgeFsmState::kAlign) saw_align = true;
+        if (out.state == BridgeFsmState::kCross) saw_cross = true;
+        if (out.state == BridgeFsmState::kVerify) saw_verify = true;
+        if (out.state == BridgeFsmState::kNext) {
+            saw_next = true;
+            // Verify FK(q) rear feet truly cleared P4 = 1.30 + 1.50 = 2.80 m
+            check(out.all_feet_cleared_exit && out.rear_foot_min_s_past_exit_m >= 0.039,
+                  "Stage5 NEXT triggered strictly after FK(q) rear-foot clearance");
+            check(out.blind_mode_active && out.exit_frozen && out.entrance_frozen,
+                  "Stage5 blind handover froze entrance/exit boundaries properly");
+            break;
+        }
+        // Simple kinematic plant integration
+        const double cy = std::cos(ryaw), sy = std::sin(ryaw);
+        rx += (cy * out.vx_cmd - sy * out.vy_cmd) * 0.02;
+        ry += (sy * out.vx_cmd + cy * out.vy_cmd) * 0.02;
+        ryaw = wrap_angle_rad(ryaw + out.wz_cmd * 0.02);
+    }
+    check(saw_search && saw_lock && saw_align && saw_cross && saw_verify && saw_next,
+          "Stage5 full SEARCH->LOCK->ALIGN->CROSS->VERIFY->NEXT sequence");
+
+    // 1b. Blind distance limit protection: walking blind beyond max_blind_dist_m -> HOLD
+    {
+        BridgeFsmConfig lim_cfg{};
+        lim_cfg.max_blind_dist_m = 0.60;
+        BridgeSkillFSM fsm_lim(lim_cfg);
+        double tl = 1.0, lx = 0.88;
+        auto tr_l = make_locked_track(tl, 1.30, 0.0, 0.0, 0.40, true, 2.50);
+        check(fsm_lim.step(tl, make_odom(tl, lx, 0.0, 0.0), 0.0, q_stand, &tr_l, true, true, nullptr, out) == Status::kOk,
+              "Stage5 blind limit lock");
+        tl += 0.02;
+        check(fsm_lim.step(tl, make_odom(tl, lx, 0.0, 0.0), 0.0, q_stand, &tr_l, true, true, nullptr, out) == Status::kOk,
+              "Stage5 blind limit enter CROSS");
+        check(out.state == BridgeFsmState::kCross, "Stage5 blind limit in CROSS");
+        bool hit_blind_hold = false;
+        for (int k = 0; k < 200; ++k) {
+            tl += 0.02;
+            lx += 0.01;
+            check(fsm_lim.step(tl, make_odom(tl, lx, 0.0, 0.0), 0.0, q_stand, nullptr, (k % 2 == 0), false, nullptr, out) == Status::kOk,
+                  "Stage5 blind limit step");
+            if (out.state == BridgeFsmState::kHold && out.hold_reason == BridgeHoldReason::kBlindDistLimitExceeded) {
+                hit_blind_hold = true;
+                break;
+            }
+        }
+        check(hit_blind_hold, "Stage5 blind distance limit triggers HOLD");
+    }
+
+    // 2. Unexpected early vision loss (before blind_window_start_m) -> immediate HOLD!
+    fsm.reset();
+    t = 10.0;
+    auto odom_far = make_odom(t, 0.0, 0.0, 0.0);
+    auto tr_far = make_locked_track(t, 1.50, 0.0, 0.0, 0.40, false, 3.0);
+    check(fsm.step(t, odom_far, 0.0, q_stand, &tr_far, true, true, nullptr, out) == Status::kOk, "Stage5 lock far");
+    check(out.state == BridgeFsmState::kLock, "Stage5 entered LOCK");
+    t += 0.02;
+    check(fsm.step(t, make_odom(t, 0.0, 0.0, 0.0), 0.0, q_stand, &tr_far, false, true, nullptr, out) == Status::kOk, "Stage5 align tick");
+    check(out.state == BridgeFsmState::kAlign, "Stage5 entered ALIGN");
+    for (int miss = 0; miss < 3; ++miss) {
+        t += 0.04;
+        check(fsm.step(t, make_odom(t, 0.05 * (miss + 1), 0.0, 0.0), 0.0, q_stand, nullptr, true, false, nullptr, out) == Status::kOk,
+              "Stage5 early vision drop tick");
+    }
+    check(out.state == BridgeFsmState::kHold && out.hold_reason == BridgeHoldReason::kUnexpectedEarlyVisionLoss,
+          "Stage5 early vision loss triggers HOLD");
+    check(out.vx_cmd == 0.0 && out.vy_cmd == 0.0 && out.wz_cmd == 0.0, "Stage5 HOLD outputs exact zero velocity");
+
+    // 3. Narrow bridge / insufficient clearance gate blocks entry into CROSS -> HOLD!
+    fsm.reset();
+    t = 20.0;
+    auto tr_narrow = make_locked_track(t, 0.42, 0.0, 0.0, 0.30, true, 2.0);  // W=0.30m < 2*b_foot_sweep!
+    check(fsm.step(t, make_odom(t, 0.0, 0.0, 0.0), 0.0, q_stand, &tr_narrow, true, true, nullptr, out) == Status::kOk, "Stage5 narrow lock");
+    t += 0.02;
+    check(fsm.step(t, make_odom(t, 0.02, 0.0, 0.0), 0.0, q_stand, &tr_narrow, true, true, nullptr, out) == Status::kOk, "Stage5 narrow gate");
+    check(out.state == BridgeFsmState::kHold && out.hold_reason == BridgeHoldReason::kClearanceMarginInsufficient,
+          "Stage5 clearance gate blocks too-narrow bridge into HOLD");
+
+    // 4. NaN / non-monotonic timestamp / bad joint safety rejection
+    fsm.reset();
+    auto bad_q = q_stand;
+    bad_q[3] = std::numeric_limits<double>::quiet_NaN();
+    check(fsm.step(1.0, make_odom(1.0, 0.0, 0.0, 0.0), 0.0, bad_q, nullptr, false, false, nullptr, out) == Status::kInvalidJointData,
+          "Stage5 rejects NaN joint");
+    check(out.vx_cmd == 0.0 && out.vy_cmd == 0.0 && out.wz_cmd == 0.0, "Stage5 NaN joint outputs zero vel");
+    check(fsm.step(0.5, make_odom(0.5, 0.0, 0.0, 0.0), 0.0, q_stand, nullptr, false, false, nullptr, out) == Status::kNonMonotonicTimestamp,
+          "Stage5 rejects regressed timestamp");
+
+    // 5. Synthetic on-deck observer (observe_bridge_deck_ahead) accurately detects deck centerline & exit edge
+    {
+        CameraIntrinsics intr{};
+        intr.width = 424;
+        intr.height = 240;
+        const double fovy = 58.0 * 3.14159265358979323846 / 180.0;
+        intr.fy = (intr.height * 0.5) / std::tan(fovy * 0.5);
+        intr.fx = intr.fy;
+        intr.cx = (intr.width - 1) * 0.5;
+        intr.cy = (intr.height - 1) * 0.5;
+        std::array<double, 16> T_bc{};
+        check(extrinsics_to_T_body_optical(make_d435i_default_extrinsics(), T_bc) == Status::kOk, "Stage5 extrinsics");
+        const std::array<double, 4> q_id = {1.0, 0.0, 0.0, 0.0};
+
+        // Robot standing on bridge deck at z_deck = -0.303, ground below at z_ground = -0.403, exit at x = 1.40 m
+        std::vector<float> depth;
+        std::vector<uint8_t> mask;
+        const SynthBox deck_ahead{0.70, 0.02, -0.303, 0.70, 0.20, 0.0};  // x in [0.0, 1.40], y in [-0.18, 0.22]
+        render_synthetic_scene(intr, T_bc, -0.403, {deck_ahead}, false, false, depth, mask);
+        DepthFrameView dv{};
+        dv.sim_time_s = 2.0;
+        dv.step_index = 10;
+        dv.depth_m = depth.data();
+        dv.valid_mask = mask.data();
+        dv.intrinsics = intr;
+        dv.T_body_optical = T_bc;
+
+        BridgeDeckAheadObs obs{};
+        check(observe_bridge_deck_ahead(dv, q_id, 0.40, 0.10, 0.0, 0.0, obs) == Status::kOk, "Stage5 deck obs ok");
+        check(obs.valid_frame && obs.deck_visible && obs.exit_edge_visible, "Stage5 deck & exit detected");
+        check(std::abs(obs.lateral_center_bg_m - 0.02) < 0.02, "Stage5 deck lateral center accurate");
+        check(std::abs(obs.exit_pos_bg[0] - 1.40) < 0.04, "Stage5 deck exit X accurate");
+    }
+
+#ifdef QUAD_NAV_CORE_HAS_C_API
+    check(quad_nav_abi_version() == 6U, "C ABI version upgraded to 6");
+    check(quad_nav_bridge_fsm_config_size() == sizeof(qnc_bridge_fsm_config_t), "C ABI fsm cfg size");
+    check(quad_nav_bridge_deck_obs_size() == sizeof(qnc_bridge_deck_obs_t), "C ABI deck obs size");
+    check(quad_nav_bridge_fsm_output_size() == sizeof(qnc_bridge_fsm_output_t), "C ABI fsm out size");
+
+    qnc_bridge_fsm_config_t c_fcfg{};
+    qnc_default_bridge_fsm_config(&c_fcfg);
+    qnc_bridge_fsm_t* c_fsm = qnc_bridge_fsm_create(&c_fcfg);
+    check(c_fsm != nullptr, "C API bridge fsm create ok");
+    c_fcfg.struct_size = 16;
+    check(qnc_bridge_fsm_create(&c_fcfg) == nullptr, "C API bridge fsm rejects bad struct_size");
+    qnc_bridge_fsm_destroy(c_fsm);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -1042,6 +1245,7 @@ int main() {
     test_stage2_leg_odom_static_airborne_and_faults();
     test_stage3_path_generator_and_tracker();
     test_stage4_bridge_detector_and_track_bank();
+    test_stage5_bridge_fsm_and_c_abi_v6();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All quad_nav_core C++ unit tests passed!\n";

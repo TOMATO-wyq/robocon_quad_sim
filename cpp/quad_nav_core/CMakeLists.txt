@@ -16,6 +16,7 @@ add_library(quad_nav_core STATIC
     src/geometry_verifier.cpp
     src/bridge_detector.cpp
     src/obstacle_track.cpp
+    src/bridge_fsm.cpp
 )
 
 target_link_libraries(quad_nav_core

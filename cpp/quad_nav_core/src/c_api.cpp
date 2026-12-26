@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "quad_nav_core/bridge_detector.hpp"
+#include "quad_nav_core/bridge_fsm.hpp"
 #include "quad_nav_core/depth_projection.hpp"
 #include "quad_nav_core/geometry_verifier.hpp"
 #include "quad_nav_core/kinematics.hpp"
@@ -32,6 +33,10 @@ struct qnc_bridge_detector_t {
 
 struct qnc_obstacle_track_bank_t {
     quad_nav_core::ObstacleTrackBank impl;
+};
+
+struct qnc_bridge_fsm_t {
+    quad_nav_core::BridgeSkillFSM impl;
 };
 
 namespace {
@@ -271,6 +276,16 @@ const char* qnc_track_state_to_string(int32_t track_state) {
         static_cast<quad_nav_core::TrackState>(track_state));
 }
 
+const char* qnc_fsm_state_to_string(int32_t fsm_state) {
+    return quad_nav_core::fsm_state_to_string(
+        static_cast<quad_nav_core::BridgeFsmState>(fsm_state));
+}
+
+const char* qnc_hold_reason_to_string(int32_t hold_reason) {
+    return quad_nav_core::hold_reason_to_string(
+        static_cast<quad_nav_core::BridgeHoldReason>(hold_reason));
+}
+
 uint32_t quad_nav_abi_version(void) {
     return QUAD_NAV_CORE_ABI_VERSION;
 }
@@ -325,6 +340,18 @@ size_t quad_nav_obstacle_track_config_size(void) {
 
 size_t quad_nav_bridge_track_state_size(void) {
     return sizeof(qnc_bridge_track_state_t);
+}
+
+size_t quad_nav_bridge_fsm_config_size(void) {
+    return sizeof(qnc_bridge_fsm_config_t);
+}
+
+size_t quad_nav_bridge_deck_obs_size(void) {
+    return sizeof(qnc_bridge_deck_obs_t);
+}
+
+size_t quad_nav_bridge_fsm_output_size(void) {
+    return sizeof(qnc_bridge_fsm_output_t);
 }
 
 void qnc_default_pointcloud_config(qnc_pointcloud_config_t* out_cfg) {
@@ -1466,6 +1493,427 @@ int32_t qnc_obstacle_track_bank_predict_for_odom(
         from_c_leg_odom_state(*current_odom), r_ptr, cpp_out);
     to_c_track_state(cpp_out, *out_track);
     return static_cast<int32_t>(st);
+}
+
+}  // extern "C"
+
+namespace {
+
+quad_nav_core::BridgeFsmConfig from_c_fsm_config(const qnc_bridge_fsm_config_t& c) noexcept {
+    quad_nav_core::BridgeFsmConfig cfg{};
+    cfg.search_speed_m_s = c.search_speed_m_s;
+    cfg.search_step_m = c.search_step_m;
+    cfg.search_max_dist_m = c.search_max_dist_m;
+    cfg.approach_offset_a_m = c.approach_offset_a_m;
+    cfg.pre_entry_gate_dist_m = c.pre_entry_gate_dist_m;
+    cfg.min_pre_entry_standoff_m = c.min_pre_entry_standoff_m;
+    cfg.align_lat_tol_m = c.align_lat_tol_m;
+    cfg.align_yaw_tol_rad = c.align_yaw_tol_rad;
+    cfg.align_speed_m_s = c.align_speed_m_s;
+    cfg.cross_speed_m_s = c.cross_speed_m_s;
+    cfg.verify_speed_m_s = c.verify_speed_m_s;
+    cfg.exit_clear_target_extra_m = c.exit_clear_target_extra_m;
+    cfg.path_ds_m = c.path_ds_m;
+    cfg.default_bridge_length_m = c.default_bridge_length_m;
+    cfg.default_bridge_width_m = c.default_bridge_width_m;
+    cfg.foot_radius_m = c.foot_radius_m;
+    cfg.foot_contact_pad_m = c.foot_contact_pad_m;
+    cfg.foot_swing_margin_m = c.foot_swing_margin_m;
+    cfg.tracking_margin_m = c.tracking_margin_m;
+    cfg.cov_sigma_mult = c.cov_sigma_mult;
+    cfg.lock_lat_std_m = c.lock_lat_std_m;
+    cfg.lock_yaw_std_rad = c.lock_yaw_std_rad;
+    cfg.min_clearance_margin_m = c.min_clearance_margin_m;
+    cfg.default_blind_dist_m = c.default_blind_dist_m;
+    cfg.max_brake_decel_m_s2 = c.max_brake_decel_m_s2;
+    cfg.brake_lead_time_s = c.brake_lead_time_s;
+    cfg.min_support_runway_m = c.min_support_runway_m;
+    cfg.reproject_pos_thresh_m = c.reproject_pos_thresh_m;
+    cfg.reproject_yaw_thresh_deg = c.reproject_yaw_thresh_deg;
+    cfg.entrance_freeze_dist_m = c.entrance_freeze_dist_m;
+    cfg.exit_freeze_dist_m = c.exit_freeze_dist_m;
+    cfg.far_edge_alpha_lat = c.far_edge_alpha_lat;
+    cfg.far_edge_alpha_yaw = c.far_edge_alpha_yaw;
+    cfg.far_edge_max_lat_innov_m = c.far_edge_max_lat_innov_m;
+    cfg.far_edge_max_yaw_innov_deg = c.far_edge_max_yaw_innov_deg;
+    cfg.exit_alpha_lon = c.exit_alpha_lon;
+    cfg.exit_max_lon_innov_m = c.exit_max_lon_innov_m;
+    cfg.min_exit_obs_votes = c.min_exit_obs_votes;
+    cfg.blind_window_start_m = c.blind_window_start_m;
+    cfg.max_early_vision_loss_frames = c.max_early_vision_loss_frames;
+    cfg.early_vision_timeout_s = c.early_vision_timeout_s;
+    cfg.allow_reacquire = (c.allow_reacquire != 0);
+    cfg.max_reacquire_attempts = c.max_reacquire_attempts;
+    cfg.max_blind_dist_m = c.max_blind_dist_m;
+    cfg.max_blind_time_s = c.max_blind_time_s;
+    cfg.max_blind_pos_std_m = c.max_blind_pos_std_m;
+    cfg.max_blind_yaw_std_rad = c.max_blind_yaw_std_rad;
+    cfg.min_odom_confidence_align = c.min_odom_confidence_align;
+    cfg.min_odom_confidence_cross = c.min_odom_confidence_cross;
+    cfg.max_low_conf_cross_ticks = c.max_low_conf_cross_ticks;
+    cfg.odom_timeout_s = c.odom_timeout_s;
+    cfg.max_tilt_stop_rad = c.max_tilt_stop_rad;
+    cfg.rear_foot_clear_margin_m = c.rear_foot_clear_margin_m;
+    cfg.verify_max_tilt_rad = c.verify_max_tilt_rad;
+    cfg.verify_max_speed_m_s = c.verify_max_speed_m_s;
+    cfg.verify_max_wz_rad_s = c.verify_max_wz_rad_s;
+    cfg.verify_settle_ticks = c.verify_settle_ticks;
+    cfg.tracker = from_c_tracker_config(c.tracker);
+    return cfg;
+}
+
+quad_nav_core::BridgeTrackState from_c_track_state(const qnc_bridge_track_state_t& c) noexcept {
+    quad_nav_core::BridgeTrackState s{};
+    s.track_id = c.track_id;
+    s.state = static_cast<quad_nav_core::TrackState>(c.state);
+    s.is_locked = (c.is_locked != 0);
+    s.is_duplicate_frame = (c.is_duplicate_frame != 0);
+    s.last_update_time_s = c.last_update_time_s;
+    std::memcpy(s.entrance_odom.data(), c.entrance_odom, sizeof(double) * 3);
+    s.axis_yaw_odom = c.axis_yaw_odom;
+    std::memcpy(s.entrance_bg_pred.data(), c.entrance_bg_pred, sizeof(double) * 3);
+    s.axis_yaw_bg_pred = c.axis_yaw_bg_pred;
+    s.width_m = c.width_m;
+    s.height_m = c.height_m;
+    s.length_known = (c.length_known != 0);
+    s.length_m = c.length_m;
+    s.consistent_votes = c.consistent_votes;
+    s.window_count = c.window_count;
+    s.total_hits = c.total_hits;
+    s.consecutive_misses = c.consecutive_misses;
+    s.last_pos_innov_m = c.last_pos_innov_m;
+    s.last_yaw_innov_deg = c.last_yaw_innov_deg;
+    s.confidence = c.confidence;
+    s.anchors.p1_valid = (c.p1_valid != 0);
+    std::memcpy(s.anchors.p1_odom.data(), c.p1_odom, sizeof(double) * 3);
+    std::memcpy(s.anchors.p1_bg.data(), c.p1_bg, sizeof(double) * 3);
+    s.anchors.p2_valid = (c.p2_valid != 0);
+    std::memcpy(s.anchors.p2_odom.data(), c.p2_odom, sizeof(double) * 3);
+    std::memcpy(s.anchors.p2_bg.data(), c.p2_bg, sizeof(double) * 3);
+    s.anchors.p3_valid = (c.p3_valid != 0);
+    std::memcpy(s.anchors.p3_odom.data(), c.p3_odom, sizeof(double) * 3);
+    std::memcpy(s.anchors.p3_bg.data(), c.p3_bg, sizeof(double) * 3);
+    s.anchors.p4_valid = (c.p4_valid != 0);
+    std::memcpy(s.anchors.p4_odom.data(), c.p4_odom, sizeof(double) * 3);
+    std::memcpy(s.anchors.p4_bg.data(), c.p4_bg, sizeof(double) * 3);
+    return s;
+}
+
+quad_nav_core::BridgeDeckAheadObs from_c_deck_obs(const qnc_bridge_deck_obs_t& c) noexcept {
+    quad_nav_core::BridgeDeckAheadObs o{};
+    o.sim_time_s = c.sim_time_s;
+    o.valid_frame = (c.valid_frame != 0);
+    o.valid_depth_ratio = c.valid_depth_ratio;
+    o.deck_visible = (c.deck_visible != 0);
+    o.lateral_center_bg_m = c.lateral_center_bg_m;
+    o.deck_yaw_bg_rad = c.deck_yaw_bg_rad;
+    o.measured_width_m = c.measured_width_m;
+    o.deck_x_min_bg_m = c.deck_x_min_bg_m;
+    o.deck_x_max_bg_m = c.deck_x_max_bg_m;
+    o.exit_edge_visible = (c.exit_edge_visible != 0);
+    std::memcpy(o.exit_pos_bg.data(), c.exit_pos_bg, sizeof(double) * 3);
+    o.confidence = c.confidence;
+    return o;
+}
+
+void to_c_deck_obs(const quad_nav_core::BridgeDeckAheadObs& o, qnc_bridge_deck_obs_t& out) noexcept {
+    out.struct_size = static_cast<uint32_t>(sizeof(qnc_bridge_deck_obs_t));
+    out.sim_time_s = o.sim_time_s;
+    out.valid_frame = o.valid_frame ? 1 : 0;
+    out.valid_depth_ratio = o.valid_depth_ratio;
+    out.deck_visible = o.deck_visible ? 1 : 0;
+    out.lateral_center_bg_m = o.lateral_center_bg_m;
+    out.deck_yaw_bg_rad = o.deck_yaw_bg_rad;
+    out.measured_width_m = o.measured_width_m;
+    out.deck_x_min_bg_m = o.deck_x_min_bg_m;
+    out.deck_x_max_bg_m = o.deck_x_max_bg_m;
+    out.exit_edge_visible = o.exit_edge_visible ? 1 : 0;
+    std::memcpy(out.exit_pos_bg, o.exit_pos_bg.data(), sizeof(double) * 3);
+    out.confidence = o.confidence;
+}
+
+void to_c_fsm_output(const quad_nav_core::BridgeFsmOutput& s, qnc_bridge_fsm_output_t& out) noexcept {
+    out.struct_size = static_cast<uint32_t>(sizeof(qnc_bridge_fsm_output_t));
+    out.state = static_cast<int32_t>(s.state);
+    out.hold_reason = static_cast<int32_t>(s.hold_reason);
+    out.vx_cmd = s.vx_cmd;
+    out.vy_cmd = s.vy_cmd;
+    out.wz_cmd = s.wz_cmd;
+    out.entrance_frozen = s.entrance_frozen ? 1 : 0;
+    out.exit_locked = s.exit_locked ? 1 : 0;
+    out.exit_frozen = s.exit_frozen ? 1 : 0;
+    out.blind_mode_active = s.blind_mode_active ? 1 : 0;
+    out.clearance_gate_passed = s.clearance_gate_passed ? 1 : 0;
+    out.all_feet_cleared_exit = s.all_feet_cleared_exit ? 1 : 0;
+    out.skill_completed = s.skill_completed ? 1 : 0;
+    out.plan_version = s.plan_version;
+    out.exit_obs_votes = s.exit_obs_votes;
+    out.early_vision_loss_count = s.early_vision_loss_count;
+    out.bridge_width_m = s.bridge_width_m;
+    out.bridge_length_m = s.bridge_length_m;
+    out.bridge_axis_yaw_odom = s.bridge_axis_yaw_odom;
+    std::memcpy(out.p1_odom, s.p1_odom.data(), sizeof(double) * 3);
+    std::memcpy(out.p2_odom, s.p2_odom.data(), sizeof(double) * 3);
+    std::memcpy(out.p4_odom, s.p4_odom.data(), sizeof(double) * 3);
+    out.robot_x_in_h_m = s.robot_x_in_h_m;
+    out.robot_y_in_h_m = s.robot_y_in_h_m;
+    out.robot_yaw_in_h_rad = s.robot_yaw_in_h_rad;
+    out.measured_foot_half_width_m = s.measured_foot_half_width_m;
+    out.clearance_required_m = s.clearance_required_m;
+    out.clearance_available_m = s.clearance_available_m;
+    out.clearance_margin_m = s.clearance_margin_m;
+    out.brake_dist_m = s.brake_dist_m;
+    out.blind_dist_m = s.blind_dist_m;
+    out.blind_time_s = s.blind_time_s;
+    out.odom_pos_std_m = s.odom_pos_std_m;
+    out.odom_yaw_std_rad = s.odom_yaw_std_rad;
+    out.rear_foot_min_s_past_exit_m = s.rear_foot_min_s_past_exit_m;
+    for (std::size_t leg = 0; leg < 4; ++leg) {
+        out.foot_pos_odom[leg * 3 + 0] = s.foot_pos_odom[leg][0];
+        out.foot_pos_odom[leg * 3 + 1] = s.foot_pos_odom[leg][1];
+        out.foot_pos_odom[leg * 3 + 2] = s.foot_pos_odom[leg][2];
+        out.foot_s_in_h[leg] = s.foot_s_in_h[leg];
+        out.foot_t_in_h[leg] = s.foot_t_in_h[leg];
+    }
+    to_c_tracker_output(s.tracker_out, out.tracker_out);
+}
+
+}  // namespace
+
+extern "C" {
+
+void qnc_default_bridge_fsm_config(qnc_bridge_fsm_config_t* out_cfg) {
+    if (out_cfg == nullptr) {
+        return;
+    }
+    const quad_nav_core::BridgeFsmConfig def{};
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_bridge_fsm_config_t));
+    out_cfg->search_speed_m_s = def.search_speed_m_s;
+    out_cfg->search_step_m = def.search_step_m;
+    out_cfg->search_max_dist_m = def.search_max_dist_m;
+    out_cfg->approach_offset_a_m = def.approach_offset_a_m;
+    out_cfg->pre_entry_gate_dist_m = def.pre_entry_gate_dist_m;
+    out_cfg->min_pre_entry_standoff_m = def.min_pre_entry_standoff_m;
+    out_cfg->align_lat_tol_m = def.align_lat_tol_m;
+    out_cfg->align_yaw_tol_rad = def.align_yaw_tol_rad;
+    out_cfg->align_speed_m_s = def.align_speed_m_s;
+    out_cfg->cross_speed_m_s = def.cross_speed_m_s;
+    out_cfg->verify_speed_m_s = def.verify_speed_m_s;
+    out_cfg->exit_clear_target_extra_m = def.exit_clear_target_extra_m;
+    out_cfg->path_ds_m = def.path_ds_m;
+    out_cfg->default_bridge_length_m = def.default_bridge_length_m;
+    out_cfg->default_bridge_width_m = def.default_bridge_width_m;
+    out_cfg->foot_radius_m = def.foot_radius_m;
+    out_cfg->foot_contact_pad_m = def.foot_contact_pad_m;
+    out_cfg->foot_swing_margin_m = def.foot_swing_margin_m;
+    out_cfg->tracking_margin_m = def.tracking_margin_m;
+    out_cfg->cov_sigma_mult = def.cov_sigma_mult;
+    out_cfg->lock_lat_std_m = def.lock_lat_std_m;
+    out_cfg->lock_yaw_std_rad = def.lock_yaw_std_rad;
+    out_cfg->min_clearance_margin_m = def.min_clearance_margin_m;
+    out_cfg->default_blind_dist_m = def.default_blind_dist_m;
+    out_cfg->max_brake_decel_m_s2 = def.max_brake_decel_m_s2;
+    out_cfg->brake_lead_time_s = def.brake_lead_time_s;
+    out_cfg->min_support_runway_m = def.min_support_runway_m;
+    out_cfg->reproject_pos_thresh_m = def.reproject_pos_thresh_m;
+    out_cfg->reproject_yaw_thresh_deg = def.reproject_yaw_thresh_deg;
+    out_cfg->entrance_freeze_dist_m = def.entrance_freeze_dist_m;
+    out_cfg->exit_freeze_dist_m = def.exit_freeze_dist_m;
+    out_cfg->far_edge_alpha_lat = def.far_edge_alpha_lat;
+    out_cfg->far_edge_alpha_yaw = def.far_edge_alpha_yaw;
+    out_cfg->far_edge_max_lat_innov_m = def.far_edge_max_lat_innov_m;
+    out_cfg->far_edge_max_yaw_innov_deg = def.far_edge_max_yaw_innov_deg;
+    out_cfg->exit_alpha_lon = def.exit_alpha_lon;
+    out_cfg->exit_max_lon_innov_m = def.exit_max_lon_innov_m;
+    out_cfg->min_exit_obs_votes = def.min_exit_obs_votes;
+    out_cfg->blind_window_start_m = def.blind_window_start_m;
+    out_cfg->max_early_vision_loss_frames = def.max_early_vision_loss_frames;
+    out_cfg->early_vision_timeout_s = def.early_vision_timeout_s;
+    out_cfg->allow_reacquire = def.allow_reacquire ? 1 : 0;
+    out_cfg->max_reacquire_attempts = def.max_reacquire_attempts;
+    out_cfg->max_blind_dist_m = def.max_blind_dist_m;
+    out_cfg->max_blind_time_s = def.max_blind_time_s;
+    out_cfg->max_blind_pos_std_m = def.max_blind_pos_std_m;
+    out_cfg->max_blind_yaw_std_rad = def.max_blind_yaw_std_rad;
+    out_cfg->min_odom_confidence_align = def.min_odom_confidence_align;
+    out_cfg->min_odom_confidence_cross = def.min_odom_confidence_cross;
+    out_cfg->max_low_conf_cross_ticks = def.max_low_conf_cross_ticks;
+    out_cfg->odom_timeout_s = def.odom_timeout_s;
+    out_cfg->max_tilt_stop_rad = def.max_tilt_stop_rad;
+    out_cfg->rear_foot_clear_margin_m = def.rear_foot_clear_margin_m;
+    out_cfg->verify_max_tilt_rad = def.verify_max_tilt_rad;
+    out_cfg->verify_max_speed_m_s = def.verify_max_speed_m_s;
+    out_cfg->verify_max_wz_rad_s = def.verify_max_wz_rad_s;
+    out_cfg->verify_settle_ticks = def.verify_settle_ticks;
+    qnc_default_path_tracker_config(&out_cfg->tracker);
+}
+
+qnc_bridge_fsm_t* qnc_bridge_fsm_create(const qnc_bridge_fsm_config_t* cfg) {
+    if (cfg == nullptr) {
+        return new qnc_bridge_fsm_t();
+    }
+    if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_fsm_config_t)) ||
+        cfg->tracker.struct_size != static_cast<uint32_t>(sizeof(qnc_path_tracker_config_t))) {
+        return nullptr;
+    }
+    const auto cpp_cfg = from_c_fsm_config(*cfg);
+    if (quad_nav_core::validate_bridge_fsm_config(cpp_cfg) != quad_nav_core::Status::kOk) {
+        return nullptr;
+    }
+    auto* handle = new qnc_bridge_fsm_t();
+    handle->impl.configure(cpp_cfg);
+    return handle;
+}
+
+void qnc_bridge_fsm_destroy(qnc_bridge_fsm_t* fsm) {
+    delete fsm;
+}
+
+void qnc_bridge_fsm_reset(qnc_bridge_fsm_t* fsm) {
+    if (fsm != nullptr) {
+        fsm->impl.reset();
+    }
+}
+
+int32_t qnc_bridge_fsm_configure(
+    qnc_bridge_fsm_t* fsm,
+    const qnc_bridge_fsm_config_t* cfg) {
+    if (fsm == nullptr || cfg == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_fsm_config_t)) ||
+        cfg->tracker.struct_size != static_cast<uint32_t>(sizeof(qnc_path_tracker_config_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    return static_cast<int32_t>(fsm->impl.configure(from_c_fsm_config(*cfg)));
+}
+
+int32_t qnc_observe_bridge_deck_ahead(
+    double sim_time_s,
+    int64_t step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    double expected_width_m,
+    double expected_height_m,
+    double expected_yaw_bg_rad,
+    double expected_lat_bg_m,
+    qnc_bridge_deck_obs_t* out_obs) {
+    if (depth_m == nullptr || K_row_major == nullptr ||
+        T_body_optical_row_major == nullptr || imu_quat_wxyz == nullptr || out_obs == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_obs->struct_size != 0U &&
+        out_obs->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_deck_obs_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    quad_nav_core::DepthFrameView view{};
+    view.sim_time_s = sim_time_s;
+    view.step_index = step_index;
+    view.depth_m = depth_m;
+    view.valid_mask = valid_mask;
+    view.intrinsics.width = width;
+    view.intrinsics.height = height;
+    view.intrinsics.fx = K_row_major[0];
+    view.intrinsics.fy = K_row_major[4];
+    view.intrinsics.cx = K_row_major[2];
+    view.intrinsics.cy = K_row_major[5];
+    std::memcpy(view.T_body_optical.data(), T_body_optical_row_major, sizeof(double) * 16);
+
+    const std::array<double, 4> q_in{
+        imu_quat_wxyz[0], imu_quat_wxyz[1], imu_quat_wxyz[2], imu_quat_wxyz[3]};
+    quad_nav_core::BridgeDeckAheadObs cpp_obs{};
+    const auto st = quad_nav_core::observe_bridge_deck_ahead(
+        view, q_in, expected_width_m, expected_height_m,
+        expected_yaw_bg_rad, expected_lat_bg_m, cpp_obs);
+    to_c_deck_obs(cpp_obs, *out_obs);
+    return static_cast<int32_t>(st);
+}
+
+int32_t qnc_bridge_fsm_step(
+    qnc_bridge_fsm_t* fsm,
+    double sim_time_s,
+    const qnc_leg_odom_state_t* odom_state,
+    double odom_age_s,
+    const double q_joints[12],
+    const qnc_bridge_track_state_t* track_opt,
+    int32_t has_new_vision_frame,
+    int32_t vision_frame_valid,
+    const qnc_bridge_deck_obs_t* deck_obs_opt,
+    qnc_bridge_fsm_output_t* out_fsm) {
+    if (fsm == nullptr || odom_state == nullptr || q_joints == nullptr || out_fsm == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (odom_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (track_opt != nullptr &&
+        track_opt->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_track_state_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (deck_obs_opt != nullptr &&
+        deck_obs_opt->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_deck_obs_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_fsm->struct_size != 0U &&
+        out_fsm->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_fsm_output_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+
+    std::array<double, 12> q_arr{};
+    std::memcpy(q_arr.data(), q_joints, sizeof(double) * 12);
+
+    quad_nav_core::BridgeTrackState tr_cpp{};
+    const quad_nav_core::BridgeTrackState* tr_ptr = nullptr;
+    if (track_opt != nullptr) {
+        tr_cpp = from_c_track_state(*track_opt);
+        tr_ptr = &tr_cpp;
+    }
+
+    quad_nav_core::BridgeDeckAheadObs obs_cpp{};
+    const quad_nav_core::BridgeDeckAheadObs* obs_ptr = nullptr;
+    if (deck_obs_opt != nullptr) {
+        obs_cpp = from_c_deck_obs(*deck_obs_opt);
+        obs_ptr = &obs_cpp;
+    }
+
+    quad_nav_core::BridgeFsmOutput cpp_out{};
+    const auto st = fsm->impl.step(
+        sim_time_s,
+        from_c_leg_odom_state(*odom_state),
+        odom_age_s,
+        q_arr,
+        tr_ptr,
+        has_new_vision_frame != 0,
+        vision_frame_valid != 0,
+        obs_ptr,
+        cpp_out);
+    to_c_fsm_output(cpp_out, *out_fsm);
+    return static_cast<int32_t>(st);
+}
+
+int32_t qnc_bridge_fsm_get_active_path(
+    const qnc_bridge_fsm_t* fsm,
+    qnc_path_point_2d_t* out_pts,
+    uint64_t capacity,
+    uint64_t* out_count,
+    double* out_total_length) {
+    if (fsm == nullptr || out_count == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (!fsm->impl.has_active_path()) {
+        *out_count = 0;
+        if (out_total_length != nullptr) {
+            *out_total_length = 0.0;
+        }
+        return static_cast<int32_t>(quad_nav_core::Status::kOk);
+    }
+    return copy_path_to_c_buffer(
+        fsm->impl.active_path(), out_pts, capacity, out_count, out_total_length);
 }
 
 }  // extern "C"

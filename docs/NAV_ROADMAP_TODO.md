@@ -52,9 +52,10 @@
 ---
 
 ## 阶段 5：单关全闭环通关与 0.28 m 近距盲区接力
-- [ ] 打通“感知 → 局部建图 → 独木桥中心线提取 → 全向跟踪 → ONNX 步态执行”单关完整闭环
-- [ ] 实现 0.28 m 深度近距盲区接力机制（结合历史滑窗地图与阶段 2 本体里程计完成临近上桥/下桥盲区段的无跌落连续跟踪）
-- [ ] **硬验收门槛**：`narrow_bridge` 多组初始偏置（横向/偏航扰动）连续通关率达标、零跌落、零真值依赖
+- [x] 在 `cpp/quad_nav_core/` 实现纯 C++17 + Eigen 单关独木桥有限状态机 `BridgeSkillFSM`（`bridge_fsm.hpp/cpp`，状态 `SEARCH → LOCK → ALIGN → CROSS → VERIFY → NEXT` 与异常安全分支 `HOLD/REACQUIRE`，含基于阶段 2 `FK(q)` 四足包络的入口前动态净空放行门控、可见期平滑重投影、盲区入口/出口边线冻结与协方差/距离/超时监控、桥上远边横向微调与远端出口 `P4` 多帧更新、以及严禁依赖固定秒数的四足 `FK(q)` 后足清线判定），C ABI 升级至 v6 并做全结构体 `struct_size` 严格校验，同时被 Python 锁步封装（`quad_nav/fsm.py`、`quad_nav/skills/bridge.py`）直接复用
+- [x] 新增 ROS 2 Humble C++ 节点 `quad_nav_ros2/bridge_fsm_node`（直接链接 `cpp/quad_nav_core` 单源码，订阅 `/quad_nav/odom`、`/quad_nav/bridge_track`、`/joint_states`、`/imu/data` 与可选 `/quad_nav/bridge_status`，50 Hz 发布 `/quad_nav/fsm_cmd_vel`、`/quad_nav/fsm_state`、`/quad_nav/fsm_markers`，配套 `stage5_bridge_fsm.launch.py`、`stage5_bridge_fsm.rviz`、`docs/STAGE5_BRIDGE_FSM_GUIDE.md` 与 `verify_ros2_stage5.py` 连续 5/5 全过且零残留进程）
+- [x] **硬验收门槛**：四层递进全白名单实测全部达标——递进 1 平地低矮几何边盲区接力 `10/10`（纵向 P95 `2.02 cm` / 横向 P95 `1.74 cm` / 航向 P95 `0.68°`）；递进 2 宽低桥 `5/5` + 真尺寸 `0.40×0.10×3.00 m` 独木桥固定对中直过 `20/20`（零跌落，纵向 P95 `3.49 cm` / 横向 P95 `1.99 cm`）；递进 3 100 次随机全闭环过真桥（25 次 `Robocon2027.xml platform_04` + 75 次随机位姿，末段强制全 NaN 视觉遮挡至后足越线）完整通过 **`100/100 >= 95/100`**、零跌落、零误切关、后足清线真值误差纵向 P95 **`4.63 cm <= 5 cm`**（Max `7.64 cm`）、横向 P95 **`2.84 cm <= 3 cm`**（Max `6.46 cm`）、航向 P95 **`1.30° <= 3.0°`**（Max `2.37°`）；递进 4 异常丢帧/全 NaN 遮挡安全阻止 **`20/20`** 全部触发 `HOLD` 刹停零无依据入桥；真值隔离逐字节一致、1500 拍 C++ FSM 单步均值 **`27.98 us`**（P99 `78.91 us`）、Release+UBSan `ctest`/83/83 `pytest`/ROS 2 阶段 1–5 全过，产出总览图 `reports/stage5_preview/stage5_bridge_overview.png` 与上帝视角+第一人称拼屏过桥实景短片 `reports/stage5_preview/stage5_bridge_crossing.mp4`
+- [ ] **独立验收**：交由 Codex 独立复验全部阶段 5 硬门槛（当前：实现与自检完成，待 Codex 额度重置后独立验收）
 
 ---
 

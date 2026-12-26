@@ -1,0 +1,74 @@
+# ROBOCON 阶段 5：单关独木桥自主闭环 FSM 与近距盲区接力配置
+# 适配 inputs/Robocon2027.xml platform_04 (W=0.40 m, H=0.10 m, L=3.00 m) 及可扩展独木桥尺寸
+
+fsm:
+  # SEARCH：沿已确认安全前方小段低速探索推进，同时持续喂阶段 4 verify()
+  search_speed_m_s: 0.24
+  search_step_m: 0.85
+  search_max_dist_m: 2.50
+
+  # H 系规划模板与各阶段速度标定（P1 = (-a, 0), a=0.85m; cross_speed=0.43m/s 经实测可稳健跨上 0.10m 台阶）
+  approach_offset_a_m: 0.85
+  pre_entry_gate_dist_m: 0.42
+  min_pre_entry_standoff_m: 0.22
+  align_lat_tol_m: 0.015
+  align_yaw_tol_rad: 0.030
+  align_speed_m_s: 0.34
+  cross_speed_m_s: 0.43
+  verify_speed_m_s: 0.24
+  exit_clear_target_extra_m: 0.36
+  path_ds_m: 0.02
+  default_bridge_length_m: 3.00
+  default_bridge_width_m: 0.40
+
+  # 入口前动态净空放行门控：|lat| + bound + D_blind*sin(yaw_bound) + margin < W_measured/2 - b_foot_sweep
+  foot_radius_m: 0.024
+  foot_contact_pad_m: 0.004
+  foot_swing_margin_m: 0.002
+  tracking_margin_m: 0.004
+  cov_sigma_mult: 1.0
+  lock_lat_std_m: 0.004
+  lock_yaw_std_rad: 0.006
+  min_clearance_margin_m: 0.0
+  default_blind_dist_m: 0.45
+  max_brake_decel_m_s2: 1.20
+  brake_lead_time_s: 0.12
+  min_support_runway_m: 0.20
+
+  # 可见期平滑重投影、盲区边线冻结与桥上远边/出口更新
+  reproject_pos_thresh_m: 0.015
+  reproject_yaw_thresh_deg: 1.2
+  entrance_freeze_dist_m: 0.72
+  exit_freeze_dist_m: 0.82
+  far_edge_alpha_lat: 0.28
+  far_edge_alpha_yaw: 0.20
+  far_edge_max_lat_innov_m: 0.08
+  far_edge_max_yaw_innov_deg: 5.0
+  exit_alpha_lon: 0.65
+  exit_max_lon_innov_m: 0.20
+  min_exit_obs_votes: 2
+
+  # 预期外早丢失视觉安全保护（尚未到达预设近距盲区窗口就连续丢帧/全 NaN -> 立刻 HOLD 刹停！）
+  blind_window_start_m: 0.78
+  max_early_vision_loss_frames: 3
+  early_vision_timeout_s: 0.25
+  allow_reacquire: false
+  max_reacquire_attempts: 2
+
+  # 盲区接力安全上限（距离、超时、协方差与置信度监护）
+  max_blind_dist_m: 1.85
+  max_blind_time_s: 7.0
+  max_blind_pos_std_m: 0.22
+  max_blind_yaw_std_rad: 0.16
+  min_odom_confidence_align: 0.25
+  min_odom_confidence_cross: 0.03
+  max_low_conf_cross_ticks: 14
+  odom_timeout_s: 0.15
+  max_tilt_stop_rad: 0.55
+
+  # VERIFY 后足清线判定（严格调用阶段 2 FK(q)，绝不靠固定秒数！）
+  rear_foot_clear_margin_m: 0.04
+  verify_max_tilt_rad: 0.16
+  verify_max_speed_m_s: 0.18
+  verify_max_wz_rad_s: 0.28
+  verify_settle_ticks: 4
