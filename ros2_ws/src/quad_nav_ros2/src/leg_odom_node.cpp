@@ -41,6 +41,7 @@ LegOdomNode::LegOdomNode(const rclcpp::NodeOptions& options)
     const auto imu_topic = this->declare_parameter<std::string>("imu_topic", "/imu/data");
     const auto joint_topic = this->declare_parameter<std::string>("joint_states_topic", "/joint_states");
     const auto odom_topic = this->declare_parameter<std::string>("odom_topic", "/quad_nav/odom");
+    const auto odom_status_topic = this->declare_parameter<std::string>("odom_status_topic", "/quad_nav/odom_status");
     const auto path_topic = this->declare_parameter<std::string>("odom_path_topic", "/quad_nav/odom_path");
 
     odom_frame_id_ = this->declare_parameter<std::string>("odom_frame_id", "odom");
@@ -68,6 +69,7 @@ LegOdomNode::LegOdomNode(const rclcpp::NodeOptions& options)
     auto reliable_qos = rclcpp::QoS(rclcpp::KeepLast(20)).reliable();
 
     odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>(odom_topic, reliable_qos);
+    odom_status_pub_ = this->create_publisher<geometry_msgs::msg::Vector3Stamped>(odom_status_topic, reliable_qos);
     if (publish_path_) {
         path_pub_ = this->create_publisher<nav_msgs::msg::Path>(path_topic, reliable_qos);
     }
@@ -169,8 +171,8 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
 
     const std::size_t n_names = msg->name.size();
     if (n_names < quad_nav_core::kNumJoints ||
-        msg->position.size() < n_names ||
-        msg->velocity.size() < n_names) {
+        msg->position.size() != n_names ||
+        msg->velocity.size() != n_names) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000,
             "Ignoring malformed JointState (names=%zu, pos=%zu, vel=%zu).",
@@ -241,12 +243,20 @@ void LegOdomNode::try_fuse_latest() {
         return;
     }
 
-    // Match the latest joint state with the closest IMU sample within max_sync_diff_ns_
+    // Strict single-use pairing: each IMU sample and each JointState sample may be consumed AT MOST ONCE.
+    // Never fuse a newly arrived JointState with an already-consumed IMU from the previous tick!
     const StampedJoints& latest_j = joint_buffer_.back();
+    if (has_last_fused_joint_ && latest_j.stamp_ns <= last_fused_joint_stamp_ns_) {
+        return;
+    }
+
     const StampedImu* best_imu = nullptr;
     int64_t best_diff = max_sync_diff_ns_ + 1;
 
     for (auto it = imu_buffer_.rbegin(); it != imu_buffer_.rend(); ++it) {
+        if (has_last_fused_imu_ && it->stamp_ns <= last_fused_imu_stamp_ns_) {
+            break;  // imu_buffer_ is strictly monotonic, older entries are also already consumed
+        }
         const int64_t diff = std::llabs(it->stamp_ns - latest_j.stamp_ns);
         if (diff < best_diff) {
             best_diff = diff;
@@ -286,6 +296,10 @@ void LegOdomNode::try_fuse_latest() {
 
     has_last_fused_ = true;
     last_fused_stamp_ns_ = pair_stamp_ns;
+    has_last_fused_imu_ = true;
+    last_fused_imu_stamp_ns_ = best_imu->stamp_ns;
+    has_last_fused_joint_ = true;
+    last_fused_joint_stamp_ns_ = latest_j.stamp_ns;
     publish_outputs(pair_stamp_msg, state);
 }
 
@@ -316,6 +330,17 @@ void LegOdomNode::publish_outputs(
     odom_msg.twist.covariance = state.twist_cov_6x6;
 
     odom_pub_->publish(odom_msg);
+
+    // 1b. /quad_nav/odom_status (exact same stamp as /quad_nav/odom: x=health, y=confidence, z=active_stance_legs)
+    if (odom_status_pub_) {
+        geometry_msgs::msg::Vector3Stamped status_msg;
+        status_msg.header.stamp = stamp;
+        status_msg.header.frame_id = odom_frame_id_;
+        status_msg.vector.x = static_cast<double>(static_cast<int32_t>(state.health));
+        status_msg.vector.y = state.confidence;
+        status_msg.vector.z = static_cast<double>(state.active_stance_legs);
+        odom_status_pub_->publish(status_msg);
+    }
 
     // 2. /tf (odom -> base_link)
     if (tf_broadcaster_) {

@@ -125,6 +125,11 @@ Status rotation_matrix_to_quat_xyzw(
 Status validate_imu(const ImuData& imu) noexcept;
 Status validate_joint_state(const JointStateData& joints) noexcept;
 Status validate_intrinsics(const CameraIntrinsics& intr) noexcept;
+Status validate_intrinsics_matrix_3x3(
+    const double K_row_major[9],
+    int32_t width,
+    int32_t height,
+    CameraIntrinsics& out_intr) noexcept;
 Status validate_transform_se3(const std::array<double, 16>& T_row_major) noexcept;
 Status validate_pointcloud_config(const PointCloudConfig& cfg) noexcept;
 

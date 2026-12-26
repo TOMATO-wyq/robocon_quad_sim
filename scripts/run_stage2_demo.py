@@ -452,14 +452,24 @@ def render_overview_figure(
     # Panel 6: Measured Stage 2 Hard Acceptance Scorecard
     ax6 = fig.add_subplot(gs[1, 2], facecolor=panel_bg)
     ax6.axis("off")
+    cpp_speed_pass = bool(stand["cpp_step_mean_us"] < 500.0)
+    ros2_skipped = (ros2.get("status", "").lower() == "skipped")
     all_pass = (
         stand["pass"]
         and motions_res["pass"]
         and airborne["pass"]
         and iso["pass"]
-        and ros2["pass"]
+        and cpp_speed_pass
+        and bool(ros2["pass"])
+        and (not ros2_skipped)
     )
     border_col = "#2dd4bf" if all_pass else "#f59e0b"
+    if all_pass:
+        overall_text = "OVERALL STAGE 2 GATE: ALL PASSED"
+    elif ros2_skipped:
+        overall_text = "OVERALL STAGE 2 GATE: DEBUG MODE (ROS2 SKIPPED)"
+    else:
+        overall_text = "OVERALL STAGE 2 GATE: FAILED"
     lines = [
         "STAGE 2 ACCEPTANCE SCORECARD (MEASURED)",
         "-" * 46,
@@ -470,10 +480,10 @@ def render_overview_figure(
         f"{_tag(motions['diag']['pass'])} DIAG 0.41/0.90m : {motions['diag']['w41']['trans_3d_p95_cm']:.2f}/{motions['diag']['w90']['trans_3d_p95_cm']:.2f}cm | {motions['diag']['w41']['yaw_p95_deg']:.2f}/{motions['diag']['w90']['yaw_p95_deg']:.2f}deg",
         f"{_tag(airborne['pass'])} Airborne Protect: conf {airborne['ground_confidence']:.2f}->{airborne['airborne_min_confidence']:.2f} | cov x{airborne['cov_inflation_ratio']:.0f}",
         f"{_tag(iso['pass'])} Truth Isolation : {iso['steps']}-step closed-loop bit-exact",
-        f"{_tag(stand['cpp_step_mean_us'] < 500.0)} C++17 Latency   : mean={stand['cpp_step_mean_us']:.1f}us | P99={stand['cpp_step_p99_us']:.1f}us",
+        f"{_tag(cpp_speed_pass)} C++17 Latency   : mean={stand['cpp_step_mean_us']:.1f}us | P99={stand['cpp_step_p99_us']:.1f}us",
         f"[{ros2['status']}] ROS 2 Humble C++: verify_ros2_stage2.py ({ros2['status']})",
         "-" * 46,
-        f"OVERALL STAGE 2 GATE: {'ALL PASSED' if all_pass else 'FAILED / INCOMPLETE'}",
+        overall_text,
     ]
     ax6.text(
         0.02, 0.95, "\n".join(lines),
@@ -536,19 +546,37 @@ def main() -> int:
     if motions_res["ros2_bag_data"] is not None:
         np.savez_compressed(npz_path, **motions_res["ros2_bag_data"])
 
+    ros2_skipped = bool(args.skip_ros2)
+    if ros2_skipped:
+        ros2["status"] = "skipped"
+        ros2["pass"] = False
+
     overview_path = OUT_DIR / "stage2_odom_overview.png"
     render_overview_figure(stand, motions_res, airborne, iso, ros2, overview_path)
 
+    cpp_speed_pass = bool(stand["cpp_step_mean_us"] < 500.0)
+    non_ros2_pass = bool(
+        stand["pass"]
+        and motions_res["pass"]
+        and airborne["pass"]
+        and iso["pass"]
+        and cpp_speed_pass
+    )
+    all_pass = bool(non_ros2_pass and (not ros2_skipped) and ros2["pass"])
+
     metrics = {
         "stage": 2,
+        "mode": "debug_skip_ros2" if ros2_skipped else "full_acceptance",
+        "all_passed": all_pass,
+        "non_ros2_passed": non_ros2_pass,
         "checks": {
             "standing_30s_pass": stand["pass"],
             "four_motions_pass": motions_res["pass"],
             "airborne_degradation_pass": airborne["pass"],
             "truth_isolation_pass": iso["pass"],
-            "cpp_speed_pass": bool(stand["cpp_step_mean_us"] < 500.0),
-            "ros2_status": ros2["status"],
-            "ros2_pass": ros2["pass"],
+            "cpp_speed_pass": cpp_speed_pass,
+            "ros2_status": "skipped" if ros2_skipped else ("passed" if ros2["pass"] else "failed"),
+            "ros2_pass": None if ros2_skipped else bool(ros2["pass"]),
         },
         "standing_30s": {
             "steps": stand["steps"],
@@ -584,16 +612,8 @@ def main() -> int:
     print(f"[DONE] Saved metrics : {metrics_path}")
     print(f"[DONE] Saved ROS2 bag: {npz_path}")
 
-    ros2_req = ros2["pass"] if not args.skip_ros2 else True
-    all_pass = (
-        stand["pass"]
-        and motions_res["pass"]
-        and airborne["pass"]
-        and iso["pass"]
-        and (stand["cpp_step_mean_us"] < 500.0)
-        and ros2_req
-    )
-    if not all_pass:
+    exit_ok = non_ros2_pass if ros2_skipped else all_pass
+    if not exit_ok:
         print(f"[FAIL] One or more Stage 2 acceptance gates failed: {metrics['checks']}", file=sys.stderr)
         return 1
     return 0

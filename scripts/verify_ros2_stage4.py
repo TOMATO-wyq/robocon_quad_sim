@@ -29,11 +29,14 @@ import time
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseStamped
+import tf2_ros
+from geometry_msgs.msg import PoseStamped, Vector3Stamped
 from nav_msgs.msg import Odometry
+from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import CameraInfo, Image, Imu
+from rclpy.time import Time
+from sensor_msgs.msg import CameraInfo, Image, Imu, JointState, PointCloud2
 from std_msgs.msg import String
 from visualization_msgs.msg import MarkerArray
 
@@ -305,8 +308,15 @@ def main() -> int:
         assert len(verifier.tracks) == 0, f"负例阶段发生误锁: {len(verifier.tracks)}"
         assert all(not s["is_locked"] for s in verifier.statuses), "负例状态出现误锁标志"
 
-        # 3. Malformed / fault injection -> node stays alive, zero false tracks
+        # 3. Malformed / fault injection -> node stays alive, zero false tracks (including K[0,1]=NaN & K[2,2]=0)
         verifier.publish_camera_info(bad=True)
+        for bad_k_vec in (
+            [216.0, float("nan"), 211.5, 0.0, 216.0, 119.5, 0.0, 0.0, 1.0],
+            [216.0, 0.0, 211.5, 0.0, 216.0, 119.5, 0.0, 0.0, 0.0],
+        ):
+            bad_ci = CameraInfo()
+            bad_ci.width = 424; bad_ci.height = 240; bad_ci.k = bad_k_vec
+            verifier.info_pub.publish(bad_ci)
         verifier.publish_imu(t_sim + 0.02, bad_nan=True)
         verifier.publish_odom(t_sim + 0.02, 0.0, 0.0, 0.0, sec_override=-1)
         verifier.publish_depth(t_sim, d_flat)                                       # duplicate stamp
@@ -384,8 +394,120 @@ def main() -> int:
         marker_ids = {m.id for m in last_ma.markers}
         assert {0, 1, 2, 3, 4, 5}.issubset(marker_ids), f"MarkerArray 缺少必要可视化元素: {marker_ids}"
 
+        # 5. Codex TF-tree integration check: leg_odom_node + depth_pointcloud_node + bridge_detector_node
+        #    Verify strict single-parent TF tree (odom -> base_link -> base_gravity) & 25/25 pointcloud -> odom!
+        odom_proc = subprocess.Popen(
+            ["ros2", "run", "quad_nav_ros2", "leg_odom_node"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        pc_proc = subprocess.Popen(
+            ["ros2", "run", "quad_nav_ros2", "depth_pointcloud_node"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        tf_checker = Node("stage4_tf_tree_checker")
+        try:
+            tf_buf = tf2_ros.Buffer(cache_time=Duration(seconds=30.0))
+            tf_listener = tf2_ros.TransformListener(tf_buf, tf_checker, spin_thread=False)
+            rel_qos = QoSProfile(depth=30, reliability=ReliabilityPolicy.RELIABLE)
+            js_pub = tf_checker.create_publisher(JointState, "/joint_states", qos_profile_sensor_data)
+            imu_tf_pub = tf_checker.create_publisher(Imu, "/imu/data", qos_profile_sensor_data)
+            info_tf_pub = tf_checker.create_publisher(CameraInfo, "/camera/depth/camera_info", rel_qos)
+            depth_tf_pub = tf_checker.create_publisher(Image, "/camera/depth/image_rect_raw", qos_profile_sensor_data)
+            bg_pcs: list[PointCloud2] = []
+            tf_checker.create_subscription(PointCloud2, "/quad_nav/points_base_gravity", bg_pcs.append, rel_qos)
+
+            # Wait for leg_odom_node & depth_pointcloud_node discovery
+            t_wait = time.monotonic()
+            while time.monotonic() - t_wait < 6.0:
+                rclpy.spin_once(tf_checker, timeout_sec=0.01)
+                if (
+                    js_pub.get_subscription_count() >= 1
+                    and imu_tf_pub.get_subscription_count() >= 2
+                    and info_tf_pub.get_subscription_count() >= 2
+                    and depth_tf_pub.get_subscription_count() >= 2
+                ):
+                    break
+            assert js_pub.get_subscription_count() >= 1, "leg_odom_node /joint_states 订阅未建立"
+            assert depth_tf_pub.get_subscription_count() >= 2, "depth_pointcloud_node 深度订阅未建立"
+            for _ in range(10):
+                rclpy.spin_once(tf_checker, timeout_sec=0.01)
+
+            fx, fy, cx, cy = _make_d435i_intrinsics(424, 240, 58.0)
+            ci = CameraInfo()
+            ci.width = 424; ci.height = 240
+            ci.k = [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0]
+            info_tf_pub.publish(ci)
+            for _ in range(5):
+                rclpy.spin_once(tf_checker, timeout_sec=0.01)
+
+            joint_names = [
+                "FL_hip_joint", "FL_thigh_joint", "FL_shank_joint",
+                "FR_hip_joint", "FR_thigh_joint", "FR_shank_joint",
+                "RR_hip_joint", "RR_thigh_joint", "RR_shank_joint",
+                "RL_hip_joint", "RL_thigh_joint", "RL_shank_joint",
+            ]
+            q_stand = [0.0, 0.72, -1.44] * 4
+            dq_zero = [0.0] * 12
+            d_tf = _render_synth_depth([(2.0, 0.0, -0.203, 0.60, 0.20, 0.0)])
+
+            t_tf = t_base + 5.0
+            for idx in range(25):
+                t_tf += 0.04
+                sec, nsec = _sec_to_stamp(t_tf)
+                imu_m = Imu()
+                imu_m.header.stamp.sec = sec; imu_m.header.stamp.nanosec = nsec
+                imu_m.header.frame_id = "base_link"
+                imu_m.orientation.w = math.cos(0.04); imu_m.orientation.y = math.sin(0.04)  # small pitch
+                imu_m.orientation_covariance = [0.01, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.01]
+                imu_m.angular_velocity_covariance = [0.01, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.01]
+                imu_m.linear_acceleration.z = 9.81
+                imu_m.linear_acceleration_covariance = [0.01, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.01]
+                imu_tf_pub.publish(imu_m)
+
+                js_m = JointState()
+                js_m.header.stamp.sec = sec; js_m.header.stamp.nanosec = nsec
+                js_m.header.frame_id = "base_link"
+                js_m.name = joint_names; js_m.position = q_stand; js_m.velocity = dq_zero
+                js_pub.publish(js_m)
+
+                img_m = Image()
+                img_m.header.stamp.sec = sec; img_m.header.stamp.nanosec = nsec
+                img_m.header.frame_id = "camera_color_optical_frame"
+                img_m.height = 240; img_m.width = 424; img_m.encoding = "32FC1"
+                img_m.is_bigendian = 0; img_m.step = 424 * 4
+                img_m.data = np.ascontiguousarray(d_tf, dtype="<f4").tobytes()
+                depth_tf_pub.publish(img_m)
+
+                t_step = time.monotonic()
+                while time.monotonic() - t_step < 0.035:
+                    rclpy.spin_once(tf_checker, timeout_sec=0.005)
+                    rclpy.spin_once(verifier, timeout_sec=0.002)
+
+            # Drain remaining messages
+            t_drain = time.monotonic()
+            while time.monotonic() - t_drain < 0.25 and len(bg_pcs) < 25:
+                rclpy.spin_once(tf_checker, timeout_sec=0.01)
+
+            assert len(bg_pcs) >= 25, f"多节点联调 points_base_gravity 帧数不足: {len(bg_pcs)}/25"
+            tf_ok_count = 0
+            for pc_msg in bg_pcs[:25]:
+                stamp_t = Time(seconds=pc_msg.header.stamp.sec, nanoseconds=pc_msg.header.stamp.nanosec)
+                tf_odom_bg = tf_buf.lookup_transform("odom", "base_gravity", stamp_t, timeout=Duration(seconds=0.1))
+                # Verify valid quaternion & transformed points are finite
+                q = tf_odom_bg.transform.rotation
+                assert abs(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z - 1.0) < 1e-4
+                pts = np.frombuffer(bytes(pc_msg.data), dtype="<f4").reshape(-1, 3)
+                assert pts.shape[0] > 1000 and np.all(np.isfinite(pts))
+                tf_ok_count += 1
+            assert tf_ok_count == 25, f"odom -> base_gravity TF 变换未达 25/25: {tf_ok_count}"
+            assert odom_proc.poll() is None and pc_proc.poll() is None, "联调节点意外退出"
+        finally:
+            tf_checker.destroy_node()
+            _terminate_process_group(odom_proc)
+            _terminate_process_group(pc_proc)
+
         print(
-            f"[PASS] ROS 2 Humble bridge_detector_node full regression passed | "
+            f"[PASS] ROS 2 Humble bridge_detector_node + TF tree (odom->base_link->base_gravity 25/25) passed | "
             f"neg_false_locks=0 | fault_rejection=SAFE | "
             f"pos_lock_err=(lon={lon_err*100:.2f}cm, lat={lat_err*100:.2f}cm, yaw={yaw_err_deg:.2f}deg) | "
             f"length_known=False (no fabrication) | markers={len(last_ma.markers)}"

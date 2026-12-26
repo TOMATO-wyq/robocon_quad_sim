@@ -180,7 +180,7 @@ def _make_all_nan_depth(frame: DepthFrame) -> DepthFrame:
 def test_stage5_abi_v6_and_yaml_config() -> None:
     """校验 C ABI v6 与全部阶段 5 新增结构体 struct_size，以及 bridge_fsm.yaml 加载。"""
     lib = get_core_lib()
-    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 6
+    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 7
     assert int(lib.quad_nav_bridge_fsm_config_size()) == ctypes.sizeof(_QncBridgeFsmConfig)
     assert int(lib.quad_nav_bridge_deck_obs_size()) == ctypes.sizeof(_QncBridgeDeckObs)
     assert int(lib.quad_nav_bridge_fsm_output_size()) == ctypes.sizeof(_QncBridgeFsmOutput)

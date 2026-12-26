@@ -346,6 +346,7 @@ void test_synthetic_flat_ground_and_blind_zone() {
     double K[9] = {intr.fx, 0.0, intr.cx, 0.0, intr.fy, intr.cy, 0.0, 0.0, 1.0};
     std::vector<float> buf_bg(static_cast<std::size_t>(intr.width * intr.height) * 3);
     qnc_projection_stats_t stats{};
+    stats.struct_size = static_cast<uint32_t>(sizeof(qnc_projection_stats_t));
     int32_t rc = qnc_project_depth_to_pointclouds(
         depth.data(), valid.data(), intr.width, intr.height,
         K, T_bc.data(), q_wb.data(), &c_cfg,
@@ -1219,7 +1220,8 @@ void test_stage5_bridge_fsm_and_c_abi_v6() {
     }
 
 #ifdef QUAD_NAV_CORE_HAS_C_API
-    check(quad_nav_abi_version() == 6U, "C ABI version upgraded to 6");
+    check(quad_nav_abi_version() == 7U, "C ABI version upgraded to 7");
+    check(quad_nav_projection_stats_size() == sizeof(qnc_projection_stats_t), "C ABI projection stats size");
     check(quad_nav_bridge_fsm_config_size() == sizeof(qnc_bridge_fsm_config_t), "C ABI fsm cfg size");
     check(quad_nav_bridge_deck_obs_size() == sizeof(qnc_bridge_deck_obs_t), "C ABI deck obs size");
     check(quad_nav_bridge_fsm_output_size() == sizeof(qnc_bridge_fsm_output_t), "C ABI fsm out size");
@@ -1231,6 +1233,336 @@ void test_stage5_bridge_fsm_and_c_abi_v6() {
     c_fcfg.struct_size = 16;
     check(qnc_bridge_fsm_create(&c_fcfg) == nullptr, "C API bridge fsm rejects bad struct_size");
     qnc_bridge_fsm_destroy(c_fsm);
+#endif
+}
+
+void test_codex_hardening_regressions() {
+    using namespace quad_nav_core;
+
+    // 1. Stage 2 LegOdom masked gain / Joseph covariance consistency:
+    //    Constant wz = 0.4 rad/s for 10 s (500 steps @ 50Hz), no ZUPT -> masked bg_x variance MUST NOT shrink!
+    {
+        LegOdomEstimator est;
+        const std::array<double, 12> q_stand = {
+            0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44};
+        const std::array<double, 12> dq_zero = {};
+        LegOdomState st{};
+        ProprioPacket pkt{};
+        pkt.sim_time_s = 0.02;
+        pkt.gyro_body = {0.0, 0.0, 0.4};
+        pkt.acc_body = {0.0, 0.0, 9.81};
+        pkt.q = q_stand;
+        pkt.dq = dq_zero;
+        check(est.update(pkt, st) == Status::kOk, "Codex LegOdom init ok");
+        const double bg_x_var_init = est.state_variance_diag()[9];
+        const double bg_y_var_init = est.state_variance_diag()[10];
+        const double bg_z_var_init = est.state_variance_diag()[11];
+
+        for (int k = 1; k <= 500; ++k) {
+            pkt.sim_time_s = 0.02 * (k + 1);
+            pkt.gyro_body = {0.0, 0.0, 0.4};
+            pkt.acc_body = {0.0, 0.0, 9.81};
+            check(est.update(pkt, st) == Status::kOk, "Codex LegOdom constant wz step ok");
+            check(!st.zupt_active, "Codex LegOdom no ZUPT while spinning at 0.4 rad/s");
+        }
+        const auto diag_end = est.state_variance_diag();
+        check(diag_end[9] >= bg_x_var_init - 1e-12, "Codex LegOdom masked bg_x variance never shrinks without ZUPT");
+        check(diag_end[10] >= bg_y_var_init - 1e-12, "Codex LegOdom masked bg_y variance never shrinks without ZUPT");
+        check(diag_end[11] >= bg_z_var_init - 1e-12, "Codex LegOdom masked bg_z variance never shrinks without ZUPT");
+        check(std::abs(st.gyro_bias[0]) < 1e-12 && std::abs(st.gyro_bias[1]) < 1e-12 && std::abs(st.gyro_bias[2]) < 1e-12,
+              "Codex LegOdom masked gyro bias stays unmodified without ZUPT");
+    }
+
+    // 2. Stage 4 Geometry Counterexample A: 1.40 m bridge with pixel rows 75 & 76 masked to NaN
+    //    MUST NOT report length_known=true or fabricate P3/P4!
+    {
+        const auto intr = make_d435i_default_intrinsics(424, 240, 58.0);
+        std::array<double, 16> T_bc{};
+        check(extrinsics_to_T_body_optical(make_d435i_default_extrinsics(), T_bc) == Status::kOk, "Codex T_bc");
+        const std::array<double, 4> q_id = {1.0, 0.0, 0.0, 0.0};
+        const double z_ground = -0.303;
+
+        // 1.40 m bridge starting at x = 1.00 m -> far end at x = 2.40 m (rows 75..76 cut near 2.25..2.40 m!)
+        const SynthBox bridge_140{1.70, 0.0, z_ground + 0.10, 0.70, 0.20, 0.0};
+        std::vector<float> depth;
+        std::vector<uint8_t> mask;
+        render_synthetic_scene(intr, T_bc, z_ground, {bridge_140}, false, false, depth, mask);
+
+        BridgeDetector det;
+        DepthFrameView fv{};
+        fv.sim_time_s = 1.00;
+        fv.step_index = 1;
+        fv.depth_m = depth.data();
+        fv.valid_mask = mask.data();
+        fv.intrinsics = intr;
+        fv.T_body_optical = T_bc;
+
+        BridgeDetectionResult res_full{};
+        check(det.detect(fv, q_id, res_full) == Status::kOk, "Codex 1.40m unmasked detect ok");
+        check(res_full.verdict == EvidenceStatus::kPass && res_full.length_known &&
+              std::abs(res_full.length_m - 1.40) < 0.06,
+              "Codex 1.40m unmasked bridge detects full length accurately");
+
+        // Now mask pixel rows 75 and 76 (0-indexed) to NaN across image width
+        for (int row : {75, 76}) {
+            for (int u = 0; u < intr.width; ++u) {
+                const std::size_t idx = static_cast<std::size_t>(row) * static_cast<std::size_t>(intr.width) + static_cast<std::size_t>(u);
+                depth[idx] = std::numeric_limits<float>::quiet_NaN();
+                mask[idx] = 0U;
+            }
+        }
+        fv.sim_time_s = 1.04;
+        fv.step_index = 2;
+        BridgeDetectionResult res_cut{};
+        check(det.detect(fv, q_id, res_cut) == Status::kOk, "Codex 1.40m rows 75-76 NaN detect ok");
+        check(!res_cut.length_known && std::isnan(res_cut.length_m),
+              "Codex 1.40m bridge with rows 75-76 NaN MUST NOT fabricate length_known/P3/P4");
+
+        // Also verify same behavior if bridge starts at x = 1.20 m (far end at 2.60 m, rows 75-76 cut mid/far deck)
+        const SynthBox bridge_140_b{1.90, 0.0, z_ground + 0.10, 0.70, 0.20, 0.0};
+        render_synthetic_scene(intr, T_bc, z_ground, {bridge_140_b}, false, false, depth, mask);
+        for (int row : {75, 76}) {
+            for (int u = 0; u < intr.width; ++u) {
+                const std::size_t idx = static_cast<std::size_t>(row) * static_cast<std::size_t>(intr.width) + static_cast<std::size_t>(u);
+                depth[idx] = std::numeric_limits<float>::quiet_NaN();
+                mask[idx] = 0U;
+            }
+        }
+        fv.sim_time_s = 1.08;
+        fv.step_index = 3;
+        BridgeDetectionResult res_cut_b{};
+        check(det.detect(fv, q_id, res_cut_b) == Status::kOk, "Codex 1.40m_b rows 75-76 NaN detect ok");
+        check(!res_cut_b.length_known && std::isnan(res_cut_b.length_m),
+              "Codex 1.40m_b bridge with rows 75-76 NaN MUST NOT fabricate length_known");
+    }
+
+    // 3. Stage 4 Geometry Counterexample B: 0.80 m square platform with |y| in (0.20, 0.41) set to NaN
+    //    MUST NOT skip the NaN curtain to treat distant ground as drop-off!
+    {
+        const auto intr = make_d435i_default_intrinsics(424, 240, 58.0);
+        std::array<double, 16> T_bc{};
+        check(extrinsics_to_T_body_optical(make_d435i_default_extrinsics(), T_bc) == Status::kOk, "Codex T_bc 2");
+        const std::array<double, 4> q_id = {1.0, 0.0, 0.0, 0.0};
+        const double z_ground = -0.303;
+
+        const SynthBox sq_plat{1.80, 0.0, z_ground + 0.10, 0.40, 0.40, 0.0};
+        std::vector<float> depth;
+        std::vector<uint8_t> mask;
+        render_synthetic_scene(intr, T_bc, z_ground, {sq_plat}, false, false, depth, mask);
+
+        // Mask all pixels whose 3D point in B_g has |y| in (0.20, 0.41) to NaN
+        for (int v = 0; v < intr.height; ++v) {
+            const double yn = (static_cast<double>(v) - intr.cy) / intr.fy;
+            for (int u = 0; u < intr.width; ++u) {
+                const std::size_t idx = static_cast<std::size_t>(v) * static_cast<std::size_t>(intr.width) + static_cast<std::size_t>(u);
+                if (mask[idx] == 0U || !std::isfinite(depth[idx])) {
+                    continue;
+                }
+                const double z = static_cast<double>(depth[idx]);
+                const double xn = (static_cast<double>(u) - intr.cx) / intr.fx;
+                const double y_bg = T_bc[4] * (xn * z) + T_bc[5] * (yn * z) + T_bc[6] * z + T_bc[7];
+                if (std::abs(y_bg) > 0.20 && std::abs(y_bg) < 0.41) {
+                    depth[idx] = std::numeric_limits<float>::quiet_NaN();
+                    mask[idx] = 0U;
+                }
+            }
+        }
+
+        BridgeDetector det;
+        DepthFrameView fv{};
+        fv.sim_time_s = 2.00;
+        fv.step_index = 10;
+        fv.depth_m = depth.data();
+        fv.valid_mask = mask.data();
+        fv.intrinsics = intr;
+        fv.T_body_optical = T_bc;
+
+        BridgeDetectionResult res_plat{};
+        check(det.detect(fv, q_id, res_plat) == Status::kOk, "Codex NaN-curtain platform runs");
+        check(res_plat.verdict != EvidenceStatus::kPass,
+              "Codex 0.80m platform with |y| in (0.20, 0.41) NaN MUST NOT pass as narrow bridge");
+    }
+
+    // 4. ObstacleTrackBank::update timestamp mismatch & NaN/out-of-range confidence rejection + K 3x3 check
+    {
+        ObstacleTrackBank bank;
+        LegOdomState ost{};
+        ost.sim_time_s = 1.00;
+        ost.initialized = true;
+        ost.health = LegOdomHealth::kHealthy;
+        ost.confidence = 0.95;
+        ost.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
+        ost.pose_cov_6x6[0] = 1e-4;
+        ost.pose_cov_6x6[7] = 1e-4;
+        ost.pose_cov_6x6[14] = 1e-4;
+        ost.pose_cov_6x6[35] = 1e-4;
+
+        BridgeDetectionResult det_res{};
+        det_res.sim_time_s = 2.50;  // 1.50 s mismatch > 0.10 s max_odom_age_s!
+        det_res.verdict = EvidenceStatus::kPass;
+        det_res.bridge_vs_platform_status = EvidenceStatus::kPass;
+        det_res.entrance_bg = {1.5, 0.0, -0.2};
+        det_res.width_m = 0.40;
+        det_res.height_m = 0.10;
+        det_res.confidence = 0.90;
+
+        BridgeTrackState tr_out{};
+        check(bank.update(det_res, ost, tr_out) == Status::kTimestampMismatch,
+              "Codex ObstacleTrackBank::update rejects stale odom timestamp mismatch");
+
+        det_res.sim_time_s = 1.02;
+        det_res.confidence = std::numeric_limits<double>::quiet_NaN();
+        check(bank.update(det_res, ost, tr_out) == Status::kInvalidArgument,
+              "Codex ObstacleTrackBank::update rejects NaN confidence");
+        det_res.confidence = -0.1;
+        check(bank.update(det_res, ost, tr_out) == Status::kInvalidArgument,
+              "Codex ObstacleTrackBank::update rejects negative confidence");
+        det_res.confidence = 1.5;
+        check(bank.update(det_res, ost, tr_out) == Status::kInvalidArgument,
+              "Codex ObstacleTrackBank::update rejects confidence > 1");
+
+        // Full 3x3 K matrix validation (K[0,1]=NaN, K[2,2]=0, skew!=0)
+        CameraIntrinsics intr_out{};
+        double K_nan[9] = {300.0, std::numeric_limits<double>::quiet_NaN(), 212.0,
+                           0.0, 300.0, 120.0,
+                           0.0, 0.0, 1.0};
+        check(validate_intrinsics_matrix_3x3(K_nan, 424, 240, intr_out) == Status::kNonFiniteValue,
+              "Codex K[0,1]=NaN rejected");
+        double K_zero22[9] = {300.0, 0.0, 212.0, 0.0, 300.0, 120.0, 0.0, 0.0, 0.0};
+        check(validate_intrinsics_matrix_3x3(K_zero22, 424, 240, intr_out) == Status::kInvalidIntrinsics,
+              "Codex K[2,2]=0 rejected");
+        double K_skew[9] = {300.0, 0.01, 212.0, 0.0, 300.0, 120.0, 0.0, 0.0, 1.0};
+        check(validate_intrinsics_matrix_3x3(K_skew, 424, 240, intr_out) == Status::kInvalidIntrinsics,
+              "Codex non-zero skew K[0,1] rejected");
+    }
+
+#ifdef QUAD_NAV_CORE_HAS_C_API
+    // 5. Exhaustive C ABI v7 output struct_size strictness (0, 1, wrong size MUST fail with kInvalidArgument!)
+    {
+        const double K_ok[9] = {300.0, 0.0, 1.5, 0.0, 300.0, 1.5, 0.0, 0.0, 1.0};
+        const double K_bad_nan[9] = {300.0, std::numeric_limits<double>::quiet_NaN(), 1.5,
+                                     0.0, 300.0, 1.5, 0.0, 0.0, 1.0};
+        const double K_bad_k22[9] = {300.0, 0.0, 1.5, 0.0, 300.0, 1.5, 0.0, 0.0, 0.0};
+        const double T_id[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        const double q_id[4] = {1.0, 0.0, 0.0, 0.0};
+        float depth_buf[16];
+        uint8_t mask_buf[16];
+        for (int i = 0; i < 16; ++i) { depth_buf[i] = 1.0f; mask_buf[i] = 1U; }
+
+        qnc_pointcloud_config_t pc_cfg{};
+        qnc_default_pointcloud_config(&pc_cfg);
+        for (uint32_t bad_sz : {0U, 1U, static_cast<uint32_t>(sizeof(qnc_projection_stats_t) + 4)}) {
+            qnc_projection_stats_t stats{};
+            stats.struct_size = bad_sz;
+            check(qnc_project_depth_to_pointclouds(
+                      depth_buf, mask_buf, 4, 4, K_ok, T_id, q_id, &pc_cfg,
+                      nullptr, 0, nullptr, 0, &stats) == static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI project_depth rejects bad out_stats.struct_size");
+        }
+        qnc_projection_stats_t good_stats{};
+        good_stats.struct_size = static_cast<uint32_t>(sizeof(qnc_projection_stats_t));
+        check(qnc_project_depth_to_pointclouds(
+                  depth_buf, mask_buf, 4, 4, K_bad_nan, T_id, q_id, &pc_cfg,
+                  nullptr, 0, nullptr, 0, &good_stats) != static_cast<int32_t>(Status::kOk),
+              "C ABI project_depth rejects K[0,1]=NaN");
+        check(qnc_project_depth_to_pointclouds(
+                  depth_buf, mask_buf, 4, 4, K_bad_k22, T_id, q_id, &pc_cfg,
+                  nullptr, 0, nullptr, 0, &good_stats) != static_cast<int32_t>(Status::kOk),
+              "C ABI project_depth rejects K[2,2]=0");
+
+        qnc_leg_odom_t* odom = qnc_leg_odom_create(nullptr);
+        qnc_proprio_packet_t pkt{};
+        pkt.struct_size = static_cast<uint32_t>(sizeof(qnc_proprio_packet_t));
+        pkt.sim_time_s = 0.02;
+        pkt.acc_body[2] = 9.81;
+        for (uint32_t bad_sz : {0U, 1U}) {
+            qnc_leg_odom_state_t ost{};
+            ost.struct_size = bad_sz;
+            check(qnc_leg_odom_update(odom, &pkt, &ost) == static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI leg_odom_update rejects bad out_state.struct_size");
+            check(qnc_leg_odom_get_state(odom, &ost) == static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI leg_odom_get_state rejects bad out_state.struct_size");
+        }
+        qnc_leg_odom_state_t valid_ost{};
+        valid_ost.struct_size = static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t));
+        check(qnc_leg_odom_update(odom, &pkt, &valid_ost) == static_cast<int32_t>(Status::kOk),
+              "C ABI leg_odom_update succeeds with exact struct_size");
+
+        qnc_path_tracker_t* trk = qnc_path_tracker_create(nullptr);
+        for (uint32_t bad_sz : {0U, 1U}) {
+            qnc_tracker_output_t tout{};
+            tout.struct_size = bad_sz;
+            check(qnc_path_tracker_track(trk, &valid_ost, 0.02, 0.0, &tout) ==
+                      static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI path_tracker_track rejects bad out_cmd.struct_size");
+        }
+
+        qnc_bridge_detector_t* bdet = qnc_bridge_detector_create(nullptr);
+        for (uint32_t bad_sz : {0U, 1U}) {
+            qnc_bridge_detection_t bout{};
+            bout.struct_size = bad_sz;
+            check(qnc_bridge_detector_detect(
+                      bdet, 0.04, 1, depth_buf, mask_buf, 4, 4, K_ok, T_id, q_id,
+                      std::numeric_limits<double>::quiet_NaN(), &bout) ==
+                      static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI bridge_detector_detect rejects bad out_det.struct_size");
+        }
+        qnc_bridge_detection_t good_bdet{};
+        good_bdet.struct_size = static_cast<uint32_t>(sizeof(qnc_bridge_detection_t));
+        check(qnc_bridge_detector_detect(
+                  bdet, 0.04, 1, depth_buf, mask_buf, 4, 4, K_bad_k22, T_id, q_id,
+                  std::numeric_limits<double>::quiet_NaN(), &good_bdet) != static_cast<int32_t>(Status::kOk),
+              "C ABI bridge_detector_detect rejects K[2,2]=0");
+
+        qnc_obstacle_track_bank_t* bank = qnc_obstacle_track_bank_create(nullptr);
+        for (uint32_t bad_sz : {0U, 1U}) {
+            qnc_leg_odom_state_t ist{};
+            ist.struct_size = bad_sz;
+            check(qnc_obstacle_track_bank_interpolate_odom(bank, 0.02, &ist) ==
+                      static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI bank_interpolate_odom rejects bad out_state.struct_size");
+            qnc_bridge_track_state_t btr{};
+            btr.struct_size = bad_sz;
+            check(qnc_obstacle_track_bank_update(bank, &good_bdet, &valid_ost, &btr) ==
+                      static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI bank_update rejects bad out_track.struct_size");
+            check(qnc_obstacle_track_bank_update_from_buffer(bank, &good_bdet, &btr) ==
+                      static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI bank_update_from_buffer rejects bad out_track.struct_size");
+            check(qnc_obstacle_track_bank_predict_for_odom(bank, &valid_ost, nullptr, &btr) ==
+                      static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI bank_predict_for_odom rejects bad out_track.struct_size");
+        }
+
+        qnc_bridge_fsm_t* fsm = qnc_bridge_fsm_create(nullptr);
+        const double q12[12] = {0,0.72,-1.44, 0,0.72,-1.44, 0,0.72,-1.44, 0,0.72,-1.44};
+        for (uint32_t bad_sz : {0U, 1U}) {
+            qnc_bridge_deck_obs_t dobs{};
+            dobs.struct_size = bad_sz;
+            check(qnc_observe_bridge_deck_ahead(
+                      0.04, 1, depth_buf, mask_buf, 4, 4, K_ok, T_id, q_id,
+                      0.40, 0.10, 0.0, 0.0, &dobs) == static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI observe_bridge_deck_ahead rejects bad out_obs.struct_size");
+            qnc_bridge_fsm_output_t fout{};
+            fout.struct_size = bad_sz;
+            check(qnc_bridge_fsm_step(
+                      fsm, 0.04, &valid_ost, 0.0, q12, nullptr, 0, 0, nullptr, &fout) ==
+                      static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI bridge_fsm_step rejects bad out_fsm.struct_size");
+        }
+        qnc_bridge_deck_obs_t good_dobs{};
+        good_dobs.struct_size = static_cast<uint32_t>(sizeof(qnc_bridge_deck_obs_t));
+        check(qnc_observe_bridge_deck_ahead(
+                  0.04, 1, depth_buf, mask_buf, 4, 4, K_bad_nan, T_id, q_id,
+                  0.40, 0.10, 0.0, 0.0, &good_dobs) != static_cast<int32_t>(Status::kOk),
+              "C ABI observe_bridge_deck_ahead rejects K[0,1]=NaN");
+
+        qnc_bridge_fsm_destroy(fsm);
+        qnc_obstacle_track_bank_destroy(bank);
+        qnc_bridge_detector_destroy(bdet);
+        qnc_path_tracker_destroy(trk);
+        qnc_leg_odom_destroy(odom);
+    }
 #endif
 }
 
@@ -1246,6 +1578,7 @@ int main() {
     test_stage3_path_generator_and_tracker();
     test_stage4_bridge_detector_and_track_bank();
     test_stage5_bridge_fsm_and_c_abi_v6();
+    test_codex_hardening_regressions();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All quad_nav_core C++ unit tests passed!\n";

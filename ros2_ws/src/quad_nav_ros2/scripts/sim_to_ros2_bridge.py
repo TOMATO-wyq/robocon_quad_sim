@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -56,7 +57,7 @@ def _sec_to_stamp(t_s: float) -> tuple[int, int]:
 
 
 class SimToRos2BridgeNode(Node):
-    def __init__(self, npz_path: Path, rate_hz: float, loop: bool) -> None:
+    def __init__(self, npz_path: Path, rate_hz: float, loop: bool, wait_sub_timeout_s: float = 5.0) -> None:
         super().__init__("sim_to_ros2_bridge")
         data = np.load(npz_path, allow_pickle=False)
         self.timestamps = np.asarray(data["timestamps"], dtype=np.float64)
@@ -118,14 +119,46 @@ class SimToRos2BridgeNode(Node):
             else None
         )
 
+        self.wait_sub_timeout_s = max(0.0, float(wait_sub_timeout_s))
+        self._start_monotonic = time.monotonic()
+        self._subs_ready = (self.wait_sub_timeout_s <= 0.0)
+        self._subs_matched_at: float | None = None
+
         self.timer = self.create_timer(1.0 / max(1e-3, rate_hz), self._on_timer)
         self.get_logger().info(
             f"Loaded {self.num_frames} frames from {npz_path} | "
             f"depth={self.depth_pub is not None} joints={self.joint_pub is not None} | "
-            f"rate={rate_hz:.1f}Hz loop={self.loop}"
+            f"rate={rate_hz:.1f}Hz loop={self.loop} wait_sub_timeout={self.wait_sub_timeout_s:.1f}s"
         )
 
+    def _has_active_subscriber(self) -> bool:
+        pubs = [self.imu_pub]
+        if self.joint_pub is not None:
+            pubs.append(self.joint_pub)
+        if self.depth_pub is not None:
+            pubs.append(self.depth_pub)
+        if self.info_pub is not None:
+            pubs.append(self.info_pub)
+        return any(p.get_subscription_count() >= 1 for p in pubs)
+
     def _on_timer(self) -> None:
+        if not self._subs_ready:
+            now = time.monotonic()
+            if self._has_active_subscriber():
+                if self._subs_matched_at is None:
+                    self._subs_matched_at = now
+                if now - self._subs_matched_at >= 0.15:
+                    self._subs_ready = True
+                else:
+                    return
+            elif now - self._start_monotonic >= self.wait_sub_timeout_s:
+                self.get_logger().warn(
+                    f"No subscriber discovered within {self.wait_sub_timeout_s:.1f}s; starting replay anyway."
+                )
+                self._subs_ready = True
+            else:
+                return
+
         if self.idx >= self.num_frames:
             if self.loop:
                 span = float(self.timestamps[-1] - self.timestamps[0]) if self.num_frames >= 2 else 0.0
@@ -231,10 +264,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--npz", type=Path, required=True, help="Path to exported whitelist .npz file")
     parser.add_argument("--rate", type=float, default=25.0, help="Publish rate in Hz")
     parser.add_argument("--loop", action="store_true", help="Loop playback for RViz2 inspection")
+    parser.add_argument("--wait-sub-timeout", type=float, default=5.0, help="Wait up to N seconds for subscriber discovery before frame 0")
     args, ros_args = parser.parse_known_args(argv)
 
     rclpy.init(args=ros_args)
-    node = SimToRos2BridgeNode(args.npz, args.rate, args.loop)
+    node = SimToRos2BridgeNode(args.npz, args.rate, args.loop, wait_sub_timeout_s=args.wait_sub_timeout)
     try:
         while rclpy.ok() and not node.finished:
             rclpy.spin_once(node, timeout_sec=0.05)

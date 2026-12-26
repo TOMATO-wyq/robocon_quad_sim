@@ -312,7 +312,9 @@ def _run_positive_trial(
     ost0 = None
 
     for k in range(max_steps):
-        cmd = VelocityCmd(0.0, 0.0, 0.0) if k < 15 else VelocityCmd(walk_vx_m_s, 0.0, 0.0)
+        # Start walking immediately so robot genuinely approaches the bridge in motion
+        # (never locking during an artificial standing warmup!).
+        cmd = VelocityCmd(walk_vx_m_s, 0.0, 0.0)
         pkt = adapter.step(cmd)
         ost = odom.update(ProprioPacket.from_sensor_packet(pkt))
         tr = truth.record_from_runner(runner)
@@ -321,7 +323,8 @@ def _run_positive_trial(
             ost0 = ost
         odom_traj.append(ost.pos_odom[:2].copy())
 
-        if pkt.depth_frame is not None:
+        # Begin perception once robot has accelerated into walking motion (k >= 10, t >= 0.20s)
+        if pkt.depth_frame is not None and k >= 10:
             depth_frames += 1
             d = det.detect(pkt.depth_frame, pkt.imu)
             tk = bank.update(d, ost)
@@ -368,20 +371,18 @@ def _run_positive_trial(
                         max_votes_seen=max_votes,
                     )
                     if capture_vis_bundle:
-                        # Render third-person god's-eye view at lock moment
-                        mid_look = 0.55 * tr.pos_world_m + 0.45 * bridge_gt.entrance_world
-                        mid_look[2] = 0.12
-                        # Place camera behind-left and above robot
-                        az_deg = math.degrees(bridge_gt.axis_yaw_world) + 150.0
+                        # Capture third-person God's-eye & first-person depth at the EXACT lock instant!
+                        mid_look = 0.50 * tr.pos_world_m + 0.50 * bridge_gt.entrance_world
+                        mid_look[2] = 0.10
+                        az_deg = math.degrees(bridge_gt.axis_yaw_world) + 160.0
                         god_rgb = _render_gods_eye_rgb(
                             runner,
                             lookat=(float(mid_look[0]), float(mid_look[1]), float(mid_look[2])),
-                            distance=2.95,
+                            distance=3.05,
                             azimuth=az_deg,
-                            elevation=-28.0,
+                            elevation=-29.0,
                         )
                         depth_ov = _colorize_depth_with_overlay(pkt.depth_frame, d, tk)
-                        # Compute GT bridge outline in odom (aligned at lock moment for exact visual overlay)
                         gt_e_bg, gt_yaw_bg = compute_bridge_gt_in_bg(
                             tr.pos_world_m, tr.quat_world_wxyz, bridge_gt
                         )
@@ -394,30 +395,14 @@ def _run_positive_trial(
                             "god_rgb": god_rgb,
                             "depth_overlay": depth_ov,
                             "odom_traj": np.asarray(odom_traj),
-                            "frame_dets_odom": frame_dets_odom,
+                            "frame_dets_odom": list(frame_dets_odom),
                             "locked_track": tk,
                             "gt_e_odom": gt_e_o,
                             "gt_yaw_odom": gt_yaw_o,
                             "bridge_gt": bridge_gt,
                             "lock_result": locked_res,
                         }
-                    if not capture_vis_bundle:
-                        break
-        if capture_vis_bundle and locked_res is not None and k >= 42:
-            # Refresh preview snapshots after walking ~0.15m forward so God's-eye & odom trajectory are super clear
-            mid_look = 0.50 * tr.pos_world_m + 0.50 * bridge_gt.entrance_world
-            mid_look[2] = 0.10
-            az_deg = math.degrees(bridge_gt.axis_yaw_world) + 162.0
-            vis_bundle["god_rgb"] = _render_gods_eye_rgb(
-                runner,
-                lookat=(float(mid_look[0]), float(mid_look[1]), float(mid_look[2])),
-                distance=3.15,
-                azimuth=az_deg,
-                elevation=-30.0,
-            )
-            vis_bundle["odom_traj"] = np.asarray(odom_traj)
-            vis_bundle["frame_dets_odom"] = list(frame_dets_odom)
-            break
+                    break
         # Stop early if robot got too close (< 0.85 m) to avoid stepping onto the bridge during Stage 4 test
         gt_e_now, _ = compute_bridge_gt_in_bg(tr.pos_world_m, tr.quat_world_wxyz, bridge_gt)
         if gt_e_now[0] < 0.85 and locked_res is None:
@@ -575,10 +560,11 @@ def _run_speed_benchmark(
             samples.append((pkt.depth_frame, pkt.imu, ost))
     adapter.close(); odom.close()
 
+    from dataclasses import replace as dc_replace
     det = CppBridgeDetector(det_cfg)
     bank = CppObstacleTrackBank(tr_cfg)
     times_ms: list[float] = []
-    # Warm-up 10 frames
+    # Warm-up 10 frames with exact synchronized timestamps
     t_cur = 1.0
     for i in range(10):
         df0, imu0, ost0 = samples[i % len(samples)]
@@ -588,8 +574,9 @@ def _run_speed_benchmark(
             depth_m=df0.depth_m, valid_mask=df0.valid_mask, K=df0.K, T_BC=df0.T_BC,
             min_depth_m=df0.min_depth_m, max_depth_m=df0.max_depth_m,
         )
+        ost_w = dc_replace(ost0, sim_time_s=t_cur)
         d = det.detect(df_w, imu0)
-        bank.update(d, ost0)
+        bank.update(d, ost_w)
 
     det.reset(); bank.reset()
     t_cur = 10.0
@@ -601,9 +588,10 @@ def _run_speed_benchmark(
             depth_m=df0.depth_m, valid_mask=df0.valid_mask, K=df0.K, T_BC=df0.T_BC,
             min_depth_m=df0.min_depth_m, max_depth_m=df0.max_depth_m,
         )
+        ost_i = dc_replace(ost0, sim_time_s=t_cur)
         t0 = time.perf_counter()
         d = det.detect(df_i, imu0)
-        bank.update(d, ost0)
+        bank.update(d, ost_i)
         t1 = time.perf_counter()
         times_ms.append((t1 - t0) * 1000.0)
     det.close(); bank.close()
@@ -649,7 +637,7 @@ def _generate_overview_figure(
     neg_snaps: list[dict],
     speed_stats: dict,
     exit_occ_ok: bool,
-    ros2_ok: bool,
+    ros2_status: str,
 ) -> None:
     """绘制主人专属 5 视角高清验收总览图（含第三人称上帝视角 + 第一人称叠图 + odom 收敛 + 100 正例误差 + 4 组负例拼图）。"""
     plt.rcParams["axes.unicode_minus"] = False
@@ -668,7 +656,7 @@ def _generate_overview_figure(
         f"Yaw P95={pos_metrics.yaw_p95_deg:.2f}deg (<=2.0) | "
         f"Neg False Locks: {sum(1 for t in neg_trials if t.locked)}/{len(neg_trials)} (0) | "
         f"C++: {speed_stats['mean_ms']:.2f}ms (P99 {speed_stats['p99_ms']:.2f}ms) | "
-        f"ExitOccluded: {'PASS' if exit_occ_ok else 'FAIL'} | ROS2: {'PASS' if ros2_ok else 'FAIL'}"
+        f"ExitOccluded: {'PASS' if exit_occ_ok else 'FAIL'} | ROS2: {ros2_status.upper()}"
     )
     fig.text(0.5, 0.936, subtitle, ha="center", color="#38bdf8", fontsize=10.5, fontweight="bold")
 
@@ -927,7 +915,8 @@ def main() -> int:
             length_m=3.00,
         )
         for _ in range(15):
-            dist_start = float(rng.uniform(1.25, 2.58))
+            # Spawn farther out (1.65..2.85 m) so robot genuinely walks into 0.90..2.50 m window & locks in motion
+            dist_start = float(rng.uniform(1.65, 2.85))
             lat_off = float(rng.uniform(-0.15, 0.15))
             yaw_off = math.radians(float(rng.uniform(-10.0, 10.0)))
             res, _ = _run_positive_trial(
@@ -938,8 +927,8 @@ def main() -> int:
                 dist_start_m=dist_start,
                 lat_offset_m=lat_off,
                 yaw_offset_rad=yaw_off,
-                walk_vx_m_s=0.32,
-                max_steps=95,
+                walk_vx_m_s=0.34,
+                max_steps=120,
                 capture_vis_bundle=False,
             )
             pos_trials.append(res)
@@ -1169,11 +1158,15 @@ def main() -> int:
     odom.close()
 
     print("=== [5/6] ROS 2 Humble bridge_detector_node Subprocess Verification ===")
-    if args.skip_ros2:
-        ros2_res = {"passed": True, "returncode": 0, "duration_s": 0.0, "stdout": "skipped", "stderr": ""}
+    ros2_skipped = bool(args.skip_ros2)
+    if ros2_skipped:
+        ros2_res = {"status": "skipped", "passed": False, "skipped": True, "returncode": 0, "duration_s": 0.0, "stdout": "skipped", "stderr": ""}
     else:
         ros2_res = _run_ros2_verifier()
-    print(f"  ROS 2 Stage 4 passed={ros2_res['passed']} ({ros2_res['duration_s']:.2f}s) | {ros2_res['stdout']}")
+        ros2_res["skipped"] = False
+        ros2_res["status"] = "passed" if ros2_res["passed"] else "failed"
+    ros2_status = ros2_res["status"]
+    print(f"  ROS 2 Stage 4 status={ros2_status} passed={ros2_res['passed']} ({ros2_res['duration_s']:.2f}s) | {ros2_res['stdout']}")
 
     print("=== [6/6] Rendering High-Res 5-Panel Overview & Writing Metrics JSON ===")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1190,10 +1183,10 @@ def main() -> int:
         neg_snaps=neg_snaps,
         speed_stats=speed_stats,
         exit_occ_ok=exit_occluded_passed,
-        ros2_ok=ros2_res["passed"],
+        ros2_status=ros2_status,
     )
 
-    gates = {
+    non_ros2_gates = {
         "pos_lock_rate_ge_95_of_100": pos_metrics.locked_in_window_count >= THRESH_LOCK_MIN,
         "pos_lon_p95_le_4cm": pos_metrics.lon_p95_cm <= THRESH_LON_P95_CM,
         "pos_lat_p95_le_2cm": pos_metrics.lat_p95_cm <= THRESH_LAT_P95_CM,
@@ -1202,11 +1195,18 @@ def main() -> int:
         "neg_false_locks_eq_0_of_100": neg_false_locks <= THRESH_NEG_MAX,
         "truth_isolation_bit_exact": truth_iso["bit_exact"],
         "cpp_mean_lt_5ms": speed_stats["mean_ms"] < 5.0,
-        "ros2_stage4_passed": ros2_res["passed"],
     }
-    all_passed = all(gates.values())
+    gates = {
+        **non_ros2_gates,
+        "ros2_stage4_passed": (None if ros2_skipped else bool(ros2_res["passed"])),
+    }
+    non_ros2_passed = all(non_ros2_gates.values())
+    all_passed = bool(non_ros2_passed and (not ros2_skipped) and ros2_res["passed"])
 
     report = {
+        "mode": "debug_skip_ros2" if ros2_skipped else "full_acceptance",
+        "ros2_status": ros2_status,
+        "non_ros2_passed": non_ros2_passed,
         "all_passed": all_passed,
         "total_runtime_s": float(time.perf_counter() - t_start),
         "gates": gates,
@@ -1246,11 +1246,13 @@ def main() -> int:
 
     print("\n=== STAGE 4 HARD ACCEPTANCE SUMMARY ===")
     for k, ok in gates.items():
-        print(f"  [{'PASS' if ok else 'FAIL'}] {k}")
+        tag = "SKIP" if ok is None else ("PASS" if ok else "FAIL")
+        print(f"  [{tag}] {k}")
     print(f"Preview image: {img_path}")
     print(f"Metrics JSON : {json_path}")
 
-    return 0 if all_passed else 1
+    exit_ok = non_ros2_passed if ros2_skipped else all_passed
+    return 0 if exit_ok else 1
 
 
 if __name__ == "__main__":

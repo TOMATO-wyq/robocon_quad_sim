@@ -427,19 +427,19 @@ int32_t qnc_project_depth_to_pointclouds(
         cfg == nullptr || out_stats == nullptr) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_pointcloud_config_t))) {
+    if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_pointcloud_config_t)) ||
+        out_stats->struct_size != static_cast<uint32_t>(sizeof(qnc_projection_stats_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
 
     quad_nav_core::DepthFrameView view{};
     view.depth_m = depth_m;
     view.valid_mask = valid_mask;
-    view.intrinsics.width = width;
-    view.intrinsics.height = height;
-    view.intrinsics.fx = K_row_major[0];
-    view.intrinsics.fy = K_row_major[4];
-    view.intrinsics.cx = K_row_major[2];
-    view.intrinsics.cy = K_row_major[5];
+    const auto intr_st = quad_nav_core::validate_intrinsics_matrix_3x3(
+        K_row_major, width, height, view.intrinsics);
+    if (intr_st != quad_nav_core::Status::kOk) {
+        return static_cast<int32_t>(intr_st);
+    }
     std::memcpy(view.T_body_optical.data(), T_body_optical_row_major, sizeof(double) * 16);
 
     const std::array<double, 4> q_in{
@@ -456,6 +456,7 @@ int32_t qnc_project_depth_to_pointclouds(
         return static_cast<int32_t>(st);
     }
 
+    out_stats->struct_size = static_cast<uint32_t>(sizeof(qnc_projection_stats_t));
     out_stats->valid_pixel_count = static_cast<uint64_t>(scratch.valid_pixel_count);
     out_stats->filtered_self_mask_count = static_cast<uint64_t>(scratch.filtered_self_mask_count);
     out_stats->filtered_roi_count = static_cast<uint64_t>(scratch.filtered_roi_count);
@@ -703,8 +704,7 @@ int32_t qnc_leg_odom_update(
     if (pkt->struct_size != static_cast<uint32_t>(sizeof(qnc_proprio_packet_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (out_state->struct_size != 0U &&
-        out_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
+    if (out_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
 
@@ -729,8 +729,7 @@ int32_t qnc_leg_odom_get_state(
     if (odom == nullptr || out_state == nullptr) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (out_state->struct_size != 0U &&
-        out_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
+    if (out_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
     to_c_leg_odom_state(odom->impl.state(), *out_state);
@@ -967,8 +966,7 @@ int32_t qnc_path_tracker_track(
     if (odom_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (out_cmd->struct_size != 0U &&
-        out_cmd->struct_size != static_cast<uint32_t>(sizeof(qnc_tracker_output_t))) {
+    if (out_cmd->struct_size != static_cast<uint32_t>(sizeof(qnc_tracker_output_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
     quad_nav_core::TrackerOutput cpp_out{};
@@ -1298,8 +1296,7 @@ int32_t qnc_bridge_detector_detect(
         T_body_optical_row_major == nullptr || imu_quat_wxyz == nullptr || out_det == nullptr) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (out_det->struct_size != 0U &&
-        out_det->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_detection_t))) {
+    if (out_det->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_detection_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
 
@@ -1308,12 +1305,11 @@ int32_t qnc_bridge_detector_detect(
     frame.step_index = step_index;
     frame.depth_m = depth_m;
     frame.valid_mask = valid_mask;
-    frame.intrinsics.width = width;
-    frame.intrinsics.height = height;
-    frame.intrinsics.fx = K_row_major[0];
-    frame.intrinsics.fy = K_row_major[4];
-    frame.intrinsics.cx = K_row_major[2];
-    frame.intrinsics.cy = K_row_major[5];
+    const auto intr_st = quad_nav_core::validate_intrinsics_matrix_3x3(
+        K_row_major, width, height, frame.intrinsics);
+    if (intr_st != quad_nav_core::Status::kOk) {
+        return static_cast<int32_t>(intr_st);
+    }
     std::memcpy(frame.T_body_optical.data(), T_body_optical_row_major, sizeof(double) * 16);
 
     const std::array<double, 4> q_wxyz = {
@@ -1410,8 +1406,7 @@ int32_t qnc_obstacle_track_bank_interpolate_odom(
     if (bank == nullptr || out_state == nullptr) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (out_state->struct_size != 0U &&
-        out_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
+    if (out_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
     quad_nav_core::LegOdomState cpp_st{};
@@ -1434,8 +1429,7 @@ int32_t qnc_obstacle_track_bank_update(
         odom_at_capture->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (out_track->struct_size != 0U &&
-        out_track->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_track_state_t))) {
+    if (out_track->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_track_state_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
     quad_nav_core::BridgeTrackState cpp_out{};
@@ -1457,8 +1451,7 @@ int32_t qnc_obstacle_track_bank_update_from_buffer(
     if (det->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_detection_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (out_track->struct_size != 0U &&
-        out_track->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_track_state_t))) {
+    if (out_track->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_track_state_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
     quad_nav_core::BridgeTrackState cpp_out{};
@@ -1478,8 +1471,7 @@ int32_t qnc_obstacle_track_bank_predict_for_odom(
     if (current_odom->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (out_track->struct_size != 0U &&
-        out_track->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_track_state_t))) {
+    if (out_track->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_track_state_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
     std::array<double, 9> r_bg{};
@@ -1807,8 +1799,7 @@ int32_t qnc_observe_bridge_deck_ahead(
         T_body_optical_row_major == nullptr || imu_quat_wxyz == nullptr || out_obs == nullptr) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (out_obs->struct_size != 0U &&
-        out_obs->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_deck_obs_t))) {
+    if (out_obs->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_deck_obs_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
     quad_nav_core::DepthFrameView view{};
@@ -1816,12 +1807,11 @@ int32_t qnc_observe_bridge_deck_ahead(
     view.step_index = step_index;
     view.depth_m = depth_m;
     view.valid_mask = valid_mask;
-    view.intrinsics.width = width;
-    view.intrinsics.height = height;
-    view.intrinsics.fx = K_row_major[0];
-    view.intrinsics.fy = K_row_major[4];
-    view.intrinsics.cx = K_row_major[2];
-    view.intrinsics.cy = K_row_major[5];
+    const auto intr_st = quad_nav_core::validate_intrinsics_matrix_3x3(
+        K_row_major, width, height, view.intrinsics);
+    if (intr_st != quad_nav_core::Status::kOk) {
+        return static_cast<int32_t>(intr_st);
+    }
     std::memcpy(view.T_body_optical.data(), T_body_optical_row_major, sizeof(double) * 16);
 
     const std::array<double, 4> q_in{
@@ -1859,8 +1849,7 @@ int32_t qnc_bridge_fsm_step(
         deck_obs_opt->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_deck_obs_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (out_fsm->struct_size != 0U &&
-        out_fsm->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_fsm_output_t))) {
+    if (out_fsm->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_fsm_output_t))) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
 

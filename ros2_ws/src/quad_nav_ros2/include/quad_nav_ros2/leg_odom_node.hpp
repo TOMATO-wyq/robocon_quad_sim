@@ -10,6 +10,7 @@
 #include <builtin_interfaces/msg/time.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
+#include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -64,6 +65,10 @@ private:
     int64_t last_joints_stamp_ns_ = 0;
     bool has_last_fused_ = false;
     int64_t last_fused_stamp_ns_ = 0;
+    bool has_last_fused_imu_ = false;
+    int64_t last_fused_imu_stamp_ns_ = 0;
+    bool has_last_fused_joint_ = false;
+    int64_t last_fused_joint_stamp_ns_ = 0;
 
     std::deque<StampedImu> imu_buffer_;
     std::deque<StampedJoints> joint_buffer_;
@@ -75,6 +80,7 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
     rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
+    rclcpp::Publisher<geometry_msgs::msg::Vector3Stamped>::SharedPtr odom_status_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
     std::shared_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
 };

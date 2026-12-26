@@ -193,30 +193,29 @@ void DepthPointCloudNode::publish_gravity_tf(
     if (quad_nav_core::strip_yaw_from_quat_wxyz(quat_wxyz, tilt_wxyz) != quad_nav_core::Status::kOk) {
         return;
     }
+    // Publish base_link -> base_gravity (strict single-parent TF tree: odom -> base_link -> base_gravity).
+    // Since tilt_wxyz represents R_{bg<-b}, its inverse R_{b<-bg} = R_{bg<-b}^T is the conjugate quaternion.
     geometry_msgs::msg::TransformStamped tf_msg;
     tf_msg.header.stamp = stamp;
-    tf_msg.header.frame_id = gravity_frame_id_;
-    tf_msg.child_frame_id = base_frame_id_;
+    tf_msg.header.frame_id = base_frame_id_;
+    tf_msg.child_frame_id = gravity_frame_id_;
     tf_msg.transform.translation.x = 0.0;
     tf_msg.transform.translation.y = 0.0;
     tf_msg.transform.translation.z = 0.0;
     tf_msg.transform.rotation.w = tilt_wxyz[0];
-    tf_msg.transform.rotation.x = tilt_wxyz[1];
-    tf_msg.transform.rotation.y = tilt_wxyz[2];
-    tf_msg.transform.rotation.z = tilt_wxyz[3];
+    tf_msg.transform.rotation.x = -tilt_wxyz[1];
+    tf_msg.transform.rotation.y = -tilt_wxyz[2];
+    tf_msg.transform.rotation.z = -tilt_wxyz[3];
     tf_broadcaster_->sendTransform(tf_msg);
 }
 
 void DepthPointCloudNode::on_camera_info(const sensor_msgs::msg::CameraInfo::SharedPtr msg) {
     quad_nav_core::CameraIntrinsics intr{};
-    intr.width = static_cast<int32_t>(msg->width);
-    intr.height = static_cast<int32_t>(msg->height);
-    intr.fx = msg->k[0];
-    intr.fy = msg->k[4];
-    intr.cx = msg->k[2];
-    intr.cy = msg->k[5];
-
-    const auto st = quad_nav_core::validate_intrinsics(intr);
+    const auto st = quad_nav_core::validate_intrinsics_matrix_3x3(
+        msg->k.data(),
+        static_cast<int32_t>(msg->width),
+        static_cast<int32_t>(msg->height),
+        intr);
     if (st != quad_nav_core::Status::kOk) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 2000,

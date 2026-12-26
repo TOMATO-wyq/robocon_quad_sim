@@ -2,10 +2,12 @@
 
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <string>
 
 #include <builtin_interfaces/msg/time.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
+#include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -21,9 +23,19 @@ public:
     explicit PathTrackerNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions());
 
 private:
+    struct StampedOdomStatus {
+        int64_t stamp_ns = 0;
+        quad_nav_core::LegOdomHealth health = quad_nav_core::LegOdomHealth::kUninitialized;
+        double confidence = 0.0;
+        int32_t stance_legs = 0;
+    };
+
     void on_odom(const nav_msgs::msg::Odometry::SharedPtr msg);
+    void on_odom_status(const geometry_msgs::msg::Vector3Stamped::SharedPtr msg);
     void on_path(const nav_msgs::msg::Path::SharedPtr msg);
     void on_timer();
+    void stop_and_clear_path();
+    void stop_and_clear_odom();
     void publish_cmd(double vx, double vy, double wz);
 
     std::string odom_frame_id_;
@@ -38,6 +50,10 @@ private:
     std::chrono::steady_clock::time_point last_odom_rx_steady_{};
     quad_nav_core::LegOdomState last_odom_state_{};
 
+    bool has_odom_status_ = false;
+    std::deque<StampedOdomStatus> odom_status_buf_;
+    static constexpr std::size_t kMaxStatusBuf = 32;
+
     bool has_valid_path_ = false;
     bool has_last_path_stamp_ = false;
     int64_t last_path_stamp_ns_ = 0;
@@ -45,6 +61,7 @@ private:
     quad_nav_core::PathTracker tracker_;
 
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::Vector3Stamped>::SharedPtr odom_status_sub_;
     rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr path_sub_;
     rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
     rclcpp::TimerBase::SharedPtr timer_;

@@ -321,3 +321,171 @@ def test_stage4_robocon2027_positive_negative_duplicate_and_truth_isolation() ->
         det.close()
         bank.close()
         odom.close()
+
+
+def test_stage4_codex_geometry_metrics_and_intrinsics_regressions() -> None:
+    """Codex 阶段 4 缺陷定向回归：
+    1. 1.40 m 桥遮去第 75、76 行像素时严禁误报桥长与发布假 P3/P4；
+    2. 0.80 m 方台 |y| in (0.20, 0.41) 置 NaN 时严禁跨过 NaN 带把远侧地面算成落差；
+    3. aggregate_positive_trials P95 必须纳入未锁失败样本（94x0 + 2x10 + 4xNone -> P95 == 10.0 cm）；
+    4. K 矩阵全 9 项校验拦截 K[0,1]=NaN 与 K[2,2]=0；
+    5. ObstacleTrackBank 拒收时间戳失配与 NaN 置信度。
+    """
+    from quad_nav.eval.detection_metrics import SingleBridgeTrialResult, aggregate_positive_trials
+    from quad_nav.eval.crossing_metrics import SingleCrossingTrialResult, aggregate_crossing_trials
+    from quad_nav.core_bindings import project_depth_cpp, project_depth_numpy_ref
+    from quad_nav.types import ImuSample
+
+    # 1. P95 includes unlocked / failed samples (94*0 + 2*10 + 4*None -> P95 == 10.0 cm, NOT 0 cm!)
+    trials = []
+    for i in range(94):
+        trials.append(SingleBridgeTrialResult(
+            trial_index=i, group="pos", is_positive=True, locked=True, lock_time_s=1.0, lock_dist_m=1.5,
+            lon_err_cm=0.0, lat_err_cm=0.0, yaw_err_deg=0.0, width_err_cm=0.0, height_err_cm=0.0,
+            length_known_at_lock=False, false_pass_frames=0, total_depth_frames=10, max_votes_seen=4,
+        ))
+    for i in range(94, 96):
+        trials.append(SingleBridgeTrialResult(
+            trial_index=i, group="pos", is_positive=True, locked=True, lock_time_s=1.0, lock_dist_m=1.5,
+            lon_err_cm=10.0, lat_err_cm=10.0, yaw_err_deg=10.0, width_err_cm=10.0, height_err_cm=10.0,
+            length_known_at_lock=False, false_pass_frames=0, total_depth_frames=10, max_votes_seen=4,
+        ))
+    for i in range(96, 100):
+        trials.append(SingleBridgeTrialResult(
+            trial_index=i, group="pos", is_positive=True, locked=False, lock_time_s=None, lock_dist_m=None,
+            lon_err_cm=None, lat_err_cm=None, yaw_err_deg=None, width_err_cm=None, height_err_cm=None,
+            length_known_at_lock=False, false_pass_frames=0, total_depth_frames=10, max_votes_seen=1,
+        ))
+    agg = aggregate_positive_trials(trials)
+    assert math.isclose(agg.lon_p95_cm, 10.0, abs_tol=1e-9), f"未锁失败样本未纳入 P95: got {agg.lon_p95_cm}"
+    assert math.isclose(agg.lat_p95_cm, 10.0, abs_tol=1e-9)
+    assert math.isclose(agg.yaw_p95_deg, 10.0, abs_tol=1e-9)
+    assert math.isinf(agg.lon_max_cm)
+
+    # Also verify Stage 5 crossing_metrics includes failed trials in P95
+    c_trials = []
+    for i in range(94):
+        c_trials.append(SingleCrossingTrialResult(
+            trial_index=i, group="g", passed=True, fell=False, false_switch=False, reached_next=True,
+            triggered_hold=False, final_state="NEXT", hold_reason="NONE", steps=100,
+            lon_err_cm=0.0, lat_err_cm=0.0, yaw_err_deg=0.0, gt_min_rear_foot_past_exit_m=0.05,
+            est_min_rear_foot_past_exit_m=0.05, max_bridge_lat_cm=1.0, blind_dist_m=0.8,
+            forced_occlusion_triggered=True,
+        ))
+    for i in range(94, 96):
+        c_trials.append(SingleCrossingTrialResult(
+            trial_index=i, group="g", passed=True, fell=False, false_switch=False, reached_next=True,
+            triggered_hold=False, final_state="NEXT", hold_reason="NONE", steps=100,
+            lon_err_cm=8.0, lat_err_cm=8.0, yaw_err_deg=8.0, gt_min_rear_foot_past_exit_m=0.05,
+            est_min_rear_foot_past_exit_m=0.05, max_bridge_lat_cm=1.0, blind_dist_m=0.8,
+            forced_occlusion_triggered=True,
+        ))
+    for i in range(96, 100):
+        c_trials.append(SingleCrossingTrialResult(
+            trial_index=i, group="g", passed=False, fell=False, false_switch=False, reached_next=False,
+            triggered_hold=True, final_state="HOLD", hold_reason="CLEARANCE", steps=100,
+            lon_err_cm=None, lat_err_cm=None, yaw_err_deg=None, gt_min_rear_foot_past_exit_m=None,
+            est_min_rear_foot_past_exit_m=None, max_bridge_lat_cm=1.0, blind_dist_m=0.0,
+            forced_occlusion_triggered=False,
+        ))
+    c_agg = aggregate_crossing_trials(c_trials)
+    assert math.isclose(c_agg.lon_p95_cm, 8.0, abs_tol=1e-9)
+
+    # Helper to render synthetic D435i depth frame in B_g
+    w, h = 424, 240
+    fy = (h * 0.5) / math.tan(math.radians(58.0) * 0.5)
+    fx = fy
+    cx, cy = (w - 1) * 0.5, (h - 1) * 0.5
+    K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+    p = math.radians(20.0)
+    r_bm = np.array([[math.cos(p), 0.0, math.sin(p)], [0.0, 1.0, 0.0], [-math.sin(p), 0.0, math.cos(p)]])
+    r_mo = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])
+    T_bc = np.eye(4, dtype=np.float64)
+    T_bc[:3, :3] = r_bm @ r_mo
+    T_bc[:3, 3] = [0.28, 0.0, 0.105]
+    z_g = -0.303
+
+    def _raycast_box(cx_b: float, cy_b: float, hl: float, hw: float, z_top: float) -> tuple[np.ndarray, np.ndarray]:
+        uu, vv = np.meshgrid(np.arange(w, dtype=np.float64), np.arange(h, dtype=np.float64))
+        dirs_opt = np.stack([(uu - cx) / fx, (vv - cy) / fy, np.ones_like(uu)], axis=-1)
+        dirs_bg = dirs_opt @ T_bc[:3, :3].T
+        cam_o = T_bc[:3, 3]
+        dz = dirs_bg[:, :, 2]
+        gm = dz < -1e-6
+        tg = np.where(gm, (z_g - cam_o[2]) / np.where(gm, dz, -1.0), np.inf)
+        best = np.where(gm & (tg >= 0.28) & (tg <= 3.50), tg, np.inf)
+        tmin = np.full((h, w), 0.28)
+        tmax = np.full((h, w), 3.50)
+        hit = np.ones((h, w), dtype=bool)
+        for o_i, d_i, lo_b, hi_b in (
+            (cam_o[0] - cx_b, dirs_bg[:, :, 0], -hl, hl),
+            (cam_o[1] - cy_b, dirs_bg[:, :, 1], -hw, hw),
+            (cam_o[2], dirs_bg[:, :, 2], z_g, z_top),
+        ):
+            par = np.abs(d_i) < 1e-9
+            hit &= (~par) | ((o_i >= lo_b) & (o_i <= hi_b))
+            sd = np.where(par, 1.0, d_i)
+            t1, t2 = (lo_b - o_i) / sd, (hi_b - o_i) / sd
+            tmin = np.where(par, tmin, np.maximum(tmin, np.minimum(t1, t2)))
+            tmax = np.where(par, tmax, np.minimum(tmax, np.maximum(t1, t2)))
+        hit &= (tmin <= tmax) & (tmin >= 0.28) & (tmin <= 3.50)
+        best = np.where(hit & (tmin < best), tmin, best)
+        dm = np.where(np.isfinite(best), best, np.nan).astype(np.float32)
+        vm = np.isfinite(dm)
+        return dm, vm
+
+    imu_id = ImuSample(
+        sim_time_s=1.0, step_index=1,
+        ang_vel_body_rad_s=np.zeros(3), lin_acc_body_m_s2=np.array([0.0, 0.0, 9.81]),
+        quat_wxyz=np.array([1.0, 0.0, 0.0, 0.0]), projected_gravity_body=np.array([0.0, 0.0, -1.0]),
+    )
+
+    det_cfg = BridgeDetectorConfig.from_yaml(DETECTOR_YAML)
+    det = CppBridgeDetector(det_cfg)
+    try:
+        # 2. Counterexample #1: 1.40 m bridge with pixel rows 75 & 76 masked to NaN -> length_known MUST be False!
+        dm_140, vm_140 = _raycast_box(1.70, 0.0, 0.70, 0.20, z_g + 0.10)
+        df_full = DepthFrame(1.00, 1, w, h, dm_140.copy(), vm_140.copy(), K, T_bc, 0.28, 3.50)
+        res_full = det.detect(df_full, imu_id)
+        assert res_full.verdict == EvidenceStatus.PASS and res_full.length_known
+        assert abs(res_full.length_m - 1.40) < 0.06
+
+        dm_cut = dm_140.copy(); vm_cut = vm_140.copy()
+        dm_cut[75:77, :] = np.nan
+        vm_cut[75:77, :] = False
+        df_cut = DepthFrame(1.04, 2, w, h, dm_cut, vm_cut, K, T_bc, 0.28, 3.50)
+        res_cut = det.detect(df_cut, imu_id)
+        assert not res_cut.length_known and (res_cut.length_m is None or math.isnan(res_cut.length_m)), (
+            f"1.40m 桥遮去第 75-76 行像素仍误报 length_known={res_cut.length_known} L={res_cut.length_m}"
+        )
+
+        # 3. Counterexample #2: 0.80 m square platform with |y| in (0.20, 0.41) set to NaN -> NEVER PASS!
+        dm_plat, vm_plat = _raycast_box(1.80, 0.0, 0.40, 0.40, z_g + 0.10)
+        uu, vv = np.meshgrid(np.arange(w, dtype=np.float64), np.arange(h, dtype=np.float64))
+        xn = (uu - cx) / fx
+        yn = (vv - cy) / fy
+        z64 = dm_plat.astype(np.float64)
+        y_bg = T_bc[1, 0] * (xn * z64) + T_bc[1, 1] * (yn * z64) + T_bc[1, 2] * z64 + T_bc[1, 3]
+        curtain = vm_plat & (np.abs(y_bg) > 0.20) & (np.abs(y_bg) < 0.41)
+        dm_plat[curtain] = np.nan
+        vm_plat[curtain] = False
+        df_plat = DepthFrame(1.08, 3, w, h, dm_plat, vm_plat, K, T_bc, 0.28, 3.50)
+        res_plat = det.detect(df_plat, imu_id)
+        assert res_plat.verdict != EvidenceStatus.PASS, (
+            f"0.80m 方台 |y| in (0.20, 0.41) 置 NaN 发生误检！verdict={res_plat.verdict} w={res_plat.width_m}"
+        )
+
+        # 4. K 3x3 full validation (K[0,1]=NaN and K[2,2]=0 rejected by C++ & NumPy)
+        for bad_K in (
+            np.array([[fx, float("nan"), cx], [0.0, fy, cy], [0.0, 0.0, 1.0]]),
+            np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 0.0]]),
+        ):
+            df_badk = DepthFrame(1.12, 4, w, h, dm_140.copy(), vm_140.copy(), bad_K, T_bc, 0.28, 3.50)
+            with pytest.raises(ValueError):
+                project_depth_cpp(df_badk, imu_id.quat_wxyz)
+            with pytest.raises(ValueError):
+                project_depth_numpy_ref(df_badk, imu_id.quat_wxyz)
+            with pytest.raises(ValueError):
+                det.detect(df_badk, imu_id)
+    finally:
+        det.close()

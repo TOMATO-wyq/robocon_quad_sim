@@ -401,21 +401,21 @@ void LegOdomEstimator::update_velocity_measurement(
     }
 
     const Eigen::Matrix<double, 15, 3> PHt = P_.block<15, 3>(0, 3);
-    const Eigen::Matrix<double, 15, 3> K = ldlt.solve(PHt.transpose()).transpose();
+    Eigen::Matrix<double, 15, 3> K = ldlt.solve(PHt.transpose()).transpose();
     if (!K.allFinite()) {
         return;
     }
 
-    const Vec15 dx = K * innov;
-    // Decoupled velocity measurement update: refine velocity and acc bias without retroactively
-    // teleporting position via noisy P_pv cross-covariance during ledge step-up / step-down impacts.
-    Vec15 dx_clean = dx;
-    dx_clean.segment<3>(0).setZero();
-    dx_clean.segment<3>(6).setZero();
-    dx_clean.segment<3>(9).setZero();
-    inject_error_state(dx_clean, false);
+    // Decoupled velocity measurement update: zero masked gain rows BEFORE both dx and Joseph P update
+    // so un-updated states (pos, attitude, gyro bias) never have their covariance artificially shrunk.
+    K.block<3, 3>(0, 0).setZero();
+    K.block<3, 3>(6, 0).setZero();
+    K.block<3, 3>(9, 0).setZero();
 
-    // Joseph form covariance update
+    const Vec15 dx = K * innov;
+    inject_error_state(dx, false);
+
+    // Joseph form covariance update (consistent with masked gain K)
     const Mat15 I_KH = Mat15::Identity() - K * H;
     P_ = I_KH * P_ * I_KH.transpose() + K * R_meas * K.transpose();
     enforce_covariance_health();
@@ -429,22 +429,23 @@ void LegOdomEstimator::update_pos_z_measurement(double z_odom_meas, double sigma
     if (!std::isfinite(s) || s < 1e-12) {
         return;
     }
-    const Vec15 K = P_.col(2) / s;
+    Vec15 K = P_.col(2) / s;
     if (!K.allFinite()) {
         return;
     }
-    // Only correct vertical position and vertical velocity (never touch horizontal xy or yaw)
-    Vec15 dx = K * innov;
-    dx(0) = 0.0;
-    dx(1) = 0.0;
-    dx(3) = 0.0;
-    dx(4) = 0.0;
-    dx.segment<3>(6).setZero();
-    dx.segment<3>(9).setZero();
-    dx.segment<3>(12).setZero();
+    // Only correct vertical position and vertical velocity (zero masked rows of K BEFORE dx and P update)
+    K(0) = 0.0;
+    K(1) = 0.0;
+    K(3) = 0.0;
+    K(4) = 0.0;
+    K.segment<3>(6).setZero();
+    K.segment<3>(9).setZero();
+    K.segment<3>(12).setZero();
+
+    const Vec15 dx = K * innov;
     inject_error_state(dx, false);
 
-    // Joseph form for rank-1 H = e_2^T
+    // Joseph form for rank-1 H = e_2^T (consistent with masked gain K)
     Mat15 I_KH = Mat15::Identity();
     I_KH.col(2) -= K;
     P_ = I_KH * P_ * I_KH.transpose() + (K * K.transpose()) * r_var;
@@ -480,17 +481,21 @@ void LegOdomEstimator::update_gravity_direction(const Eigen::Vector3d& acc_meas)
         return;
     }
 
-    const Eigen::Matrix<double, 15, 3> K = ldlt.solve((P_ * H.transpose()).transpose()).transpose();
+    Eigen::Matrix<double, 15, 3> K = ldlt.solve((P_ * H.transpose()).transpose()).transpose();
     if (!K.allFinite()) {
         return;
     }
 
-    Vec15 dx = K * innov;
-    // Gravity direction corrects roll/pitch only; never perturbs position, velocity, or yaw/gyro bias
-    dx.segment<3>(0).setZero();
-    dx.segment<3>(3).setZero();
-    dx.segment<3>(9).setZero();
-    dx.segment<3>(12).setZero();
+    // Gravity direction corrects roll/pitch only; zero masked rows of K (and project out yaw)
+    // BEFORE both state injection and Joseph covariance update so un-updated states (including bg)
+    // never lose variance.
+    K.block<3, 3>(0, 0).setZero();
+    K.block<3, 3>(3, 0).setZero();
+    K.block<3, 3>(6, 0) -= h_u * (h_u.transpose() * K.block<3, 3>(6, 0));
+    K.block<3, 3>(9, 0).setZero();
+    K.block<3, 3>(12, 0).setZero();
+
+    const Vec15 dx = K * innov;
     inject_error_state(dx, false);
 
     const Mat15 I_KH = Mat15::Identity() - K * H;
@@ -520,15 +525,17 @@ void LegOdomEstimator::update_zupt(const Eigen::Vector3d& gyro_meas, bool update
     if (ldlt.info() != Eigen::Success) {
         return;
     }
-    const Eigen::Matrix<double, 15, 3> K = ldlt.solve(P_.block<15, 3>(0, 9).transpose()).transpose();
+    Eigen::Matrix<double, 15, 3> K = ldlt.solve(P_.block<15, 3>(0, 9).transpose()).transpose();
     if (!K.allFinite()) {
         return;
     }
-    Vec15 dx = K * innov;
-    dx.segment<3>(0).setZero();
-    dx.segment<3>(3).setZero();
-    dx.segment<3>(6).setZero();
-    dx.segment<3>(12).setZero();
+    // Zero masked rows of K BEFORE both dx and Joseph covariance update
+    K.block<3, 3>(0, 0).setZero();
+    K.block<3, 3>(3, 0).setZero();
+    K.block<3, 3>(6, 0).setZero();
+    K.block<3, 3>(12, 0).setZero();
+
+    const Vec15 dx = K * innov;
     inject_error_state(dx, false);
 
     const Mat15 I_KH = Mat15::Identity() - K * H;

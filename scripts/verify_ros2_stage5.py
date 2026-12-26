@@ -25,7 +25,7 @@ import sys
 import time
 
 import rclpy
-from geometry_msgs.msg import PoseStamped, TwistStamped
+from geometry_msgs.msg import PoseStamped, TwistStamped, Vector3Stamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -100,6 +100,7 @@ class Stage5LoopbackVerifier(Node):
         super().__init__(name)
         reliable_qos = QoSProfile(depth=30, reliability=ReliabilityPolicy.RELIABLE)
         self.odom_pub = self.create_publisher(Odometry, "/quad_nav/odom", reliable_qos)
+        self.odom_status_pub = self.create_publisher(Vector3Stamped, "/quad_nav/odom_status", reliable_qos)
         self.track_pub = self.create_publisher(PoseStamped, "/quad_nav/bridge_track", reliable_qos)
         self.status_pub = self.create_publisher(String, "/quad_nav/bridge_status", reliable_qos)
         self.joint_pub = self.create_publisher(JointState, "/joint_states", qos_profile_sensor_data)
@@ -128,6 +129,7 @@ class Stage5LoopbackVerifier(Node):
             rclpy.spin_once(self, timeout_sec=0.01)
             if (
                 self.odom_pub.get_subscription_count() >= 1
+                and self.odom_status_pub.get_subscription_count() >= 1
                 and self.track_pub.get_subscription_count() >= 1
                 and self.joint_pub.get_subscription_count() >= 1
                 and self.imu_pub.get_subscription_count() >= 1
@@ -173,6 +175,19 @@ class Stage5LoopbackVerifier(Node):
         msg.pose.covariance = cov
         self.odom_pub.publish(msg)
 
+    def publish_odom_status(
+        self, t_s: float, health: int = 1, confidence: float = 0.95, stance_legs: int = 4
+    ) -> None:
+        sec, nsec = _sec_to_stamp(t_s)
+        msg = Vector3Stamped()
+        msg.header.stamp.sec = sec
+        msg.header.stamp.nanosec = nsec
+        msg.header.frame_id = "odom"
+        msg.vector.x = float(health)
+        msg.vector.y = float(confidence)
+        msg.vector.z = float(stance_legs)
+        self.odom_status_pub.publish(msg)
+
     def publish_joints(self, t_s: float, *, reversed_order: bool = True, bad_nan: bool = False) -> None:
         sec, nsec = _sec_to_stamp(t_s)
         msg = JointState()
@@ -184,6 +199,7 @@ class Stage5LoopbackVerifier(Node):
             pos[0] = float("nan")
         msg.name = names
         msg.position = pos
+        msg.velocity = [0.0] * len(names)
         self.joint_pub.publish(msg)
 
     def publish_imu(self, t_s: float, *, bad_nan: bool = False) -> None:
@@ -250,6 +266,7 @@ def _run_full_crossing_scenario() -> dict:
         # Closed-loop kinematic drive at ~50 Hz until NEXT (bridge: entrance=1.30, L=1.20 -> exit=2.50)
         for k in range(560):
             t_sim += 0.02
+            node.publish_odom_status(t_sim, health=1, confidence=0.95, stance_legs=4)
             node.publish_odom(t_sim, rx, ry, ryaw, vx, vy, wz)
             node.publish_joints(t_sim, reversed_order=True)
             node.publish_imu(t_sim)
@@ -314,6 +331,7 @@ def _run_early_vision_loss_hold_scenario() -> dict:
 
         for k in range(120):
             t_sim += 0.02
+            node.publish_odom_status(t_sim, health=1, confidence=0.95, stance_legs=4)
             node.publish_odom(t_sim, rx, 0.0, 0.0, 0.2, 0.0, 0.0)
             node.publish_joints(t_sim, reversed_order=False)
             node.publish_imu(t_sim)

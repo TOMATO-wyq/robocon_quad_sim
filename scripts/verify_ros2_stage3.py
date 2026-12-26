@@ -26,7 +26,7 @@ import sys
 import time
 
 import rclpy
-from geometry_msgs.msg import PoseStamped, TwistStamped
+from geometry_msgs.msg import PoseStamped, TwistStamped, Vector3Stamped
 from nav_msgs.msg import Odometry, Path as NavPath
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
@@ -68,6 +68,7 @@ class Stage3LoopbackVerifier(Node):
         super().__init__("stage3_loopback_verifier")
         reliable_qos = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
         self.odom_pub = self.create_publisher(Odometry, "/quad_nav/odom", reliable_qos)
+        self.odom_status_pub = self.create_publisher(Vector3Stamped, "/quad_nav/odom_status", reliable_qos)
         self.path_pub = self.create_publisher(NavPath, "/quad_nav/path", reliable_qos)
         self.cmds: list[TwistStamped] = []
         self.create_subscription(TwistStamped, "/quad_nav/cmd_vel", self._on_cmd, reliable_qos)
@@ -118,11 +119,30 @@ class Stage3LoopbackVerifier(Node):
         msg.twist.twist.angular.z = float(wz_body)
         self.odom_pub.publish(msg)
 
-    def publish_scurve_path(self, sec: int, nanosec: int, length: float = 2.0, dy: float = 0.20) -> None:
-        msg = NavPath()
+    def publish_odom_status(
+        self,
+        sec: int,
+        nanosec: int,
+        health: int = 1,
+        confidence: float = 0.95,
+        stance_legs: int = 4,
+    ) -> None:
+        msg = Vector3Stamped()
         msg.header.stamp.sec = int(sec)
         msg.header.stamp.nanosec = int(nanosec)
         msg.header.frame_id = "odom"
+        msg.vector.x = float(health)
+        msg.vector.y = float(confidence)
+        msg.vector.z = float(stance_legs)
+        self.odom_status_pub.publish(msg)
+
+    def publish_scurve_path(
+        self, sec: int, nanosec: int, length: float = 2.0, dy: float = 0.20, *, frame_id: str = "odom"
+    ) -> None:
+        msg = NavPath()
+        msg.header.stamp.sec = int(sec)
+        msg.header.stamp.nanosec = int(nanosec)
+        msg.header.frame_id = frame_id
         n = 101
         for i in range(n):
             u = i / (n - 1)
@@ -175,6 +195,7 @@ def main() -> int:
             rclpy.spin_once(verifier, timeout_sec=0.01)
             if (
                 verifier.odom_pub.get_subscription_count() >= 1
+                and verifier.odom_status_pub.get_subscription_count() >= 1
                 and verifier.path_pub.get_subscription_count() >= 1
                 and verifier.count_publishers("/quad_nav/cmd_vel") >= 1
             ):
@@ -202,6 +223,7 @@ def main() -> int:
             x = 0.85 + 0.01 * step  # mid S-curve where tangent slope dy/dx > 0
             u = x / 2.0
             y = 0.20 * (10.0 * u**3 - 15.0 * u**4 + 6.0 * u**5) - 0.015  # slightly right of curve -> +vy
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
             verifier.publish_odom(sec, nsec, x, y, yaw=-0.04, vx_body=0.25, vy_body=0.02, wz_body=0.0)
             verifier.spin_wait(0.02)
 
@@ -219,39 +241,133 @@ def main() -> int:
             assert -0.56 <= c.twist.angular.z <= 0.56
             assert c.header.frame_id == "base_link"
 
-        # 4. Fault injection (bad odom stamps/NaN/zero quat/bad cov + bad paths)
+        # 4. Codex 6-case Stage 3 regression suite (AIRBORNE / empty path / NaN path / dup stamp / zero stamp / map frame)
+        # 4a. AIRBORNE health=2 + low confidence=0.05 via same-stamp /quad_nav/odom_status -> IMMEDIATE ZERO velocity!
+        verifier.cmds.clear()
+        for step in range(6):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom_status(sec, nsec, health=2, confidence=0.05, stance_legs=0)
+            verifier.publish_odom(sec, nsec, 1.15, 0.12, 0.0, vx_body=0.25)
+            verifier.spin_wait(0.02)
+        assert len(verifier.cmds) >= 3 and all(_is_zero_cmd(c) for c in verifier.cmds[-3:]), (
+            f"悬空 AIRBORNE 状态未立即输出精确零速！最后指令: {verifier.cmds[-1].twist}"
+        )
+
+        # Recover healthy odom status and verify motion resumes
+        for step in range(5):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
+            verifier.publish_odom(sec, nsec, 1.15, 0.12, 0.0, vx_body=0.20)
+            verifier.spin_wait(0.02)
+        assert max(c.twist.linear.x for c in verifier.cmds[-3:]) > 0.05, "从悬空恢复健康后未恢复跟踪"
+
+        # 4b. Empty path while moving -> MUST immediately clear active path & lock ZERO velocity!
+        empty_path = NavPath()
+        empty_path.header.stamp.sec = 2
+        empty_path.header.frame_id = "odom"
+        verifier.path_pub.publish(empty_path)
+        verifier.spin_wait(0.04)
+        verifier.cmds.clear()
+        for step in range(4):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
+            verifier.publish_odom(sec, nsec, 1.15, 0.12, 0.0, vx_body=0.20)
+            verifier.spin_wait(0.02)
+        assert len(verifier.cmds) >= 2 and all(_is_zero_cmd(c) for c in verifier.cmds), (
+            f"行进中收到空路径未立即停车！最后指令: {verifier.cmds[-1].twist}"
+        )
+
+        # 4c. Zero stamp path (0,0) & wrong frame_id ("map") path -> MUST be rejected (stay ZERO, NOT installed!)
+        verifier.publish_scurve_path(0, 0, length=2.0, dy=0.20, frame_id="odom")
+        verifier.publish_scurve_path(3, 0, length=2.0, dy=0.20, frame_id="map")
+        verifier.spin_wait(0.04)
+        verifier.cmds.clear()
+        for step in range(4):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
+            verifier.publish_odom(sec, nsec, 1.15, 0.12, 0.0, vx_body=0.20)
+            verifier.spin_wait(0.02)
+        assert len(verifier.cmds) >= 2 and all(_is_zero_cmd(c) for c in verifier.cmds), (
+            "零时间戳路径或 map 坐标系路径被非法接收！"
+        )
+
+        # 4d. Install valid path (sec=3), verify motion, then reject duplicate stamp (sec=3) and stop on NaN path (sec=4)
+        verifier.publish_scurve_path(3, 0, length=2.0, dy=0.20, frame_id="odom")
+        verifier.spin_wait(0.03)
+        verifier.cmds.clear()
+        for step in range(5):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
+            verifier.publish_odom(sec, nsec, 1.15, 0.12, 0.0, vx_body=0.20)
+            verifier.spin_wait(0.02)
+        assert max(c.twist.linear.x for c in verifier.cmds) > 0.05, "重新安装有效路径后未恢复运动"
+
+        # Duplicate path timestamp (sec=3) with reversed path -> MUST be rejected (keep positive vx!)
+        dup_path = NavPath()
+        dup_path.header.stamp.sec = 3
+        dup_path.header.frame_id = "odom"
+        p_a = PoseStamped(); p_a.header = dup_path.header; p_a.pose.position.x = 1.15; p_a.pose.orientation.w = 1.0
+        p_b = PoseStamped(); p_b.header = dup_path.header; p_b.pose.position.x = 0.0; p_b.pose.orientation.w = 1.0
+        dup_path.poses = [p_a, p_b]
+        verifier.path_pub.publish(dup_path)
+        verifier.spin_wait(0.03)
+        verifier.cmds.clear()
+        t_sim += 0.02
+        sec, nsec = _sec_to_stamp(t_sim)
+        verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
+        verifier.publish_odom(sec, nsec, 1.15, 0.12, 0.0, vx_body=0.20)
+        verifier.spin_wait(0.04)
+        assert max(c.twist.linear.x for c in verifier.cmds) > 0.05, "重复时间戳路径覆盖了当前有效路径！"
+
+        # NaN path while moving (sec=4) -> MUST immediately clear active path & lock ZERO velocity!
+        nan_path = NavPath()
+        nan_path.header.stamp.sec = 4
+        nan_path.header.frame_id = "odom"
+        p1 = PoseStamped(); p1.header = nan_path.header; p1.pose.orientation.w = 1.0
+        p2 = PoseStamped(); p2.header = nan_path.header; p2.pose.position.x = float("nan"); p2.pose.orientation.w = 1.0
+        nan_path.poses = [p1, p2]
+        verifier.path_pub.publish(nan_path)
+        verifier.spin_wait(0.04)
+        verifier.cmds.clear()
+        for step in range(4):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
+            verifier.publish_odom(sec, nsec, 1.15, 0.12, 0.0, vx_body=0.20)
+            verifier.spin_wait(0.02)
+        assert len(verifier.cmds) >= 2 and all(_is_zero_cmd(c) for c in verifier.cmds), (
+            f"行进中收到 NaN 路径未立即停车！最后指令: {verifier.cmds[-1].twist}"
+        )
+
+        # Re-install valid path (sec=5) and verify NaN odom while moving locks ZERO velocity
+        verifier.publish_scurve_path(5, 0, length=2.0, dy=0.20, frame_id="odom")
+        verifier.spin_wait(0.03)
         sec_cur, nsec_cur = _sec_to_stamp(t_sim)
         verifier.publish_odom(sec_cur, nsec_cur, 0.0, 0.0, 0.0)            # duplicate stamp
         verifier.publish_odom(sec_cur - 1, 0, 0.0, 0.0, 0.0)               # regressing stamp
         verifier.publish_odom(0, 0, 0.0, 0.0, 0.0)                         # zero stamp
         verifier.publish_odom(-2, 0, 0.0, 0.0, 0.0)                        # negative sec
-        verifier.publish_odom(sec_cur + 1, 0, float("nan"), 0.0, 0.0)      # NaN pose
-        verifier.publish_odom(sec_cur + 1, 20_000_000, 1.0, 0.0, 0.0, quat_override=(0.0, 0.0, 0.0, 0.0))
-        verifier.publish_odom(sec_cur + 1, 40_000_000, 1.0, 0.0, 0.0, pos_var=-1.0)
+        verifier.publish_odom(sec_cur + 1, 0, float("nan"), 0.0, 0.0)      # NaN pose -> lock ZERO
+        verifier.spin_wait(0.04)
+        verifier.cmds.clear()
+        verifier.spin_wait(0.06)
+        assert len(verifier.cmds) >= 2 and all(_is_zero_cmd(c) for c in verifier.cmds), (
+            "收到 NaN Odometry 后未立即锁零停车！"
+        )
 
-        # Malformed paths
-        empty_path = NavPath()
-        empty_path.header.frame_id = "odom"
-        verifier.path_pub.publish(empty_path)
-
-        one_pt_path = NavPath()
-        one_pt_path.header.frame_id = "odom"
-        p0 = PoseStamped()
-        p0.pose.orientation.w = 1.0
-        one_pt_path.poses.append(p0)
-        verifier.path_pub.publish(one_pt_path)
-
-        nan_path = NavPath()
-        nan_path.header.frame_id = "odom"
-        p1 = PoseStamped(); p1.pose.orientation.w = 1.0
-        p2 = PoseStamped(); p2.pose.position.x = float("nan"); p2.pose.orientation.w = 1.0
-        nan_path.poses = [p1, p2]
-        verifier.path_pub.publish(nan_path)
-
+        # Negative-sec path & bad quat/cov odom -> node stays alive
         neg_path = NavPath()
         neg_path.header.stamp.sec = -1
+        neg_path.header.frame_id = "odom"
         neg_path.poses = [p1, p1]
         verifier.path_pub.publish(neg_path)
+        verifier.publish_odom(sec_cur + 1, 20_000_000, 1.0, 0.0, 0.0, quat_override=(0.0, 0.0, 0.0, 0.0))
+        verifier.publish_odom(sec_cur + 1, 40_000_000, 1.0, 0.0, 0.0, pos_var=-1.0)
 
         verifier.spin_wait(0.05)
         assert node_proc.poll() is None, "非法消息导致 path_tracker_node 崩溃！"
@@ -272,6 +388,7 @@ def main() -> int:
         for step in range(8):
             t_sim += 0.02
             sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
             verifier.publish_odom(sec, nsec, 1.30, 0.14, 0.0, vx_body=0.20, vy_body=0.0, wz_body=0.0)
             verifier.spin_wait(0.02)
         rec_max_vx = max(c.twist.linear.x for c in verifier.cmds)
@@ -281,11 +398,13 @@ def main() -> int:
         for step in range(6):
             t_sim += 0.02
             sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
             verifier.publish_odom(sec, nsec, 2.00, 0.20, 0.0, vx_body=0.0, vy_body=0.0, wz_body=0.0)
             verifier.spin_wait(0.02)
         verifier.cmds.clear()
         t_sim += 0.02
         sec, nsec = _sec_to_stamp(t_sim)
+        verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
         verifier.publish_odom(sec, nsec, 2.00, 0.20, 0.0, vx_body=0.0, vy_body=0.0, wz_body=0.0)
         verifier.spin_wait(0.06)
         assert len(verifier.cmds) >= 1 and all(_is_zero_cmd(c) for c in verifier.cmds), (

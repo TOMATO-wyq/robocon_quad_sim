@@ -1,6 +1,9 @@
 {
+  "mode": "full_acceptance",
+  "ros2_status": "passed",
+  "non_ros2_passed": true,
   "all_passed": true,
-  "total_runtime_s": 23.19763318200421,
+  "total_runtime_s": 22.941545366993523,
   "gates": {
     "pos_lock_rate_ge_95_of_100": true,
     "pos_lon_p95_le_4cm": true,
@@ -16,17 +19,17 @@
     "total_trials": 100,
     "locked_in_window_count": 100,
     "lock_rate": 1.0,
-    "lon_p95_cm": 0.09204894949877727,
-    "lon_max_cm": 0.6075555267385342,
-    "lon_mean_cm": 0.05088646715496724,
-    "lat_p95_cm": 0.14094402012537122,
-    "lat_max_cm": 0.1793664105917992,
-    "lat_mean_cm": 0.05160053594764595,
-    "yaw_p95_deg": 0.15504190246424238,
-    "yaw_max_deg": 0.23524516559042058,
-    "yaw_mean_deg": 0.05623596959437482,
-    "width_p95_cm": 3.1838547655000435,
-    "height_p95_cm": 0.008143527507784019
+    "lon_p95_cm": 0.6182892113918835,
+    "lon_max_cm": 1.0059618100989853,
+    "lon_mean_cm": 0.47866765405865713,
+    "lat_p95_cm": 0.21997801942024642,
+    "lat_max_cm": 0.3589001352005534,
+    "lat_mean_cm": 0.07320903749177632,
+    "yaw_p95_deg": 0.3134527314049362,
+    "yaw_max_deg": 0.487376530586568,
+    "yaw_mean_deg": 0.11295127393757873,
+    "width_p95_cm": 3.3600547110201693,
+    "height_p95_cm": 0.008115489257573619
   },
   "exit_occluded": {
     "locked": true,
@@ -66,18 +69,20 @@
   },
   "cpp_speed_450_frames": {
     "num_frames": 450,
-    "mean_ms": 2.946735657848573,
-    "median_ms": 2.8937564929947257,
-    "p95_ms": 3.110021097381832,
-    "p99_ms": 4.91318633459741,
-    "max_ms": 5.68068100255914
+    "mean_ms": 2.3913792643320955,
+    "median_ms": 2.383319995715283,
+    "p95_ms": 2.4984121409943327,
+    "p99_ms": 2.6156436330347783,
+    "max_ms": 3.2869029964786023
   },
   "ros2_stage4": {
     "passed": true,
     "returncode": 0,
-    "duration_s": 2.195918179000728,
-    "stdout": "[PASS] ROS 2 Humble bridge_detector_node full regression passed | neg_false_locks=0 | fault_rejection=SAFE | pos_lock_err=(lon=0.00cm, lat=0.00cm, yaw=0.01deg) | length_known=False (no fabrication) | markers=6",
-    "stderr": ""
+    "duration_s": 3.702241122999112,
+    "stdout": "[PASS] ROS 2 Humble bridge_detector_node + TF tree (odom->base_link->base_gravity 25/25) passed | neg_false_locks=0 | fault_rejection=SAFE | pos_lock_err=(lon=0.00cm, lat=0.00cm, yaw=0.01deg) | length_known=False (no fabrication) | markers=6",
+    "stderr": "",
+    "skipped": false,
+    "status": "passed"
   },
   "preview_image": "reports/stage4_preview/stage4_bridge_overview.png"
 }

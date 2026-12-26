@@ -614,15 +614,23 @@ def render_overview_figure(
     ax6 = fig.add_subplot(gs[1, 2], facecolor=panel_bg)
     ax6.axis("off")
     lat_info = iso_safe["cpp_latency_1500_steps"]
+    ros2_skipped = (ros2.get("status", "").lower() == "skipped")
     all_pass = (
         straight_res["pass"]
         and scurve_res["pass"]
         and iso_safe["truth_isolation_pass"]
         and iso_safe["safety_protection_pass"]
         and lat_info["pass"]
-        and ros2["pass"]
+        and bool(ros2["pass"])
+        and (not ros2_skipped)
     )
     border_col = "#2dd4bf" if all_pass else "#f59e0b"
+    if all_pass:
+        overall_text = "OVERALL STAGE 3 GATE: ALL PASSED"
+    elif ros2_skipped:
+        overall_text = "OVERALL STAGE 3 GATE: DEBUG MODE (ROS2 SKIPPED)"
+    else:
+        overall_text = "OVERALL STAGE 3 GATE: FAILED"
     lines = [
         "STAGE 3 ACCEPTANCE SCORECARD (MEASURED)",
         "-" * 48,
@@ -639,7 +647,7 @@ def render_overview_figure(
         f"{_tag(lat_info['pass'])} C++17 Latency     : mean={lat_info['mean_us']:.1f}us | P99={lat_info['p99_us']:.1f}us",
         f"[{ros2['status']}] ROS 2 Humble C++  : verify_ros2_stage3.py ({ros2['status']})",
         "-" * 48,
-        f"OVERALL STAGE 3 GATE: {'ALL PASSED' if all_pass else 'FAILED / INCOMPLETE'}",
+        overall_text,
     ]
     ax6.text(
         0.02, 0.96, "\n".join(lines),
@@ -705,21 +713,38 @@ def main() -> int:
         f"ROS 2={ros2['status']} ({ros2['detail']})"
     )
 
+    ros2_skipped = bool(args.skip_ros2)
+    if ros2_skipped:
+        ros2["status"] = "skipped"
+        ros2["pass"] = False
+
     print("[5/5] Exporting Stage 3 overview PNG and metrics JSON...")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     overview_path = OUT_DIR / "stage3_tracking_overview.png"
     render_overview_figure(calib, straight_res, scurve_res, iso_safe, ros2, overview_path)
 
+    non_ros2_pass = bool(
+        straight_res["pass"]
+        and scurve_res["pass"]
+        and iso_safe["truth_isolation_pass"]
+        and iso_safe["safety_protection_pass"]
+        and lat_info["pass"]
+    )
+    all_pass = bool(non_ros2_pass and (not ros2_skipped) and ros2["pass"])
+
     metrics = {
         "stage": 3,
+        "mode": "debug_skip_ros2" if ros2_skipped else "full_acceptance",
+        "all_passed": all_pass,
+        "non_ros2_passed": non_ros2_pass,
         "checks": {
             "straight_30x_pass": straight_res["pass"],
             "scurve_30x_pass": scurve_res["pass"],
             "truth_isolation_pass": iso_safe["truth_isolation_pass"],
             "safety_protection_pass": iso_safe["safety_protection_pass"],
             "cpp_speed_pass": lat_info["pass"],
-            "ros2_status": ros2["status"],
-            "ros2_pass": ros2["pass"],
+            "ros2_status": "skipped" if ros2_skipped else ("passed" if ros2["pass"] else "failed"),
+            "ros2_pass": None if ros2_skipped else bool(ros2["pass"]),
         },
         "thresholds": {
             "lat_p95_cm": THRESH_LAT_CM,
@@ -745,16 +770,8 @@ def main() -> int:
     print(f"[DONE] Saved overview: {overview_path}")
     print(f"[DONE] Saved metrics : {metrics_path}")
 
-    ros2_req = ros2["pass"] if not args.skip_ros2 else True
-    all_pass = (
-        straight_res["pass"]
-        and scurve_res["pass"]
-        and iso_safe["truth_isolation_pass"]
-        and iso_safe["safety_protection_pass"]
-        and lat_info["pass"]
-        and ros2_req
-    )
-    if not all_pass:
+    exit_ok = non_ros2_pass if ros2_skipped else all_pass
+    if not exit_ok:
         print(f"[FAIL] One or more Stage 3 acceptance gates failed: {metrics['checks']}", file=sys.stderr)
         return 1
     return 0

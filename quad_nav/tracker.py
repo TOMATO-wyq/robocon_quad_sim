@@ -175,15 +175,55 @@ class CppPathTracker:
         rc = self._lib.qnc_path_tracker_configure(self._handle, ctypes.byref(c_cfg))
         _check_status(self._lib, rc, "PathTracker.configure")
 
-    def set_path(self, path: Path2D) -> None:
+    def _make_zero_output(self, status: TrackerStatus) -> TrackerOutput:
+        return TrackerOutput(
+            vx_cmd=0.0,
+            vy_cmd=0.0,
+            wz_cmd=0.0,
+            reached=False,
+            saturated=False,
+            tracker_status=status,
+            s_proj=0.0,
+            s_remaining=0.0,
+            cross_track_error_m=0.0,
+            heading_error_rad=0.0,
+            dist_to_goal_m=0.0,
+            ref_x=0.0,
+            ref_y=0.0,
+            ref_heading_rad=0.0,
+            ref_speed_m_s=0.0,
+        )
+
+    def _clear_active_path(self) -> None:
+        if self._handle:
+            self._lib.qnc_path_tracker_reset(self._handle)
+        self._bound_path_id = None
+        self._bound_path_ref = None
+
+    def set_path(self, path: Path2D) -> TrackerStatus:
+        """
+        安装参考路径；若传入空路径（<2 点）或含 NaN/Inf 的非法路径，
+        与 C++ 核心一致清除当前激活路径并返回明确安全状态码（不再抛 ValueError）。
+        """
         if not isinstance(path, Path2D):
             raise TypeError(f"PathTracker.set_path 仅接受 Path2D，收到: {type(path).__name__}")
         n = path.num_points
         if n < 2:
-            raise ValueError("Path2D 至少需要 2 个采样点")
+            self._clear_active_path()
+            return TrackerStatus.NO_PATH
         buf = (_QncPathPoint2D * n)()
         sz = ctypes.sizeof(_QncPathPoint2D)
         for i, pt in enumerate(path.points):
+            if not (
+                np.isfinite(pt.x)
+                and np.isfinite(pt.y)
+                and np.isfinite(pt.s)
+                and np.isfinite(pt.tangent_yaw)
+                and np.isfinite(pt.heading_yaw)
+                and np.isfinite(pt.curvature)
+            ):
+                self._clear_active_path()
+                return TrackerStatus.SAFETY_STOP_INVALID_INPUT
             c_pt = buf[i]
             c_pt.struct_size = sz
             c_pt.x = pt.x
@@ -193,9 +233,12 @@ class CppPathTracker:
             c_pt.heading_yaw = pt.heading_yaw
             c_pt.curvature = pt.curvature
         rc = self._lib.qnc_path_tracker_set_path(self._handle, buf, n)
-        _check_status(self._lib, rc, "PathTracker.set_path")
+        if rc != 0:
+            self._clear_active_path()
+            return TrackerStatus.SAFETY_STOP_INVALID_INPUT
         self._bound_path_id = id(path)
         self._bound_path_ref = path
+        return TrackerStatus.TRACKING
 
     def track(
         self,
@@ -207,7 +250,8 @@ class CppPathTracker:
     ) -> TrackerOutput:
         """
         单拍 50 Hz 全向跟踪：仅消费白名单 LegOdomState 与 O 系 Path2D。
-        安全故障（低置信度/超时/倾角超限）时返回零速安全指令；非法输入（NaN/dt<=0）时返回零速并标记状态或抛出 ValueError。
+        空路径/非法非有限路径/安全故障（低置信度/超时/倾角超限/NaN/dt<=0）均与 C++ 核心一致，
+        安全返回精确零速 (0.0, 0.0, 0.0) 与明确安全状态码，不抛 ValueError。
         """
         if not isinstance(odom_state, LegOdomState):
             raise TypeError(
@@ -218,7 +262,9 @@ class CppPathTracker:
                 f"PathTracker.track 仅接受 Path2D，收到: {type(path).__name__}"
             )
         if self._bound_path_id != id(path) or self._bound_path_ref is not path:
-            self.set_path(path)
+            path_status = self.set_path(path)
+            if path_status != TrackerStatus.TRACKING:
+                return self._make_zero_output(path_status)
 
         _fill_c_odom_state(odom_state, self._c_odom)
         self._c_out.struct_size = ctypes.sizeof(_QncTrackerOutput)

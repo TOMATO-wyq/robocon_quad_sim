@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .detection_metrics import BridgeGroundTruthWorld
+from .detection_metrics import BridgeGroundTruthWorld, _quantile_including_failures
 from .odom_metrics import quat_wxyz_to_rotmat, quat_wxyz_to_yaw, wrap_angle_rad
 from ..core_bindings import compute_foot_position_body_cpp
 
@@ -154,20 +154,38 @@ def aggregate_crossing_trials(trials: list[SingleCrossingTrialResult]) -> BatchC
     false_sw_cnt = sum(1 for t in trials if t.false_switch)
     failed_idx = tuple(t.trial_index for t in trials if not t.passed)
 
-    lons = np.asarray([float(t.lon_err_cm) for t in trials if t.lon_err_cm is not None], dtype=np.float64)
-    lats = np.asarray([float(t.lat_err_cm) for t in trials if t.lat_err_cm is not None], dtype=np.float64)
-    yaws = np.asarray([float(t.yaw_err_deg) for t in trials if t.yaw_err_deg is not None], dtype=np.float64)
-    blats = np.asarray([float(t.max_bridge_lat_cm) for t in trials], dtype=np.float64)
+    def _full_series(attr: str) -> list[float]:
+        out: list[float] = []
+        for t in trials:
+            val = getattr(t, attr)
+            if t.passed and val is not None and math.isfinite(float(val)):
+                out.append(float(val))
+            else:
+                out.append(float("inf"))
+        return out
 
-    def _stats(arr: np.ndarray) -> tuple[float, float, float]:
-        if arr.size == 0:
+    lons_all = _full_series("lon_err_cm")
+    lats_all = _full_series("lat_err_cm")
+    yaws_all = _full_series("yaw_err_deg")
+    blats_all = [
+        float(t.max_bridge_lat_cm) if math.isfinite(float(t.max_bridge_lat_cm)) else float("inf")
+        for t in trials
+    ]
+
+    def _stats(vals: list[float]) -> tuple[float, float, float]:
+        if not vals:
             return float("inf"), float("inf"), float("inf")
-        return float(np.percentile(arr, 95)), float(np.max(arr)), float(np.mean(arr))
+        fin = [v for v in vals if math.isfinite(v)]
+        return (
+            _quantile_including_failures(vals, 0.95),
+            float(max(vals)),
+            float(np.mean(fin)) if fin else float("inf"),
+        )
 
-    lon_p95, lon_max, lon_mean = _stats(lons)
-    lat_p95, lat_max, lat_mean = _stats(lats)
-    yaw_p95, yaw_max, yaw_mean = _stats(yaws)
-    blat_p95, blat_max, _ = _stats(blats)
+    lon_p95, lon_max, lon_mean = _stats(lons_all)
+    lat_p95, lat_max, lat_mean = _stats(lats_all)
+    yaw_p95, yaw_max, yaw_mean = _stats(yaws_all)
+    blat_p95, blat_max, _ = _stats(blats_all)
 
     return BatchCrossingMetrics(
         total_trials=len(trials),

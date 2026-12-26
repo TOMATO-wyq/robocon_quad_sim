@@ -62,6 +62,7 @@ BridgeDetectorNode::BridgeDetectorNode(const rclcpp::NodeOptions& options)
     const auto cam_info_topic = this->declare_parameter<std::string>("camera_info_topic", "/camera/depth/camera_info");
     const auto imu_topic = this->declare_parameter<std::string>("imu_topic", "/imu/data");
     const auto odom_topic = this->declare_parameter<std::string>("odom_topic", "/quad_nav/odom");
+    const auto odom_status_topic = this->declare_parameter<std::string>("odom_status_topic", "/quad_nav/odom_status");
     const auto markers_topic = this->declare_parameter<std::string>("bridge_markers_topic", "/quad_nav/bridge_markers");
     const auto track_topic = this->declare_parameter<std::string>("bridge_track_topic", "/quad_nav/bridge_track");
     const auto status_topic = this->declare_parameter<std::string>("bridge_status_topic", "/quad_nav/bridge_status");
@@ -136,6 +137,9 @@ BridgeDetectorNode::BridgeDetectorNode(const rclcpp::NodeOptions& options)
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
         odom_topic, reliable_qos,
         std::bind(&BridgeDetectorNode::on_odom, this, std::placeholders::_1));
+    odom_status_sub_ = this->create_subscription<geometry_msgs::msg::Vector3Stamped>(
+        odom_status_topic, reliable_qos,
+        std::bind(&BridgeDetectorNode::on_odom_status, this, std::placeholders::_1));
     depth_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
         depth_topic, sensor_qos,
         std::bind(&BridgeDetectorNode::on_depth_image, this, std::placeholders::_1));
@@ -149,14 +153,11 @@ BridgeDetectorNode::BridgeDetectorNode(const rclcpp::NodeOptions& options)
 
 void BridgeDetectorNode::on_camera_info(const sensor_msgs::msg::CameraInfo::SharedPtr msg) {
     quad_nav_core::CameraIntrinsics intr{};
-    intr.width = static_cast<int32_t>(msg->width);
-    intr.height = static_cast<int32_t>(msg->height);
-    intr.fx = msg->k[0];
-    intr.fy = msg->k[4];
-    intr.cx = msg->k[2];
-    intr.cy = msg->k[5];
-
-    const auto st = quad_nav_core::validate_intrinsics(intr);
+    const auto st = quad_nav_core::validate_intrinsics_matrix_3x3(
+        msg->k.data(),
+        static_cast<int32_t>(msg->width),
+        static_cast<int32_t>(msg->height),
+        intr);
     if (st != quad_nav_core::Status::kOk) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 2000,
@@ -165,6 +166,36 @@ void BridgeDetectorNode::on_camera_info(const sensor_msgs::msg::CameraInfo::Shar
     }
     intrinsics_ = intr;
     has_camera_info_ = true;
+}
+
+void BridgeDetectorNode::on_odom_status(const geometry_msgs::msg::Vector3Stamped::SharedPtr msg) {
+    int64_t stamp_ns = 0;
+    if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
+        return;
+    }
+    if (!msg->header.frame_id.empty() && msg->header.frame_id != odom_frame_id_) {
+        return;
+    }
+    StampedOdomStatus item{};
+    item.stamp_ns = stamp_ns;
+    if (!std::isfinite(msg->vector.x) || !std::isfinite(msg->vector.y) || !std::isfinite(msg->vector.z) ||
+        msg->vector.y < 0.0 || msg->vector.y > 1.0) {
+        item.health = quad_nav_core::LegOdomHealth::kFault;
+        item.confidence = 0.0;
+        item.stance_legs = 0;
+    } else {
+        const long long iv = std::llround(msg->vector.x);
+        item.health = (iv >= 0 && iv <= 4)
+            ? static_cast<quad_nav_core::LegOdomHealth>(iv)
+            : quad_nav_core::LegOdomHealth::kFault;
+        item.confidence = msg->vector.y;
+        item.stance_legs = static_cast<int32_t>(std::llround(msg->vector.z));
+    }
+    has_odom_status_ = true;
+    odom_status_buf_.push_back(item);
+    while (odom_status_buf_.size() > kMaxStatusBuf) {
+        odom_status_buf_.pop_front();
+    }
 }
 
 void BridgeDetectorNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
@@ -214,6 +245,9 @@ void BridgeDetectorNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
             "Ignoring Odometry with invalid timestamp.");
         return;
     }
+    if (!msg->header.frame_id.empty() && msg->header.frame_id != odom_frame_id_) {
+        return;
+    }
     if (has_odom_ && stamp_ns <= last_odom_stamp_ns_) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000,
@@ -248,11 +282,32 @@ void BridgeDetectorNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
     quad_nav_core::LegOdomState ost{};
     ost.sim_time_s = static_cast<double>(stamp_ns) * 1e-9;
     ost.initialized = true;
+    bool matched_status = false;
+    for (auto it = odom_status_buf_.rbegin(); it != odom_status_buf_.rend(); ++it) {
+        if (it->stamp_ns == stamp_ns) {
+            ost.health = it->health;
+            ost.confidence = it->confidence;
+            ost.active_stance_legs = it->stance_legs;
+            matched_status = true;
+            break;
+        }
+    }
+    if (!matched_status && has_odom_status_ && !odom_status_buf_.empty()) {
+        ost.health = odom_status_buf_.back().health;
+        ost.confidence = odom_status_buf_.back().confidence;
+        ost.active_stance_legs = odom_status_buf_.back().stance_legs;
+        matched_status = true;
+    }
     const double max_xy_var = std::max(msg->pose.covariance[0], msg->pose.covariance[7]);
-    ost.health = (max_xy_var <= max_odom_pos_var_m2_)
-        ? quad_nav_core::LegOdomHealth::kHealthy
-        : quad_nav_core::LegOdomHealth::kDegraded;
-    ost.confidence = (max_xy_var <= max_odom_pos_var_m2_) ? 0.95 : 0.10;
+    if (!matched_status) {
+        ost.health = (max_xy_var <= max_odom_pos_var_m2_)
+            ? quad_nav_core::LegOdomHealth::kHealthy
+            : quad_nav_core::LegOdomHealth::kDegraded;
+        ost.confidence = (max_xy_var <= max_odom_pos_var_m2_) ? 0.95 : 0.10;
+    } else if (max_xy_var > max_odom_pos_var_m2_) {
+        ost.health = quad_nav_core::LegOdomHealth::kDegraded;
+        ost.confidence = std::min(ost.confidence, 0.10);
+    }
     ost.pos_odom = {pos.x, pos.y, pos.z};
     ost.quat_odom_body_wxyz = {ori.w / qn, ori.x / qn, ori.y / qn, ori.z / qn};
     ost.vel_body = {lin.x, lin.y, lin.z};

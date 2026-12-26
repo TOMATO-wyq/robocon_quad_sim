@@ -3,11 +3,13 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <unordered_map>
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
+#include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
@@ -25,7 +27,15 @@ public:
     explicit BridgeFsmNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions());
 
 private:
+    struct StampedOdomStatus {
+        int64_t stamp_ns = 0;
+        quad_nav_core::LegOdomHealth health = quad_nav_core::LegOdomHealth::kUninitialized;
+        double confidence = 0.0;
+        int32_t stance_legs = 0;
+    };
+
     void on_odom(const nav_msgs::msg::Odometry::SharedPtr msg);
+    void on_odom_status(const geometry_msgs::msg::Vector3Stamped::SharedPtr msg);
     void on_bridge_track(const geometry_msgs::msg::PoseStamped::SharedPtr msg);
     void on_bridge_status(const std_msgs::msg::String::SharedPtr msg);
     void on_joint_states(const sensor_msgs::msg::JointState::SharedPtr msg);
@@ -54,6 +64,10 @@ private:
     std::chrono::steady_clock::time_point last_odom_rx_steady_{};
     quad_nav_core::LegOdomState latest_odom_{};
 
+    bool has_odom_status_ = false;
+    std::deque<StampedOdomStatus> odom_status_buf_;
+    static constexpr std::size_t kMaxStatusBuf = 32;
+
     bool has_joints_ = false;
     int64_t last_joint_stamp_ns_ = 0;
     std::array<double, quad_nav_core::kNumJoints> latest_q_ = {};
@@ -78,6 +92,7 @@ private:
     double fsm_sim_time_s_ = 0.0;
 
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::Vector3Stamped>::SharedPtr odom_status_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr track_sub_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr status_sub_;
     rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;

@@ -2,10 +2,12 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <vector>
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
@@ -25,9 +27,17 @@ public:
     explicit BridgeDetectorNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions());
 
 private:
+    struct StampedOdomStatus {
+        int64_t stamp_ns = 0;
+        quad_nav_core::LegOdomHealth health = quad_nav_core::LegOdomHealth::kUninitialized;
+        double confidence = 0.0;
+        int32_t stance_legs = 0;
+    };
+
     void on_camera_info(const sensor_msgs::msg::CameraInfo::SharedPtr msg);
     void on_imu(const sensor_msgs::msg::Imu::SharedPtr msg);
     void on_odom(const nav_msgs::msg::Odometry::SharedPtr msg);
+    void on_odom_status(const geometry_msgs::msg::Vector3Stamped::SharedPtr msg);
     void on_depth_image(const sensor_msgs::msg::Image::SharedPtr msg);
 
     void publish_markers(
@@ -56,6 +66,9 @@ private:
     bool has_odom_ = false;
     int64_t last_odom_stamp_ns_ = 0;
     double max_odom_pos_var_m2_ = 0.09;
+    bool has_odom_status_ = false;
+    std::deque<StampedOdomStatus> odom_status_buf_;
+    static constexpr std::size_t kMaxStatusBuf = 32;
 
     bool has_last_depth_stamp_ = false;
     int64_t last_depth_stamp_ns_ = 0;
@@ -70,6 +83,7 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::Vector3Stamped>::SharedPtr odom_status_sub_;
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_sub_;
 
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr markers_pub_;

@@ -26,6 +26,7 @@ import time
 
 import numpy as np
 import rclpy
+from geometry_msgs.msg import Vector3Stamped
 from nav_msgs.msg import Odometry, Path as NavPath
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -71,15 +72,20 @@ class Stage2LoopbackVerifier(Node):
         self.joint_pub = self.create_publisher(JointState, "/joint_states", qos_profile_sensor_data)
 
         self.odom_by_stamp: dict[tuple[int, int], list[Odometry]] = {}
+        self.status_by_stamp: dict[tuple[int, int], list[Vector3Stamped]] = {}
         self.tf_by_stamp: dict[tuple[int, int], list] = {}
         self.path_by_stamp: dict[tuple[int, int], list[NavPath]] = {}
 
         self.create_subscription(Odometry, "/quad_nav/odom", self._on_odom, reliable_qos)
+        self.create_subscription(Vector3Stamped, "/quad_nav/odom_status", self._on_status, reliable_qos)
         self.create_subscription(NavPath, "/quad_nav/odom_path", self._on_path, reliable_qos)
         self.create_subscription(TFMessage, "/tf", self._on_tf, reliable_qos)
 
     def _on_odom(self, msg: Odometry) -> None:
         self.odom_by_stamp.setdefault(_stamp_key(msg.header.stamp), []).append(msg)
+
+    def _on_status(self, msg: Vector3Stamped) -> None:
+        self.status_by_stamp.setdefault(_stamp_key(msg.header.stamp), []).append(msg)
 
     def _on_path(self, msg: NavPath) -> None:
         self.path_by_stamp.setdefault(_stamp_key(msg.header.stamp), []).append(msg)
@@ -144,6 +150,7 @@ class Stage2LoopbackVerifier(Node):
             rclpy.spin_once(self, timeout_sec=0.005)
             if (
                 key in self.odom_by_stamp
+                and key in self.status_by_stamp
                 and key in self.tf_by_stamp
                 and key in self.path_by_stamp
             ):
@@ -294,7 +301,7 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
             verifier.publish_imu(1, 520_000_000, (0.0, 0.0, wz), (0.0, 0.0, 0.0), acc_cov0=-1.0)
             verifier.publish_imu(1, 540_000_000, (float("nan"), 0.0, 0.0), acc0)
 
-            # Malformed JointStates (missing joint, duplicate joint, NaN, mismatched velocity size)
+            # Malformed JointStates (missing joint, duplicate joint, NaN, mismatched & oversized velocity/position size)
             verifier.publish_joints(1, 500_000_000, CANONICAL_JOINT_NAMES[:11], q_base[:11], dq_base[:11])
             dup_names = ["FL_hip_joint"] + CANONICAL_JOINT_NAMES[1:]
             dup_names[1] = "FL_hip_joint"
@@ -303,6 +310,8 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
             q_nan[3] = float("nan")
             verifier.publish_joints(1, 540_000_000, CANONICAL_JOINT_NAMES, q_nan, dq_base)
             verifier.publish_joints(1, 560_000_000, CANONICAL_JOINT_NAMES, q_base, dq_base[:6])
+            verifier.publish_joints(1, 580_000_000, CANONICAL_JOINT_NAMES, q_base + [0.0], dq_base)
+            verifier.publish_joints(1, 600_000_000, CANONICAL_JOINT_NAMES, q_base, dq_base + [0.0])
 
             # Stale sync pair test: JointState at t=2.00s while last valid IMU is t=1.48s (diff=0.52s > 0.025s)
             verifier.publish_joints(2, 0, CANONICAL_JOINT_NAMES, q_base, dq_base)
@@ -316,6 +325,8 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
                 (1, 520_000_000),
                 (1, 540_000_000),
                 (1, 560_000_000),
+                (1, 580_000_000),
+                (1, 600_000_000),
                 (2, 0),
             ):
                 assert bad_key not in verifier.odom_by_stamp, f"非法/失配时间戳 {bad_key} 泄漏了 /quad_nav/odom"
@@ -330,7 +341,20 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
             dq_rec = [dq_base[p] for p in SHUFFLED_PERM]
             verifier.publish_imu(2, 20_000_000, (0.0, 0.0, wz), acc0)
             verifier.publish_joints(2, 20_000_000, names_rec, q_rec, dq_rec)
-            assert verifier.wait_for_outputs(2, 20_000_000), "恢复正常同步输入后未输出 odom/tf/path"
+            assert verifier.wait_for_outputs(2, 20_000_000), "恢复正常同步输入后未输出 odom/status/tf/path"
+            st_msg = verifier.status_by_stamp[(2, 20_000_000)][-1]
+            assert 0.0 <= st_msg.vector.y <= 1.0 and st_msg.vector.x >= 0.0, f"异常 odom_status: {st_msg.vector}"
+
+            # 4. Codex single-use pairing check: JointState(t=2.04s) arrives BEFORE IMU(t=2.04s) while
+            #    already-consumed IMU(t=2.02s) is within 0.025s -> MUST NOT reuse IMU(t=2.02s)!
+            verifier.publish_joints(2, 40_000_000, names_rec, q_rec, dq_rec)
+            verifier.spin_wait(0.12)
+            assert (2, 40_000_000) not in verifier.odom_by_stamp, (
+                "JointState 提前到达时重复消费了上拍已用旧 IMU！"
+            )
+            verifier.publish_imu(2, 40_000_000, (0.0, 0.0, wz), acc0)
+            assert verifier.wait_for_outputs(2, 40_000_000), "新 IMU 到达后未完成单次配对输出"
+            assert len(verifier.odom_by_stamp[(2, 40_000_000)]) == 1
 
         return {
             "pos": final_pos,

@@ -17,8 +17,8 @@
 ### 2.1 运动学模块（`cpp/quad_nav_core/include/quad_nav_core/kinematics.hpp`）
 - 精确提取 `third_party/Nazarite-mjlab/.../Robots/XZ2/xmls/xz2.xml` 中 `FL / FR / RR / RL` 四条腿非对称 CAD 链偏置、精确旋转轴与 `24 mm` 球形足端半径；
 - 提供：
-  - `compute_foot_position_body(leg, q_leg)`：足心位置 `r_B[3]`（与 MuJoCo `mj_kinematics` 偏差 `< 1e-12 m`）；
-  - `compute_foot_jacobian_body(leg, q_leg)`：解析 `3×3` 线速度雅可比 `J_v`（与 `mj_jacSite` 及数值差分偏差 `< 1e-12`）；
+  - `compute_foot_position_body(leg, q_leg)`：足心位置 `r_B[3]`（与 MuJoCo `mj_kinematics` 偏差 `< 1e-6 m`）；
+  - `compute_foot_jacobian_body(leg, q_leg)`：解析 `3×3` 线速度雅可比 `J_v`（与 `mj_jacSite` 及数值差分偏差 `< 1e-6`，实测数值差分误差约 `6.55e-10`）；
   - `compute_base_velocity_from_leg(...)`：`v_B = -(J_v * dq + omega_B × r_B)`；
   - `compute_base_velocity_from_rolling_foot(...)`：计入 `24 mm` 球形足端无滑滚动项 `(omega_B + J_w * dq) × (-R_foot * u_hat)`，消除球足滚动带来的系统性测速尺度偏差。
 
@@ -35,10 +35,11 @@
 
 ---
 
-## 3. C ABI 与版本校验
+## 3. C ABI 与 ROS 2 话题契约
 
-- `QUAD_NAV_CORE_ABI_VERSION` 升级至 **`3U`**；
-- 新增 `quad_nav_proprio_packet_size()`、`quad_nav_leg_odom_config_size()`、`quad_nav_leg_odom_state_size()` 与各结构体 `struct_size` 运行时校验，加载旧版或不兼容 `.so` 时直接报错拒绝。
+- `QUAD_NAV_CORE_ABI_VERSION` 升级至 **`7U`**（严格校验全部输入/输出结构体 `struct_size == sizeof(*ptr)`，含 `qnc_projection_stats_t`）；
+- `leg_odom_node` 严格执行 IMU 与 JointState 单次配对消费（每条样本最多融合一次）及数组等长校验，并同步发布同戳 `/quad_nav/odom_status`（`geometry_msgs/Vector3Stamped`：`vector.x = health`、`vector.y = confidence`、`vector.z = active_stance_legs`）供下游 `path_tracker_node`、`bridge_detector_node`、`bridge_fsm_node` 消费；
+- 全系统 TF 树严格保持单父结构：`odom -> base_link -> base_gravity` 与 `odom -> base_link -> camera_color_optical_frame`。
 
 ---
 

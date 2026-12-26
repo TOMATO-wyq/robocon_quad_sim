@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define QUAD_NAV_CORE_ABI_VERSION 6U
+#define QUAD_NAV_CORE_ABI_VERSION 7U
 
 typedef struct qnc_pointcloud_config_t {
     uint32_t struct_size;
@@ -25,6 +25,7 @@ typedef struct qnc_pointcloud_config_t {
 } qnc_pointcloud_config_t;
 
 typedef struct qnc_projection_stats_t {
+    uint32_t struct_size;
     uint64_t valid_pixel_count;
     uint64_t filtered_self_mask_count;
     uint64_t filtered_roi_count;

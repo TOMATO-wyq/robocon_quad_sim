@@ -147,7 +147,7 @@ class LoopbackVerifier(Node):
 
     def _on_tf(self, msg: TFMessage) -> None:
         for tr in msg.transforms:
-            if tr.header.frame_id == "base_gravity" and tr.child_frame_id == "base_link":
+            if tr.header.frame_id == "base_link" and tr.child_frame_id == "base_gravity":
                 key = _stamp_key(tr.header.stamp)
                 self.dyn_tf_count_by_stamp[key] = self.dyn_tf_count_by_stamp.get(key, 0) + 1
 

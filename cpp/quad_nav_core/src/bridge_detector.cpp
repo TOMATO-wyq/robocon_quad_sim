@@ -1122,12 +1122,18 @@ Status BridgeDetector::detect(
         const double t_left_edge = t_center_final + half_w;
         const double t_right_edge = t_center_final - half_w;
 
-        // Pre-project env_pts into (s, t) once for fast O(N) station binning
-        std::vector<int32_t> left_low_cnt(static_cast<std::size_t>(n_stations), 0);
+        // Pre-project env_pts into (s, t) once for fast O(N) station binning.
+        // Strictly separate IMMEDIATE adjacent strip (<= 0.15 m from fitted edge) from outer strip
+        // so a NaN occlusion curtain on a wide platform can NEVER be skipped to claim distant ground as drop-off!
+        const double near_strip_inner = std::min(cfg_.dropoff_strip_inner_m, 0.03);
+        const double near_strip_outer = std::min(cfg_.dropoff_strip_outer_m, 0.15);
+        std::vector<int32_t> left_near_low_cnt(static_cast<std::size_t>(n_stations), 0);
         std::vector<int32_t> left_high_cnt(static_cast<std::size_t>(n_stations), 0);
-        std::vector<int32_t> right_low_cnt(static_cast<std::size_t>(n_stations), 0);
+        std::vector<int32_t> right_near_low_cnt(static_cast<std::size_t>(n_stations), 0);
         std::vector<int32_t> right_high_cnt(static_cast<std::size_t>(n_stations), 0);
 
+        const double high_h_margin = std::min(0.028, 0.5 * cfg_.dropoff_min_height_diff_m);
+        const double top_h_thresh = h_top - std::min(0.035, 0.5 * cfg_.dropoff_min_height_diff_m);
         for (const auto& ep : env_pts) {
             const double dx = static_cast<double>(ep.x) - mean_xy.x();
             const double dy = static_cast<double>(ep.y) - mean_xy.y();
@@ -1141,22 +1147,22 @@ Status BridgeDetector::detect(
             const double t = dx * v_axis.x() + dy * v_axis.y();
             const double h = static_cast<double>(ep.h);
 
-            // Left outside strip
+            // Left outside strip: high continuation checked over full strip; low drop-off ONLY in immediate band
             const double d_left = t - t_left_edge;
-            if (d_left >= cfg_.dropoff_strip_inner_m && d_left <= cfg_.dropoff_strip_outer_m) {
-                if (h <= h_top - cfg_.dropoff_min_height_diff_m) {
-                    ++left_low_cnt[static_cast<std::size_t>(st_idx)];
-                } else if (h >= h_top - 0.028) {
+            if (d_left >= near_strip_inner && d_left <= cfg_.dropoff_strip_outer_m) {
+                if (h >= h_top - high_h_margin) {
                     ++left_high_cnt[static_cast<std::size_t>(st_idx)];
+                } else if (d_left <= near_strip_outer && h <= h_top - cfg_.dropoff_min_height_diff_m) {
+                    ++left_near_low_cnt[static_cast<std::size_t>(st_idx)];
                 }
             }
-            // Right outside strip
+            // Right outside strip: high continuation checked over full strip; low drop-off ONLY in immediate band
             const double d_right = t_right_edge - t;
-            if (d_right >= cfg_.dropoff_strip_inner_m && d_right <= cfg_.dropoff_strip_outer_m) {
-                if (h <= h_top - cfg_.dropoff_min_height_diff_m) {
-                    ++right_low_cnt[static_cast<std::size_t>(st_idx)];
-                } else if (h >= h_top - 0.028) {
+            if (d_right >= near_strip_inner && d_right <= cfg_.dropoff_strip_outer_m) {
+                if (h >= h_top - high_h_margin) {
                     ++right_high_cnt[static_cast<std::size_t>(st_idx)];
+                } else if (d_right <= near_strip_outer && h <= h_top - cfg_.dropoff_min_height_diff_m) {
+                    ++right_near_low_cnt[static_cast<std::size_t>(st_idx)];
                 }
             }
         }
@@ -1168,54 +1174,85 @@ Status BridgeDetector::detect(
 
         int32_t left_drop_st = 0, left_high_st = 0;
         int32_t right_drop_st = 0, right_high_st = 0;
-        const double probe_offs[3] = {
-            cfg_.dropoff_strip_inner_m + 0.03,
-            0.5 * (cfg_.dropoff_strip_inner_m + cfg_.dropoff_strip_outer_m),
-            cfg_.dropoff_strip_outer_m - 0.04,
+        // Immediate adjacent ray-pierce offsets (strictly <= 0.13 m from fitted edge, patch_radius=0 so NaN is never jumped!)
+        const double near_probe_offs[3] = {0.045, 0.085, 0.125};
+        const double outer_high_offs[2] = {
+            std::min(cfg_.dropoff_strip_outer_m, 0.19),
+            std::min(cfg_.dropoff_strip_outer_m, 0.25),
         };
 
         for (int32_t k = 0; k < n_stations; ++k) {
             const double sk = s_check_start + static_cast<double>(k) * station_step;
 
-            // Left side ray-pierce probe through virtual bridge-top extension plane
-            bool l_ray_drop = false;
+            // Left side immediate ray-pierce probe through virtual bridge-top extension plane
+            int32_t l_near_drop = 0;
+            int32_t l_inner_drop = 0;
             bool l_ray_high = false;
-            for (double off : probe_offs) {
+            for (int pi = 0; pi < 3; ++pi) {
+                const double off = near_probe_offs[pi];
                 const Eigen::Vector2d xy_ext = mean_xy + sk * u_axis + (t_left_edge + off) * v_axis;
                 const Eigen::Vector3d p_ext(xy_ext.x(), xy_ext.y(), eval_top_z(xy_ext));
                 const RayPierceEvidence ev = grid_scratch_.query_ray_pierce_dropoff(
-                    p_ext, h_top, cfg_.dropoff_min_height_diff_m, 0.028, 1);
+                    p_ext, h_top, cfg_.dropoff_min_height_diff_m, 0.028, 0);
                 if (ev == RayPierceEvidence::kHighContinuation) {
                     l_ray_high = true;
                 } else if (ev == RayPierceEvidence::kDropOffConfirmed) {
-                    l_ray_drop = true;
+                    ++l_near_drop;
+                    if (pi < 2) {
+                        ++l_inner_drop;
+                    }
+                }
+            }
+            for (double off : outer_high_offs) {
+                const Eigen::Vector2d xy_ext = mean_xy + sk * u_axis + (t_left_edge + off) * v_axis;
+                const Eigen::Vector3d p_ext(xy_ext.x(), xy_ext.y(), eval_top_z(xy_ext));
+                const RayPierceEvidence ev = grid_scratch_.query_ray_pierce_dropoff(
+                    p_ext, h_top, cfg_.dropoff_min_height_diff_m, 0.028, 0);
+                if (ev == RayPierceEvidence::kHighContinuation) {
+                    l_ray_high = true;
                 }
             }
             if (left_high_cnt[static_cast<std::size_t>(k)] >= 4 || l_ray_high) {
                 ++left_high_st;
-            } else if ((left_low_cnt[static_cast<std::size_t>(k)] >= 3 && left_high_cnt[static_cast<std::size_t>(k)] == 0) ||
-                       l_ray_drop) {
+            } else if (left_high_cnt[static_cast<std::size_t>(k)] == 0 &&
+                       (l_near_drop >= 2 ||
+                        (l_inner_drop >= 1 && (l_near_drop >= 1 || left_near_low_cnt[static_cast<std::size_t>(k)] >= 2)))) {
                 ++left_drop_st;
             }
 
-            // Right side ray-pierce probe through virtual bridge-top extension plane
-            bool r_ray_drop = false;
+            // Right side immediate ray-pierce probe through virtual bridge-top extension plane
+            int32_t r_near_drop = 0;
+            int32_t r_inner_drop = 0;
             bool r_ray_high = false;
-            for (double off : probe_offs) {
+            for (int pi = 0; pi < 3; ++pi) {
+                const double off = near_probe_offs[pi];
                 const Eigen::Vector2d xy_ext = mean_xy + sk * u_axis + (t_right_edge - off) * v_axis;
                 const Eigen::Vector3d p_ext(xy_ext.x(), xy_ext.y(), eval_top_z(xy_ext));
                 const RayPierceEvidence ev = grid_scratch_.query_ray_pierce_dropoff(
-                    p_ext, h_top, cfg_.dropoff_min_height_diff_m, 0.028, 1);
+                    p_ext, h_top, cfg_.dropoff_min_height_diff_m, 0.028, 0);
                 if (ev == RayPierceEvidence::kHighContinuation) {
                     r_ray_high = true;
                 } else if (ev == RayPierceEvidence::kDropOffConfirmed) {
-                    r_ray_drop = true;
+                    ++r_near_drop;
+                    if (pi < 2) {
+                        ++r_inner_drop;
+                    }
+                }
+            }
+            for (double off : outer_high_offs) {
+                const Eigen::Vector2d xy_ext = mean_xy + sk * u_axis + (t_right_edge - off) * v_axis;
+                const Eigen::Vector3d p_ext(xy_ext.x(), xy_ext.y(), eval_top_z(xy_ext));
+                const RayPierceEvidence ev = grid_scratch_.query_ray_pierce_dropoff(
+                    p_ext, h_top, cfg_.dropoff_min_height_diff_m, 0.028, 0);
+                if (ev == RayPierceEvidence::kHighContinuation) {
+                    r_ray_high = true;
                 }
             }
             if (right_high_cnt[static_cast<std::size_t>(k)] >= 4 || r_ray_high) {
                 ++right_high_st;
-            } else if ((right_low_cnt[static_cast<std::size_t>(k)] >= 3 && right_high_cnt[static_cast<std::size_t>(k)] == 0) ||
-                       r_ray_drop) {
+            } else if (right_high_cnt[static_cast<std::size_t>(k)] == 0 &&
+                       (r_near_drop >= 2 ||
+                        (r_inner_drop >= 1 && (r_near_drop >= 1 || right_near_low_cnt[static_cast<std::size_t>(k)] >= 2)))) {
                 ++right_drop_st;
             }
         }
@@ -1257,7 +1294,7 @@ Status BridgeDetector::detect(
         }
         cand.bridge_vs_platform_status = EvidenceStatus::kPass;
 
-        // Step 5e: Strict exit / length visibility check (NEVER fabricate length from truncated points!)
+        // Step 5e: Strict exit / length visibility check (NEVER fabricate length from NaN/FOV/range truncation!)
         const double obs_len = s_max_all - s_entry;
         if (obs_len > cfg_.length_max_m) {
             // Observed lower bound exceeds upper limit -> falsify!
@@ -1289,26 +1326,143 @@ Status BridgeDetector::detect(
 
         bool exit_dropoff_confirmed = false;
         if (not_range_truncated && not_fov_truncated) {
+            // 1. Pixel-space immediate adjacency check right beyond far edge (catches 1-2 row NaN cuts!)
+            const double t_fracs[5] = {-0.55, -0.275, 0.0, 0.275, 0.55};
+            int32_t exit_adj_drop_cols = 0;
+            int32_t exit_adj_nan_cols = 0;
+            int32_t exit_adj_high_cols = 0;
+            const int32_t gw = grid_scratch_.width;
+            const int32_t gh = grid_scratch_.height;
+
+            for (double tf : t_fracs) {
+                const Eigen::Vector2d fxy = mean_xy + s_max_all * u_axis + (t_center_final + tf * half_w) * v_axis;
+                const Eigen::Vector3d fbg(fxy.x(), fxy.y(), eval_top_z(fxy));
+                double uf = 0.0, vf = 0.0, zf = 0.0;
+                if (!grid_scratch_.project_bg_to_pixel(fbg, uf, vf, zf)) {
+                    ++exit_adj_nan_cols;
+                    continue;
+                }
+                const int32_t uc = static_cast<int32_t>(std::llround(uf));
+                const int32_t vc = static_cast<int32_t>(std::llround(vf));
+                if (uc < 0 || uc >= gw || vc < 2 || vc >= gh) {
+                    ++exit_adj_nan_cols;
+                    continue;
+                }
+
+                // Locate the topmost valid bridge-top pixel near vc in column uc
+                int32_t v_top = -1;
+                const int32_t seed_offsets[6] = {0, 1, -1, 2, -2, 3};
+                for (int32_t dv : seed_offsets) {
+                    const int32_t vv = vc + dv;
+                    if (vv < 1 || vv >= gh) {
+                        continue;
+                    }
+                    const std::size_t idx = static_cast<std::size_t>(vv) * static_cast<std::size_t>(gw) + static_cast<std::size_t>(uc);
+                    if (grid_scratch_.valid[idx] != 0U &&
+                        static_cast<double>(grid_scratch_.h_rel[idx]) >= top_h_thresh) {
+                        v_top = vv;
+                        break;
+                    }
+                }
+                if (v_top < 1) {
+                    ++exit_adj_nan_cols;
+                    continue;
+                }
+                while (v_top > 1) {
+                    const std::size_t idx_up =
+                        static_cast<std::size_t>(v_top - 1) * static_cast<std::size_t>(gw) + static_cast<std::size_t>(uc);
+                    if (grid_scratch_.valid[idx_up] != 0U &&
+                        static_cast<double>(grid_scratch_.h_rel[idx_up]) >= top_h_thresh) {
+                        --v_top;
+                    } else {
+                        break;
+                    }
+                }
+
+                const std::size_t idx_top =
+                    static_cast<std::size_t>(v_top) * static_cast<std::size_t>(gw) + static_cast<std::size_t>(uc);
+                const double d_top = static_cast<double>(grid_scratch_.depth_m[idx_top]);
+
+                // Immediately adjacent pixel above topmost bridge pixel MUST be valid low ground, NEVER NaN!
+                const int32_t v_adj = v_top - 1;
+                if (v_adj < 0) {
+                    ++exit_adj_nan_cols;
+                    continue;
+                }
+                const std::size_t idx_adj =
+                    static_cast<std::size_t>(v_adj) * static_cast<std::size_t>(gw) + static_cast<std::size_t>(uc);
+                if (grid_scratch_.valid[idx_adj] == 0U) {
+                    ++exit_adj_nan_cols;
+                    continue;
+                }
+                const double h_adj = static_cast<double>(grid_scratch_.h_rel[idx_adj]);
+                const double d_adj = static_cast<double>(grid_scratch_.depth_m[idx_adj]);
+                if (h_adj <= h_top - cfg_.dropoff_min_height_diff_m && d_adj > d_top + 0.025) {
+                    ++exit_adj_drop_cols;
+                } else if (h_adj >= h_top - high_h_margin) {
+                    ++exit_adj_high_cols;
+                } else if (v_adj >= 1) {
+                    // Single-pixel mixed transition: require next pixel to be valid low ground (never NaN)
+                    const std::size_t idx_adj2 =
+                        static_cast<std::size_t>(v_adj - 1) * static_cast<std::size_t>(gw) + static_cast<std::size_t>(uc);
+                    if (grid_scratch_.valid[idx_adj2] == 0U) {
+                        ++exit_adj_nan_cols;
+                    } else if (static_cast<double>(grid_scratch_.h_rel[idx_adj2]) <= h_top - cfg_.dropoff_min_height_diff_m &&
+                               static_cast<double>(grid_scratch_.depth_m[idx_adj2]) > d_top + 0.025) {
+                        ++exit_adj_drop_cols;
+                    } else if (static_cast<double>(grid_scratch_.h_rel[idx_adj2]) >= h_top - high_h_margin) {
+                        ++exit_adj_high_cols;
+                    }
+                }
+            }
+
+            // 2. Tight immediate world-space ray-pierce probes (patch_radius=0 so NaN bands cannot be jumped)
+            int32_t near_exit_ray_drop = 0;
+            int32_t near_exit_ray_nan = 0;
+            const double exit_ds[3] = {0.04, 0.08, 0.12};
+            const double exit_tf[3] = {-0.40, 0.0, 0.40};
+            for (double ds : exit_ds) {
+                for (double tf : exit_tf) {
+                    const Eigen::Vector2d pxy =
+                        mean_xy + (s_max_all + ds) * u_axis + (t_center_final + tf * half_w) * v_axis;
+                    const Eigen::Vector3d pbg(pxy.x(), pxy.y(), eval_top_z(pxy));
+                    const RayPierceEvidence ev = grid_scratch_.query_ray_pierce_dropoff(
+                        pbg, h_top, cfg_.dropoff_min_height_diff_m, high_h_margin, 0);
+                    if (ev == RayPierceEvidence::kDropOffConfirmed) {
+                        ++near_exit_ray_drop;
+                    } else if (ev == RayPierceEvidence::kHighContinuation) {
+                        ++exit_adj_high_cols;
+                    } else if (ev == RayPierceEvidence::kNoData) {
+                        ++near_exit_ray_nan;
+                    }
+                }
+            }
+
+            // 3. Immediate post-exit ground point confirmation (tight corridor)
             int32_t exit_low = 0;
             int32_t exit_high = 0;
+            const double exit_win_max = std::min(cfg_.exit_check_dist_m, 0.25);
             for (const auto& ep : env_pts) {
                 const double dx = static_cast<double>(ep.x) - mean_xy.x();
                 const double dy = static_cast<double>(ep.y) - mean_xy.y();
                 const double s = dx * u_axis.x() + dy * u_axis.y();
                 const double t = dx * v_axis.x() + dy * v_axis.y();
-                if (s >= s_max_all + 0.05 && s <= s_max_all + cfg_.exit_check_dist_m &&
+                if (s >= s_max_all + 0.02 && s <= s_max_all + exit_win_max &&
                     std::abs(t - t_center_final) <= half_w * 0.75) {
                     if (static_cast<double>(ep.h) <= h_top - cfg_.dropoff_min_height_diff_m) {
                         ++exit_low;
-                    } else if (static_cast<double>(ep.h) >= h_top - 0.03) {
+                    } else if (static_cast<double>(ep.h) >= h_top - high_h_margin) {
                         ++exit_high;
                     }
                 }
             }
-            const RayPierceEvidence ray_exit = grid_scratch_.query_ray_pierce_dropoff(
-                beyond_bg, h_top, cfg_.dropoff_min_height_diff_m, 0.028, 1);
-            if ((exit_low >= cfg_.min_exit_ground_points && exit_high <= 2) ||
-                (ray_exit == RayPierceEvidence::kDropOffConfirmed && exit_high <= 2)) {
+
+            if (exit_adj_nan_cols == 0 &&
+                exit_adj_high_cols == 0 &&
+                exit_high == 0 &&
+                exit_adj_drop_cols >= 3 &&
+                near_exit_ray_nan <= 2 &&
+                (near_exit_ray_drop >= 3 || exit_low >= cfg_.min_exit_ground_points)) {
                 exit_dropoff_confirmed = true;
             }
         }

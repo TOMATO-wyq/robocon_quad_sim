@@ -27,7 +27,7 @@ from .types import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB_PATH = REPO_ROOT / "cpp" / "quad_nav_core" / "build" / "libquad_nav_core_c.so"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_cpp_core.sh"
-EXPECTED_ABI_VERSION = 6
+EXPECTED_ABI_VERSION = 7
 
 
 class _QncPointCloudConfig(ctypes.Structure):
@@ -49,6 +49,7 @@ class _QncPointCloudConfig(ctypes.Structure):
 
 class _QncProjectionStats(ctypes.Structure):
     _fields_ = [
+        ("struct_size", ctypes.c_uint32),
         ("valid_pixel_count", ctypes.c_uint64),
         ("filtered_self_mask_count", ctypes.c_uint64),
         ("filtered_roi_count", ctypes.c_uint64),
@@ -1013,6 +1014,7 @@ def project_depth_cpp(
     buf_bl = np.empty((max_pts, 3), dtype=np.float32) if compute_base_link else None
     buf_bg = np.empty((max_pts, 3), dtype=np.float32) if compute_base_gravity else None
     stats = _QncProjectionStats()
+    stats.struct_size = ctypes.sizeof(_QncProjectionStats)
 
     c_float_p = ctypes.POINTER(ctypes.c_float)
     c_uint8_p = ctypes.POINTER(ctypes.c_uint8)
@@ -1121,7 +1123,19 @@ def project_depth_numpy_ref(
     v = v_idx.astype(np.float64) * step
     z = depth_sub[valid].astype(np.float64)
 
-    K = depth_frame.K
+    K = np.asarray(depth_frame.K, dtype=np.float64).reshape(3, 3)
+    if not np.all(np.isfinite(K)):
+        raise ValueError("内参矩阵 K 含非有限值")
+    if (
+        K[0, 0] <= 0.0
+        or K[1, 1] <= 0.0
+        or abs(K[0, 1]) > 1e-6
+        or abs(K[1, 0]) > 1e-6
+        or abs(K[2, 0]) > 1e-6
+        or abs(K[2, 1]) > 1e-6
+        or abs(K[2, 2] - 1.0) > 1e-6
+    ):
+        raise ValueError("内参矩阵 K 不符合标准针孔矩阵约束")
     fx, fy, cx, cy = float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2])
     pts_c = np.stack([(u - cx) * z / fx, (v - cy) * z / fy, z], axis=-1)
 

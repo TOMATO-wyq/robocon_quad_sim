@@ -223,6 +223,42 @@ Status validate_intrinsics(const CameraIntrinsics& intr) noexcept {
     return Status::kOk;
 }
 
+Status validate_intrinsics_matrix_3x3(
+    const double K_row_major[9],
+    int32_t width,
+    int32_t height,
+    CameraIntrinsics& out_intr) noexcept {
+    if (K_row_major == nullptr) {
+        return Status::kInvalidIntrinsics;
+    }
+    for (int i = 0; i < 9; ++i) {
+        if (!is_finite_double(K_row_major[i])) {
+            return Status::kNonFiniteValue;
+        }
+    }
+    constexpr double kTol = 1e-6;
+    if (std::abs(K_row_major[1]) > kTol ||
+        std::abs(K_row_major[3]) > kTol ||
+        std::abs(K_row_major[6]) > kTol ||
+        std::abs(K_row_major[7]) > kTol ||
+        std::abs(K_row_major[8] - 1.0) > kTol) {
+        return Status::kInvalidIntrinsics;
+    }
+    CameraIntrinsics intr{};
+    intr.width = width;
+    intr.height = height;
+    intr.fx = K_row_major[0];
+    intr.fy = K_row_major[4];
+    intr.cx = K_row_major[2];
+    intr.cy = K_row_major[5];
+    const Status st = validate_intrinsics(intr);
+    if (st != Status::kOk) {
+        return st;
+    }
+    out_intr = intr;
+    return Status::kOk;
+}
+
 Status validate_transform_se3(const std::array<double, 16>& T) noexcept {
     if (!all_finite(T)) {
         return Status::kNonFiniteValue;

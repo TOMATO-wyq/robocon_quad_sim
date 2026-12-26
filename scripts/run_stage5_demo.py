@@ -695,6 +695,7 @@ def _plot_stage5_overview(
     tier4_res: dict,
     speed_bench: dict,
     truth_iso: dict,
+    ros2_status: str = "passed",
 ) -> None:
     """绘制给主人看的高清阶段 5 总览验收图。"""
     fig = plt.figure(figsize=(20, 11.2), facecolor="#0f172a")
@@ -708,8 +709,8 @@ def _plot_stage5_overview(
         f"Rear-Foot P95: Lon={tier3_metrics.lon_p95_cm:.2f}cm(<=5) Lat={tier3_metrics.lat_p95_cm:.2f}cm(<=3) "
         f"Yaw={tier3_metrics.yaw_p95_deg:.2f}deg(<=3)\n"
         f"Tier-1={tier1_metrics.passed_count}/10 | Tier-2 Real={tier2_real_metrics.passed_count}/20 | "
-        f"Tier-4 Drop-Frame HOLD={tier4_res['safe_hold_count']}/20 | TruthIso={truth_iso['bit_exact']} | "
-        f"C++ FSM={speed_bench['mean_us']:.1f}us (P99={speed_bench['p99_us']:.1f}us)",
+        f"Tier-4 HOLD={tier4_res['safe_hold_count']}/20 | TruthIso={truth_iso['bit_exact']} | "
+        f"C++ FSM={speed_bench['mean_us']:.1f}us (P99={speed_bench['p99_us']:.1f}us) | ROS2={ros2_status.upper()}",
         color="#f8fafc", fontsize=11.0, fontweight="bold", y=0.985,
     )
 
@@ -1076,8 +1077,9 @@ def main() -> int:
     # =========================================================================
     # ROS 2 Stage 5 check
     # =========================================================================
-    ros2_res = {"skipped": bool(args.skip_ros2), "passed": False}
-    if not args.skip_ros2:
+    ros2_skipped = bool(args.skip_ros2)
+    ros2_res = {"status": "skipped", "skipped": True, "passed": False}
+    if not ros2_skipped:
         print("=== [6/6] Running ROS 2 Stage 5 Loopback Verification ===")
         cmd_ros2 = (
             'unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_PYTHON_EXE; '
@@ -1086,25 +1088,28 @@ def main() -> int:
             'python3 scripts/verify_ros2_stage5.py'
         )
         p = subprocess.run(["bash", "-c", cmd_ros2], cwd=str(REPO_ROOT), capture_output=True, text=True)
+        ros2_passed = (p.returncode == 0)
         ros2_res = {
+            "status": "passed" if ros2_passed else "failed",
             "skipped": False,
-            "passed": (p.returncode == 0),
+            "passed": ros2_passed,
             "returncode": p.returncode,
             "stdout_tail": p.stdout.strip().splitlines()[-4:] if p.stdout else [],
             "stderr_tail": p.stderr.strip().splitlines()[-4:] if p.stderr else [],
         }
-        print(f"  ROS 2 Stage 5 verifier: passed={ros2_res['passed']}")
+        print(f"  ROS 2 Stage 5 verifier: status={ros2_res['status']} passed={ros2_res['passed']}")
+    ros2_status = ros2_res["status"]
 
     # Generate overview plot
     if preview_media is not None:
         _plot_stage5_overview(
             overview_path, preview_media,
             tier1_metrics, tier2_real_metrics, tier3_metrics, tier3_trials,
-            tier4_res, speed_bench, truth_iso,
+            tier4_res, speed_bench, truth_iso, ros2_status=ros2_status,
         )
 
     # Hard acceptance gates evaluation (ZERO hardcoded PASS!)
-    gates = {
+    non_ros2_gates = {
         "tier1_flat_low_pass_all": tier1_metrics.passed_count == 10 and tier1_metrics.fall_count == 0,
         "tier2_wide_pass_all": tier2_wide_metrics.passed_count == 5 and tier2_wide_metrics.fall_count == 0,
         "tier2_real_centered_pass": tier2_real_metrics.passed_count >= 19 and tier2_real_metrics.fall_count == 0,
@@ -1119,14 +1124,21 @@ def main() -> int:
             and tier4_res["unauthorized_entry_count"] == 0
         ),
         "truth_isolation_bit_exact": truth_iso["bit_exact"],
-        "ros2_stage5_passed": True if args.skip_ros2 else bool(ros2_res["passed"]),
         "media_generated": overview_path.is_file() and video_path.is_file() and video_path.stat().st_size > 10_000,
     }
-    all_passed = all(gates.values())
+    gates = {
+        **non_ros2_gates,
+        "ros2_stage5_passed": (None if ros2_skipped else bool(ros2_res["passed"])),
+    }
+    non_ros2_passed = all(non_ros2_gates.values())
+    all_passed = bool(non_ros2_passed and (not ros2_skipped) and ros2_res["passed"])
 
     report = {
         "seed": args.seed,
+        "mode": "debug_skip_ros2" if ros2_skipped else "full_acceptance",
+        "ros2_status": ros2_status,
         "elapsed_s": round(time.perf_counter() - t_start, 2),
+        "non_ros2_gates_passed": non_ros2_passed,
         "all_gates_passed": all_passed,
         "gates": gates,
         "tier1_flat_low_edge": tier1_metrics.__dict__,
@@ -1161,12 +1173,14 @@ def main() -> int:
 
     print("\n================ STAGE 5 HARD ACCEPTANCE SUMMARY ================")
     for k, v in gates.items():
-        print(f"  [{'PASS' if v else 'FAIL'}] {k}")
+        tag = "SKIP" if v is None else ("PASS" if v else "FAIL")
+        print(f"  [{tag}] {k}")
     print(f"  Metrics JSON : {metrics_path}")
     print(f"  Overview PNG : {overview_path}")
     print(f"  Crossing MP4 : {video_path} ({report['outputs']['video_size_mb']} MB)")
     print(f"  Total Time   : {report['elapsed_s']} s")
-    return 0 if all_passed else 1
+    exit_ok = non_ros2_passed if ros2_skipped else all_passed
+    return 0 if exit_ok else 1
 
 
 if __name__ == "__main__":

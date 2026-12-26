@@ -125,6 +125,13 @@ public:
     Status update(const ProprioPacket& pkt, LegOdomState& state_out) noexcept;
 
     LegOdomState state() const noexcept;
+    std::array<double, 15> state_variance_diag() const noexcept {
+        std::array<double, 15> diag{};
+        for (int i = 0; i < 15; ++i) {
+            diag[static_cast<std::size_t>(i)] = P_(i, i);
+        }
+        return diag;
+    }
     const LegOdomConfig& config() const noexcept { return cfg_; }
     bool is_initialized() const noexcept { return initialized_; }
 

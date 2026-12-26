@@ -1,6 +1,9 @@
 {
   "seed": 202705,
-  "elapsed_s": 215.79,
+  "mode": "full_acceptance",
+  "ros2_status": "passed",
+  "elapsed_s": 216.85,
+  "non_ros2_gates_passed": true,
   "all_gates_passed": true,
   "gates": {
     "tier1_flat_low_pass_all": true,
@@ -14,8 +17,8 @@
     "tier3_yaw_p95_le_3deg": true,
     "tier4_hold_20_of_20": true,
     "truth_isolation_bit_exact": true,
-    "ros2_stage5_passed": true,
-    "media_generated": true
+    "media_generated": true,
+    "ros2_stage5_passed": true
   },
   "tier1_flat_low_edge": {
     "total_trials": 10,
@@ -24,17 +27,17 @@
     "fall_count": 0,
     "false_switch_count": 0,
     "failed_indices": [],
-    "lon_p95_cm": 2.0169002492492774,
-    "lon_max_cm": 2.4735949077500097,
-    "lon_mean_cm": 0.7938103067196356,
-    "lat_p95_cm": 1.7429357481493808,
-    "lat_max_cm": 1.7526496285663815,
-    "lat_mean_cm": 1.253594990907,
-    "yaw_p95_deg": 0.6843462507625981,
-    "yaw_max_deg": 0.7018741358530313,
-    "yaw_mean_deg": 0.1972307795407902,
-    "max_bridge_lat_p95_cm": 1.665635867133991,
-    "max_bridge_lat_max_cm": 1.718905437318946
+    "lon_p95_cm": 2.484060439484065,
+    "lon_max_cm": 3.3382393896025597,
+    "lon_mean_cm": 0.8358118504616074,
+    "lat_p95_cm": 1.69781646523829,
+    "lat_max_cm": 1.6991180411502258,
+    "lat_mean_cm": 1.0412549351395874,
+    "yaw_p95_deg": 0.7815973972469906,
+    "yaw_max_deg": 0.794944839212846,
+    "yaw_mean_deg": 0.29846934991084373,
+    "max_bridge_lat_p95_cm": 1.6408537396952632,
+    "max_bridge_lat_max_cm": 1.7488268622680465
   },
   "tier2_wide_low": {
     "total_trials": 5,
@@ -43,17 +46,17 @@
     "fall_count": 0,
     "false_switch_count": 0,
     "failed_indices": [],
-    "lon_p95_cm": 5.242669224333366,
-    "lon_max_cm": 5.834656280470685,
-    "lon_mean_cm": 2.71311428710995,
-    "lat_p95_cm": 2.7401475147517123,
-    "lat_max_cm": 2.8056734357751147,
-    "lat_mean_cm": 2.1607331061641792,
-    "yaw_p95_deg": 0.6247004214427724,
-    "yaw_max_deg": 0.6271164843050384,
-    "yaw_mean_deg": 0.46302932814242564,
-    "max_bridge_lat_p95_cm": 2.1602949751754563,
-    "max_bridge_lat_max_cm": 2.182266302045487
+    "lon_p95_cm": 5.946464447769774,
+    "lon_max_cm": 6.561239259212082,
+    "lon_mean_cm": 3.3763581645713314,
+    "lat_p95_cm": 2.62847842006169,
+    "lat_max_cm": 2.64870560006836,
+    "lat_mean_cm": 1.9195455632378349,
+    "yaw_p95_deg": 0.46005374033922297,
+    "yaw_max_deg": 0.5256398432133182,
+    "yaw_mean_deg": 0.20928612893776616,
+    "max_bridge_lat_p95_cm": 2.286829580192203,
+    "max_bridge_lat_max_cm": 2.4683121198169307
   },
   "tier2_real_centered_20": {
     "total_trials": 20,
@@ -62,17 +65,17 @@
     "fall_count": 0,
     "false_switch_count": 0,
     "failed_indices": [],
-    "lon_p95_cm": 3.4860249899975284,
-    "lon_max_cm": 4.992402035574939,
-    "lon_mean_cm": 2.470770200147985,
-    "lat_p95_cm": 1.9873014902432506,
-    "lat_max_cm": 2.4108222344002166,
-    "lat_mean_cm": 1.4972591161215498,
-    "yaw_p95_deg": 0.9527759426508742,
-    "yaw_max_deg": 0.9735263018830386,
-    "yaw_mean_deg": 0.4781973238267952,
-    "max_bridge_lat_p95_cm": 3.8338646349531467,
-    "max_bridge_lat_max_cm": 4.251374717337067
+    "lon_p95_cm": 3.623232844808175,
+    "lon_max_cm": 3.861335413632805,
+    "lon_mean_cm": 2.528808344854385,
+    "lat_p95_cm": 3.6652792124240414,
+    "lat_max_cm": 7.644768334902312,
+    "lat_mean_cm": 2.064067419591269,
+    "yaw_p95_deg": 0.9316090528696911,
+    "yaw_max_deg": 0.9856429924610459,
+    "yaw_mean_deg": 0.4799094710236359,
+    "max_bridge_lat_p95_cm": 3.643529765027492,
+    "max_bridge_lat_max_cm": 5.268640264950855
   },
   "tier3_100_random_blind_exit": {
     "total_trials": 100,
@@ -81,17 +84,17 @@
     "fall_count": 0,
     "false_switch_count": 0,
     "failed_indices": [],
-    "lon_p95_cm": 4.634065216431733,
-    "lon_max_cm": 7.636999125002175,
-    "lon_mean_cm": 2.671573306420654,
-    "lat_p95_cm": 2.840899770434647,
-    "lat_max_cm": 6.463820097719197,
-    "lat_mean_cm": 1.6683324421423442,
-    "yaw_p95_deg": 1.2992293000934358,
-    "yaw_max_deg": 2.3702173679776815,
-    "yaw_mean_deg": 0.491951171426909,
-    "max_bridge_lat_p95_cm": 3.597164754445243,
-    "max_bridge_lat_max_cm": 5.733350857706912,
+    "lon_p95_cm": 4.161626316744851,
+    "lon_max_cm": 5.324428158507821,
+    "lon_mean_cm": 2.5966450979489286,
+    "lat_p95_cm": 2.6140053673646966,
+    "lat_max_cm": 3.2078552903762185,
+    "lat_mean_cm": 1.5247765229562245,
+    "yaw_p95_deg": 1.280030416768875,
+    "yaw_max_deg": 2.647673701714836,
+    "yaw_mean_deg": 0.5463793227410516,
+    "max_bridge_lat_p95_cm": 3.576429126045639,
+    "max_bridge_lat_max_cm": 3.8978761431476787,
     "failed_trials_detail": []
   },
   "tier4_drop_frame_20": {
@@ -267,25 +270,26 @@
   },
   "cpp_fsm_speed_1500_ticks": {
     "ticks": 1500,
-    "mean_us": 27.984752795115735,
-    "p95_us": 39.978005952434614,
-    "p99_us": 78.91370943980291,
-    "max_us": 174.8670038068667
+    "mean_us": 25.425397490228836,
+    "p95_us": 25.998990167863667,
+    "p99_us": 28.303409344516695,
+    "max_us": 71.61499524954706
   },
   "ros2_stage5": {
+    "status": "passed",
     "skipped": false,
     "passed": true,
     "returncode": 0,
     "stdout_tail": [
       "[PASS] Stage 5 ROS 2 bridge_fsm_node loopback verified!",
-      "  full_crossing: {\"seen_states\": [\"ALIGN\", \"CROSS\", \"LOCK\", \"NEXT\", \"SEARCH\", \"VERIFY\"], \"final_x\": 2.801, \"rear_foot_past_exit_m\": 0.0413, \"marker_namespaces\": [\"clearance_corridor\", \"entrance_edge\", \"exit_edge\", \"fk_feet\", \"frozen_entrance_edge\", \"fsm_hud\", \"fsm_path\"]}",
-      "  early_loss_hold: {\"hold_reason\": \"UNEXPECTED_EARLY_VISION_LOSS\", \"stop_x\": 0.036}"
+      "  full_crossing: {\"seen_states\": [\"ALIGN\", \"CROSS\", \"LOCK\", \"NEXT\", \"SEARCH\", \"VERIFY\"], \"final_x\": 2.802, \"rear_foot_past_exit_m\": 0.0422, \"marker_namespaces\": [\"clearance_corridor\", \"entrance_edge\", \"exit_edge\", \"fk_feet\", \"frozen_entrance_edge\", \"fsm_hud\", \"fsm_path\"]}",
+      "  early_loss_hold: {\"hold_reason\": \"UNEXPECTED_EARLY_VISION_LOSS\", \"stop_x\": 0.012}"
     ],
     "stderr_tail": []
   },
   "outputs": {
     "overview_png": "/home/tomato/code/robocon_quad_sim/reports/stage5_preview/stage5_bridge_overview.png",
     "crossing_mp4": "/home/tomato/code/robocon_quad_sim/reports/stage5_preview/stage5_bridge_crossing.mp4",
-    "video_size_mb": 3.66
+    "video_size_mb": 3.51
   }
 }

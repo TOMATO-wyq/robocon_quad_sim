@@ -1,24 +1,27 @@
 {
   "stage": 2,
+  "mode": "full_acceptance",
+  "all_passed": true,
+  "non_ros2_passed": true,
   "checks": {
     "standing_30s_pass": true,
     "four_motions_pass": true,
     "airborne_degradation_pass": true,
     "truth_isolation_pass": true,
     "cpp_speed_pass": true,
-    "ros2_status": "PASS",
+    "ros2_status": "passed",
     "ros2_pass": true
   },
   "standing_30s": {
     "steps": 1500,
     "duration_s": 29.999999999998316,
-    "final_drift_cm": 0.3637324485126665,
-    "max_drift_cm": 0.3637324485126665,
+    "final_drift_cm": 0.6173945932482753,
+    "max_drift_cm": 0.6173945932482753,
     "threshold_cm": 2.0
   },
   "cpp_latency_1500_steps": {
-    "mean_us": 46.3818714779336,
-    "p99_us": 92.20610721968114
+    "mean_us": 40.774144746440776,
+    "p99_us": 66.1241146735847
   },
   "motions": {
     "fwd": {
@@ -26,19 +29,19 @@
       "pass": true,
       "window_0_41m": {
         "num_windows": 549,
-        "trans_3d_p95_cm": 1.0595355548699397,
-        "trans_3d_max_cm": 1.4342161797938147,
-        "trans_2d_p95_cm": 0.5707480332377237,
-        "yaw_p95_deg": 0.04270951934465953,
-        "yaw_max_deg": 0.08916397899316987
+        "trans_3d_p95_cm": 0.9713166938362627,
+        "trans_3d_max_cm": 1.5284486237610129,
+        "trans_2d_p95_cm": 0.6625053730695358,
+        "yaw_p95_deg": 0.042585104729372984,
+        "yaw_max_deg": 0.09059344740175469
       },
       "window_0_90m": {
         "num_windows": 501,
-        "trans_3d_p95_cm": 1.9338246092750213,
-        "trans_3d_max_cm": 2.19433004874473,
-        "trans_2d_p95_cm": 0.7070723331797749,
-        "yaw_p95_deg": 0.05184547176907083,
-        "yaw_max_deg": 0.08626916880250393
+        "trans_3d_p95_cm": 1.587786243606137,
+        "trans_3d_max_cm": 1.8540414348176506,
+        "trans_2d_p95_cm": 0.9047564430876445,
+        "yaw_p95_deg": 0.051870018280261554,
+        "yaw_max_deg": 0.08696570525844334
       }
     },
     "lat": {
@@ -46,19 +49,19 @@
       "pass": true,
       "window_0_41m": {
         "num_windows": 524,
-        "trans_3d_p95_cm": 1.65224759003554,
-        "trans_3d_max_cm": 1.9189372367423612,
-        "trans_2d_p95_cm": 1.3816809241476702,
-        "yaw_p95_deg": 0.03197505766481632,
-        "yaw_max_deg": 0.04860798396206937
+        "trans_3d_p95_cm": 1.8235024907622344,
+        "trans_3d_max_cm": 2.085634034651496,
+        "trans_2d_p95_cm": 1.572941257241256,
+        "yaw_p95_deg": 0.03201345978638096,
+        "yaw_max_deg": 0.04898247771535363
       },
       "window_0_90m": {
         "num_windows": 447,
-        "trans_3d_p95_cm": 3.443984034278804,
-        "trans_3d_max_cm": 3.925387527966985,
-        "trans_2d_p95_cm": 2.730187493177254,
-        "yaw_p95_deg": 0.03891066921014156,
-        "yaw_max_deg": 0.061604495903083964
+        "trans_3d_p95_cm": 3.7587994067348633,
+        "trans_3d_max_cm": 4.161701493610729,
+        "trans_2d_p95_cm": 3.1186264522107896,
+        "yaw_p95_deg": 0.03862925734144749,
+        "yaw_max_deg": 0.06160739166402105
       }
     },
     "turn": {
@@ -66,19 +69,19 @@
       "pass": true,
       "window_0_41m": {
         "num_windows": 545,
-        "trans_3d_p95_cm": 1.2084697095158008,
-        "trans_3d_max_cm": 1.4631794832561,
-        "trans_2d_p95_cm": 1.1358055019768813,
-        "yaw_p95_deg": 0.04908597221168824,
-        "yaw_max_deg": 0.07902215736818617
+        "trans_3d_p95_cm": 1.2250941220220548,
+        "trans_3d_max_cm": 1.3468870778664144,
+        "trans_2d_p95_cm": 1.1597186650784004,
+        "yaw_p95_deg": 0.049342800241578395,
+        "yaw_max_deg": 0.08073036038536849
       },
       "window_0_90m": {
         "num_windows": 490,
-        "trans_3d_p95_cm": 2.181745089089686,
-        "trans_3d_max_cm": 2.2767935020989145,
-        "trans_2d_p95_cm": 2.0659399294271767,
-        "yaw_p95_deg": 0.07869834312360145,
-        "yaw_max_deg": 0.12335985632235034
+        "trans_3d_p95_cm": 2.046779828297531,
+        "trans_3d_max_cm": 2.148239802382504,
+        "trans_2d_p95_cm": 1.9926277824093193,
+        "yaw_p95_deg": 0.07945618160882896,
+        "yaw_max_deg": 0.12556905234338367
       }
     },
     "diag": {
@@ -86,29 +89,29 @@
       "pass": true,
       "window_0_41m": {
         "num_windows": 544,
-        "trans_3d_p95_cm": 1.2034136280582555,
-        "trans_3d_max_cm": 1.3872695963679955,
-        "trans_2d_p95_cm": 0.5137466771583169,
-        "yaw_p95_deg": 0.07913972659258324,
-        "yaw_max_deg": 0.09851041064010477
+        "trans_3d_p95_cm": 1.3102936199691952,
+        "trans_3d_max_cm": 1.620935553382407,
+        "trans_2d_p95_cm": 0.5486522020574855,
+        "yaw_p95_deg": 0.07908414176906214,
+        "yaw_max_deg": 0.10018519192672076
       },
       "window_0_90m": {
         "num_windows": 490,
-        "trans_3d_p95_cm": 2.2374785146135188,
-        "trans_3d_max_cm": 2.826343867406759,
-        "trans_2d_p95_cm": 0.8297494817259702,
-        "yaw_p95_deg": 0.13801210166011338,
-        "yaw_max_deg": 0.15931837667253096
+        "trans_3d_p95_cm": 2.2971436344601157,
+        "trans_3d_max_cm": 2.955241906640265,
+        "trans_2d_p95_cm": 0.9291759778296075,
+        "yaw_p95_deg": 0.13932263511492743,
+        "yaw_max_deg": 0.16041242192048932
       }
     }
   },
   "airborne_degradation": {
     "pass": true,
-    "ground_confidence": 0.993605796504799,
-    "airborne_min_confidence": 0.050000002018847176,
-    "ground_pos_cov_trace": 2.181398623383756e-05,
-    "airborne_max_pos_cov_trace": 1.9357342650370346,
-    "cov_inflation_ratio": 88738.21796193994,
+    "ground_confidence": 0.9936038257086781,
+    "airborne_min_confidence": 0.05000000201884296,
+    "ground_pos_cov_trace": 0.00016070050184148902,
+    "airborne_max_pos_cov_trace": 1.9358749716282218,
+    "cov_inflation_ratio": 12046.477449944248,
     "saw_airborne_or_degraded_health": true
   },
   "truth_isolation": {
@@ -120,7 +123,7 @@
     "status": "PASS",
     "pass": true,
     "returncode": 0,
-    "detail": "[PASS] ROS 2 Humble leg_odom_node full regression passed | shuffled_joint_diff=(pos=0.0e+00, quat=0.0e+00, vel=0.0e+00) | yaw_err=0.0088deg | odom_tf_path_sync=EXACT | fault_injection_and_recovery=SAFE"
+    "detail": "[PASS] ROS 2 Humble leg_odom_node full regression passed | shuffled_joint_diff=(pos=0.0e+00, quat=0.0e+00, vel=0.0e+00) | yaw_err=0.0089deg | odom_tf_path_sync=EXACT | fault_injection_and_recovery=SAFE"
   },
   "artifacts": {
     "overview_png": "/home/tomato/code/robocon_quad_sim/reports/stage2_preview/stage2_odom_overview.png",

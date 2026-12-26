@@ -408,6 +408,12 @@ Status ObstacleTrackBank::update(
     if (!validate_odom_state(odom_at_capture, false)) {
         return Status::kInvalidArgument;
     }
+    if (std::abs(det.sim_time_s - odom_at_capture.sim_time_s) > cfg_.max_odom_age_s + 1e-9) {
+        return Status::kTimestampMismatch;
+    }
+    if (!std::isfinite(det.confidence) || det.confidence < 0.0 || det.confidence > 1.0) {
+        return Status::kInvalidArgument;
+    }
 
     // Step 1/6 duplicate depth frame guard: NEVER vote on duplicate/non-new depth timestamp!
     if (det.is_duplicate_frame || (has_last_depth_time_ && det.sim_time_s <= last_depth_time_s_ + 1e-9)) {

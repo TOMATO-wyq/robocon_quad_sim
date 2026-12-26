@@ -343,6 +343,36 @@ def test_stage3_abi_v4_and_safety_protections() -> None:
         assert o_dt0.tracker_status == TrackerStatus.SAFETY_STOP_INVALID_INPUT
         assert (o_dt0.vx_cmd, o_dt0.vy_cmd, o_dt0.wz_cmd) == (0.0, 0.0, 0.0)
 
+        # Codex Stage 3 regression: empty path & NaN/Inf path must return safe zero velocity (never raise ValueError!)
+        from quad_nav.path import Path2D, PathPoint2D
+        empty_arr = np.zeros((0, 2), dtype=np.float64)
+        empty_1d = np.zeros((0,), dtype=np.float64)
+        empty_path = Path2D(
+            points=(), xy=empty_arr, s=empty_1d, tangent_yaw=empty_1d,
+            heading_yaw=empty_1d, curvature=empty_1d, total_length=0.0, max_abs_curvature=0.0,
+        )
+        o_empty = tracker.track(good, empty_path, 0.02)
+        assert o_empty.tracker_status == TrackerStatus.NO_PATH
+        assert (o_empty.vx_cmd, o_empty.vy_cmd, o_empty.wz_cmd) == (0.0, 0.0, 0.0)
+
+        nan_pts = (
+            PathPoint2D(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            PathPoint2D(float("nan"), 0.0, 1.0, 0.0, 0.0, 0.0),
+        )
+        nan_path = Path2D(
+            points=nan_pts,
+            xy=np.array([[0.0, 0.0], [float("nan"), 0.0]]),
+            s=np.array([0.0, 1.0]),
+            tangent_yaw=np.zeros(2),
+            heading_yaw=np.zeros(2),
+            curvature=np.zeros(2),
+            total_length=1.0,
+            max_abs_curvature=0.0,
+        )
+        o_nan_path = tracker.track(good, nan_path, 0.02)
+        assert o_nan_path.tracker_status == TrackerStatus.SAFETY_STOP_INVALID_INPUT
+        assert (o_nan_path.vx_cmd, o_nan_path.vy_cmd, o_nan_path.wz_cmd) == (0.0, 0.0, 0.0)
+
         # Type safety: reject raw dict / non-LegOdomState
         with pytest.raises(TypeError):
             tracker.track({"pos_odom": [0, 0, 0]}, path, 0.02)  # type: ignore[arg-type]

@@ -114,10 +114,37 @@ def evaluate_bridge_lock_error(
     return lon_err_m, lat_err_m, yaw_err_deg, true_dist_m
 
 
+def _quantile_including_failures(values: list[float], q: float) -> float:
+    """
+    计算包含失败/未锁样本（以 +inf 计入全量样本）的分位数，避免 0*inf 产生 NaN。
+    绝不剔除未锁或高误差样本！
+    """
+    arr = np.sort(np.asarray(values, dtype=np.float64))
+    n = int(arr.size)
+    if n == 0:
+        return float("inf")
+    if n == 1:
+        return float(arr[0])
+    pos = float(q) * float(n - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    frac = pos - float(lo)
+    v_lo = float(arr[lo])
+    v_hi = float(arr[hi])
+    if frac <= 0.0:
+        return v_lo
+    if frac >= 1.0:
+        return v_hi
+    if math.isinf(v_lo) or math.isinf(v_hi):
+        return float("inf")
+    return v_lo + frac * (v_hi - v_lo)
+
+
 def aggregate_positive_trials(trials: list[SingleBridgeTrialResult]) -> PositiveBatchMetrics:
     """
     汇总全部正例试验指标。
-    对全部已锁定样本计算 P95/Max/Mean（绝不剔除高误差样本）；未锁定样本计入锁定率分母。
+    严禁剔除未锁定失败样本！未锁定样本按 +inf 纳入全量样本的 P95 / Max 分位数计算，
+    Mean 仅在有已锁定样本时统计已锁定均值（全部失败时返回 +inf）。
     """
     if not trials:
         raise ValueError("trials 不能为空")
@@ -139,25 +166,40 @@ def aggregate_positive_trials(trials: list[SingleBridgeTrialResult]) -> Positive
             width_p95_cm=float("inf"),
             height_p95_cm=float("inf"),
         )
-    lons = np.asarray([float(t.lon_err_cm) for t in locked], dtype=np.float64)
-    lats = np.asarray([float(t.lat_err_cm) for t in locked], dtype=np.float64)
-    yaws = np.asarray([float(t.yaw_err_deg) for t in locked], dtype=np.float64)
-    werrs = np.asarray([float(t.width_err_cm) for t in locked if t.width_err_cm is not None], dtype=np.float64)
-    herrs = np.asarray([float(t.height_err_cm) for t in locked if t.height_err_cm is not None], dtype=np.float64)
+
+    def _full_series(attr: str) -> list[float]:
+        out: list[float] = []
+        for t in trials:
+            val = getattr(t, attr)
+            if t.locked and val is not None and math.isfinite(float(val)):
+                out.append(float(val))
+            else:
+                out.append(float("inf"))
+        return out
+
+    lons_all = _full_series("lon_err_cm")
+    lats_all = _full_series("lat_err_cm")
+    yaws_all = _full_series("yaw_err_deg")
+    werrs_all = _full_series("width_err_cm")
+    herrs_all = _full_series("height_err_cm")
+
+    lons_fin = [v for v in lons_all if math.isfinite(v)]
+    lats_fin = [v for v in lats_all if math.isfinite(v)]
+    yaws_fin = [v for v in yaws_all if math.isfinite(v)]
 
     return PositiveBatchMetrics(
         total_trials=len(trials),
         locked_in_window_count=len(locked),
         lock_rate=len(locked) / float(len(trials)),
-        lon_p95_cm=float(np.percentile(lons, 95)),
-        lon_max_cm=float(np.max(lons)),
-        lon_mean_cm=float(np.mean(lons)),
-        lat_p95_cm=float(np.percentile(lats, 95)),
-        lat_max_cm=float(np.max(lats)),
-        lat_mean_cm=float(np.mean(lats)),
-        yaw_p95_deg=float(np.percentile(yaws, 95)),
-        yaw_max_deg=float(np.max(yaws)),
-        yaw_mean_deg=float(np.mean(yaws)),
-        width_p95_cm=float(np.percentile(werrs, 95)) if werrs.size > 0 else 0.0,
-        height_p95_cm=float(np.percentile(herrs, 95)) if herrs.size > 0 else 0.0,
+        lon_p95_cm=_quantile_including_failures(lons_all, 0.95),
+        lon_max_cm=float(max(lons_all)),
+        lon_mean_cm=float(np.mean(lons_fin)) if lons_fin else float("inf"),
+        lat_p95_cm=_quantile_including_failures(lats_all, 0.95),
+        lat_max_cm=float(max(lats_all)),
+        lat_mean_cm=float(np.mean(lats_fin)) if lats_fin else float("inf"),
+        yaw_p95_deg=_quantile_including_failures(yaws_all, 0.95),
+        yaw_max_deg=float(max(yaws_all)),
+        yaw_mean_deg=float(np.mean(yaws_fin)) if yaws_fin else float("inf"),
+        width_p95_cm=_quantile_including_failures(werrs_all, 0.95),
+        height_p95_cm=_quantile_including_failures(herrs_all, 0.95),
     )
