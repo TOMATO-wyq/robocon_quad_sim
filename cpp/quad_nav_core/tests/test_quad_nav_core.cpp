@@ -7,6 +7,14 @@
 
 #include "quad_nav_core/bridge_detector.hpp"
 #include "quad_nav_core/bridge_fsm.hpp"
+#include "quad_nav_core/mission_fsm.hpp"
+#include "quad_nav_core/obstacle_detectors_ext.hpp"
+#include "quad_nav_core/pole_slalom_detector.hpp"
+#include "quad_nav_core/pole_slalom_fsm.hpp"
+#include "quad_nav_core/ramp_stairs_detector.hpp"
+#include "quad_nav_core/ramp_stairs_fsm.hpp"
+#include "quad_nav_core/rough_pit_detector.hpp"
+#include "quad_nav_core/rough_pit_fsm.hpp"
 #include "quad_nav_core/depth_projection.hpp"
 #include "quad_nav_core/geometry_verifier.hpp"
 #include "quad_nav_core/kinematics.hpp"
@@ -710,6 +718,16 @@ void test_stage3_path_generator_and_tracker() {
           "C API quintic size query ok");
     check(count >= 50 && total_len > 2.0, "C API quintic count & length valid");
     std::vector<qnc_path_point_2d_t> c_pts(static_cast<std::size_t>(count));
+    check(qnc_generate_quintic_scurve_path(&c_scfg, c_pts.data(), count, &count, &total_len) ==
+              static_cast<int32_t>(Status::kInvalidArgument),
+          "C API quintic rejects out_points[0].struct_size == 0");
+    c_pts[0].struct_size = 1U;
+    check(qnc_generate_quintic_scurve_path(&c_scfg, c_pts.data(), count, &count, &total_len) ==
+              static_cast<int32_t>(Status::kInvalidArgument),
+          "C API quintic rejects out_points[0].struct_size == 1");
+    for (auto& pt : c_pts) {
+        pt.struct_size = static_cast<uint32_t>(sizeof(qnc_path_point_2d_t));
+    }
     check(qnc_generate_quintic_scurve_path(&c_scfg, c_pts.data(), count, &count, &total_len) == 0,
           "C API quintic generation ok");
 
@@ -1220,7 +1238,7 @@ void test_stage5_bridge_fsm_and_c_abi_v6() {
     }
 
 #ifdef QUAD_NAV_CORE_HAS_C_API
-    check(quad_nav_abi_version() == 7U, "C ABI version upgraded to 7");
+    check(quad_nav_abi_version() >= 7U, "C ABI version >= 7");
     check(quad_nav_projection_stats_size() == sizeof(qnc_projection_stats_t), "C ABI projection stats size");
     check(quad_nav_bridge_fsm_config_size() == sizeof(qnc_bridge_fsm_config_t), "C ABI fsm cfg size");
     check(quad_nav_bridge_deck_obs_size() == sizeof(qnc_bridge_deck_obs_t), "C ABI deck obs size");
@@ -1420,6 +1438,19 @@ void test_codex_hardening_regressions() {
         det_res.confidence = 1.5;
         check(bank.update(det_res, ost, tr_out) == Status::kInvalidArgument,
               "Codex ObstacleTrackBank::update rejects confidence > 1");
+        det_res.confidence = 0.90;
+
+        LegOdomState bad_ost = ost;
+        bad_ost.confidence = 1.01;
+        check(bank.push_odom(bad_ost) == Status::kInvalidArgument,
+              "Codex ObstacleTrackBank::push_odom rejects odom.confidence > 1.0");
+        check(bank.update(det_res, bad_ost, tr_out) == Status::kInvalidArgument,
+              "Codex ObstacleTrackBank::update rejects odom.confidence > 1.0");
+        bad_ost.confidence = -0.01;
+        check(bank.push_odom(bad_ost) == Status::kInvalidArgument,
+              "Codex ObstacleTrackBank::push_odom rejects odom.confidence < 0.0");
+        check(bank.update(det_res, bad_ost, tr_out) == Status::kInvalidArgument,
+              "Codex ObstacleTrackBank::update rejects odom.confidence < 0.0");
 
         // Full 3x3 K matrix validation (K[0,1]=NaN, K[2,2]=0, skew!=0)
         CameraIntrinsics intr_out{};
@@ -1557,11 +1588,253 @@ void test_codex_hardening_regressions() {
                   0.40, 0.10, 0.0, 0.0, &good_dobs) != static_cast<int32_t>(Status::kOk),
               "C ABI observe_bridge_deck_ahead rejects K[0,1]=NaN");
 
+        // All Path2D C ABI outputs must validate out_pts[i].struct_size == sizeof(qnc_path_point_2d_t)
+        qnc_bridge_fsm_output_t good_fout{};
+        good_fout.struct_size = static_cast<uint32_t>(sizeof(qnc_bridge_fsm_output_t));
+        check(qnc_bridge_fsm_step(fsm, 0.04, &valid_ost, 0.0, q12, nullptr, 0, 0, nullptr, &good_fout) ==
+                  static_cast<int32_t>(Status::kOk),
+              "C ABI bridge_fsm_step ok before get_active_path");
+        const double cr_wps[6] = {0.0, 0.0, 0.5, 0.1, 1.0, 0.0};
+        for (uint32_t bad_sz : {0U, 1U}) {
+            std::vector<qnc_path_point_2d_t> bad_pts(256);
+            for (auto& pt : bad_pts) {
+                pt.struct_size = static_cast<uint32_t>(sizeof(qnc_path_point_2d_t));
+            }
+            bad_pts[0].struct_size = bad_sz;
+            uint64_t p_cnt = 0;
+            double p_len = 0.0;
+            check(qnc_generate_straight_path(0.0, 0.0, 1.0, 0.0, 0.05, 0, 0.0, 0.0,
+                                             bad_pts.data(), bad_pts.size(), &p_cnt, &p_len) ==
+                      static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI generate_straight_path rejects bad out_pts[0].struct_size");
+            check(qnc_generate_catmull_rom_path(cr_wps, 3, 0.05, 1, 0.0, 0.5,
+                                                bad_pts.data(), bad_pts.size(), &p_cnt, &p_len) ==
+                      static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI generate_catmull_rom_path rejects bad out_pts[0].struct_size");
+            check(qnc_bridge_fsm_get_active_path(fsm, bad_pts.data(), bad_pts.size(), &p_cnt, &p_len) ==
+                      static_cast<int32_t>(Status::kInvalidArgument),
+                  "C ABI bridge_fsm_get_active_path rejects bad out_pts[0].struct_size");
+        }
+
         qnc_bridge_fsm_destroy(fsm);
         qnc_obstacle_track_bank_destroy(bank);
         qnc_bridge_detector_destroy(bdet);
         qnc_path_tracker_destroy(trk);
         qnc_leg_odom_destroy(odom);
+    }
+#endif
+}
+
+void test_stage6_detectors_skills_mission_and_abi_v8() {
+    using namespace quad_nav_core;
+
+    // 1. Validate all Stage 6 string helpers and configs
+    check(std::string(obstacle_type_to_string(ObstacleType::kPoleSlalom)) == "l_piles_slalom",
+          "Stage6 obstacle type string");
+    check(std::string(action_gate_label_to_string(ActionGateLabel::kActionCrouch)) == "ACTION_CROUCH",
+          "Stage6 action gate string");
+    check(std::string(mission_failure_attribution_to_string(MissionFailureAttribution::kCapabilityGate)) ==
+              "gait_capability_gap",
+          "Stage6 attribution string");
+
+    // 2. MissionManager airborne e-stop & multi-stage config validation
+    {
+        MissionCourseConfig mcfg{};
+        mcfg.num_stages = 3;
+        mcfg.stages[0].obstacle_type = ObstacleType::kNarrowBridge;
+        mcfg.stages[1].obstacle_type = ObstacleType::kPoleSlalom;
+        mcfg.stages[2].obstacle_type = ObstacleType::kLimitFrame;
+        mcfg.stages[2].capability_enabled = false;
+        mcfg.ramp_fsm.target_type = ObstacleType::kRamp;
+        mcfg.stairs_fsm.target_type = ObstacleType::kStairs;
+        MissionManager mgr;
+        check(mgr.configure(mcfg) == Status::kOk, "Stage6 MissionManager configure ok");
+
+        LegOdomState odom{};
+        odom.initialized = true;
+        odom.health = LegOdomHealth::kAirborne;  // airborne!
+        odom.confidence = 0.0;
+        odom.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
+        const std::array<double, 12> q_stand = {
+            0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44};
+        MissionOutput mout{};
+        for (int k = 0; k < 10; ++k) {
+            check(mgr.step(0.02 * (k + 1), odom, 0.0, q_stand, nullptr, nullptr, mout) == Status::kOk,
+                  "Stage6 MissionManager airborne step ok");
+            check(mout.vx_cmd == 0.0 && mout.vy_cmd == 0.0 && mout.wz_cmd == 0.0,
+                  "Stage6 airborne outputs exact zero velocity immediately");
+        }
+        check(mout.mission_state == MissionState::kSafetyHold, "Stage6 sustained airborne triggers SAFETY_HOLD");
+    }
+
+#ifdef QUAD_NAV_CORE_HAS_C_API
+    // 3. Strict C ABI v8 version, struct_size (0 / wrong), and 9-entry K checks
+    check(quad_nav_abi_version() == 8U, "C ABI version upgraded to 8");
+    check(quad_nav_pole_slalom_detector_config_size() == sizeof(qnc_pole_slalom_detector_config_t),
+          "ABI v8 pole det cfg size");
+    check(quad_nav_pole_slalom_detection_size() == sizeof(qnc_pole_slalom_detection_t),
+          "ABI v8 pole det size");
+    check(quad_nav_ramp_stairs_detector_config_size() == sizeof(qnc_ramp_stairs_detector_config_t),
+          "ABI v8 rs det cfg size");
+    check(quad_nav_rough_pit_detector_config_size() == sizeof(qnc_rough_pit_detector_config_t),
+          "ABI v8 pit det cfg size");
+    check(quad_nav_ext_obstacle_detector_config_size() == sizeof(qnc_ext_obstacle_detector_config_t),
+          "ABI v8 ext det cfg size");
+    check(quad_nav_mission_course_config_size() == sizeof(qnc_mission_course_config_t),
+          "ABI v8 mission cfg size");
+    check(quad_nav_mission_output_size() == sizeof(qnc_mission_output_t),
+          "ABI v8 mission out size");
+    check(quad_nav_mission_stage_log_size() == sizeof(qnc_mission_stage_log_t),
+          "ABI v8 mission log size");
+
+    // Reject struct_size == 0 and wrong struct_size on create & detect/step
+    {
+        qnc_pole_slalom_detector_config_t pcfg{};
+        qnc_default_pole_slalom_detector_config(&pcfg);
+        qnc_pole_slalom_detector_t* pdet = qnc_pole_slalom_detector_create(&pcfg);
+        check(pdet != nullptr, "ABI v8 pole det create ok");
+        pcfg.struct_size = 0;
+        check(qnc_pole_slalom_detector_create(&pcfg) == nullptr, "ABI v8 pole det rejects struct_size=0");
+        pcfg.struct_size = 12;
+        check(qnc_pole_slalom_detector_create(&pcfg) == nullptr, "ABI v8 pole det rejects wrong struct_size");
+
+        float dbuf[16] = {1.0f};
+        uint8_t mbuf[16] = {1};
+        const double K_ok[9] = {2.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.0, 0.0, 1.0};
+        const double K_bad_skew[9] = {2.0, 0.5, 2.0, 0.0, 2.0, 2.0, 0.0, 0.0, 1.0};
+        const double T_id[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        const double q_id[4] = {1.0, 0.0, 0.0, 0.0};
+
+        qnc_pole_slalom_detection_t pdet_out{};
+        pdet_out.struct_size = 0;
+        check(qnc_pole_slalom_detector_detect(
+                  pdet, 0.04, 1, dbuf, mbuf, 4, 4, K_ok, T_id, q_id,
+                  std::numeric_limits<double>::quiet_NaN(), &pdet_out) ==
+                  static_cast<int32_t>(Status::kInvalidArgument),
+              "ABI v8 pole detect rejects out struct_size=0");
+        pdet_out.struct_size = static_cast<uint32_t>(sizeof(qnc_pole_slalom_detection_t));
+        check(qnc_pole_slalom_detector_detect(
+                  pdet, 0.04, 1, dbuf, mbuf, 4, 4, K_bad_skew, T_id, q_id,
+                  std::numeric_limits<double>::quiet_NaN(), &pdet_out) !=
+                  static_cast<int32_t>(Status::kOk),
+              "ABI v8 pole detect rejects nonzero skew in K");
+        qnc_pole_slalom_detector_destroy(pdet);
+
+        qnc_mission_course_config_t mcfg{};
+        qnc_default_mission_course_config(&mcfg);
+        qnc_mission_manager_t* mmgr = qnc_mission_manager_create(&mcfg);
+        check(mmgr != nullptr, "ABI v8 mission manager create ok");
+        mcfg.struct_size = 0;
+        check(qnc_mission_manager_create(&mcfg) == nullptr, "ABI v8 mission manager rejects struct_size=0");
+
+        qnc_leg_odom_state_t ost{};
+        ost.struct_size = static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t));
+        ost.initialized = 1;
+        ost.health = static_cast<int32_t>(LegOdomHealth::kHealthy);
+        ost.confidence = 0.95;
+        ost.quat_odom_body_wxyz[0] = 1.0;
+        const double q12[12] = {0,0.72,-1.44, 0,0.72,-1.44, 0,0.72,-1.44, 0,0.72,-1.44};
+
+        qnc_mission_output_t mout{};
+        mout.struct_size = 0;
+        check(qnc_mission_manager_step(
+                  mmgr, 0.02, &ost, 0.0, q12, 0, 0.0, 0, nullptr, nullptr, 0, 0,
+                  nullptr, nullptr, nullptr, &mout) == static_cast<int32_t>(Status::kInvalidArgument),
+              "ABI v8 mission step rejects out struct_size=0");
+        mout.struct_size = static_cast<uint32_t>(sizeof(qnc_mission_output_t));
+        check(qnc_mission_manager_step(
+                  mmgr, 0.02, &ost, 0.0, q12, 1, 0.02, 1, dbuf, mbuf, 4, 4,
+                  K_bad_skew, T_id, q_id, &mout) != static_cast<int32_t>(Status::kOk),
+              "ABI v8 mission step rejects bad K");
+        qnc_mission_stage_log_t mlog{};
+        mlog.struct_size = 0;
+        check(qnc_mission_manager_get_stage_log(mmgr, 0, &mlog) ==
+                  static_cast<int32_t>(Status::kInvalidArgument),
+              "ABI v8 mission log rejects struct_size=0");
+        mlog.struct_size = static_cast<uint32_t>(sizeof(qnc_mission_stage_log_t));
+        check(qnc_mission_manager_get_stage_log(mmgr, 0, &mlog) == static_cast<int32_t>(Status::kOk),
+              "ABI v8 mission log ok");
+
+        // Carbon Top-5: ActionRequest & ActionFeedback strict struct_size checks + suppress_airborne_estop
+        check(quad_nav_action_request_size() == sizeof(qnc_action_request_t),
+              "ABI v8 action request size");
+        check(quad_nav_action_feedback_size() == sizeof(qnc_action_feedback_t),
+              "ABI v8 action feedback size");
+        qnc_action_request_t areq{};
+        areq.struct_size = 0;
+        check(qnc_mission_manager_get_action_request(mmgr, &areq) ==
+                  static_cast<int32_t>(Status::kInvalidArgument),
+              "ABI v8 action request rejects struct_size=0");
+        areq.struct_size = static_cast<uint32_t>(sizeof(qnc_action_request_t));
+        check(qnc_mission_manager_get_action_request(mmgr, &areq) ==
+                  static_cast<int32_t>(Status::kOk),
+              "ABI v8 action request ok");
+        qnc_action_feedback_t afb{};
+        afb.struct_size = 0;
+        check(qnc_mission_manager_set_action_feedback(mmgr, &afb) ==
+                  static_cast<int32_t>(Status::kInvalidArgument),
+              "ABI v8 action feedback rejects struct_size=0");
+        // Activate stage 0 with one healthy tick before enabling external ActionFeedback
+        check(qnc_mission_manager_step(
+                  mmgr, 0.02, &ost, 0.0, q12, 0, 0.0, 0, nullptr, nullptr, 0, 0,
+                  nullptr, nullptr, nullptr, &mout) == static_cast<int32_t>(Status::kOk),
+              "ABI v8 mission initial healthy step ok");
+        afb.struct_size = static_cast<uint32_t>(sizeof(qnc_action_feedback_t));
+        afb.active = 1;
+        afb.suppress_airborne_estop = 1;
+        check(qnc_mission_manager_set_action_feedback(mmgr, &afb) ==
+                  static_cast<int32_t>(Status::kOk),
+              "ABI v8 action feedback ok");
+        // Verify airborne does NOT trigger SAFETY_HOLD when suppress_airborne_estop is active
+        qnc_leg_odom_state_t o_air = ost;
+        o_air.health = static_cast<int32_t>(LegOdomHealth::kAirborne);
+        o_air.confidence = 0.0;
+        for (int k = 0; k < 12; ++k) {
+            check(qnc_mission_manager_step(
+                      mmgr, 0.04 + 0.02 * k, &o_air, 0.0, q12, 0, 0.0, 0, nullptr, nullptr, 0, 0,
+                      nullptr, nullptr, nullptr, &mout) == static_cast<int32_t>(Status::kOk),
+                  "ABI v8 airborne step with suppress_airborne_estop ok");
+            check(mout.mission_state != static_cast<int32_t>(MissionState::kSafetyHold),
+                  "ABI v8 suppress_airborne_estop prevents SAFETY_HOLD during jump");
+        }
+        for (uint32_t bad_sz : {0U, 1U}) {
+            std::vector<qnc_path_point_2d_t> m_pts(256);
+            for (auto& pt : m_pts) {
+                pt.struct_size = static_cast<uint32_t>(sizeof(qnc_path_point_2d_t));
+            }
+            m_pts[0].struct_size = bad_sz;
+            uint64_t m_cnt = 0;
+            double m_len = 0.0;
+            check(qnc_mission_manager_get_active_path(mmgr, m_pts.data(), m_pts.size(), &m_cnt, &m_len) ==
+                      static_cast<int32_t>(Status::kInvalidArgument),
+                  "ABI v8 mission_manager_get_active_path rejects bad out_pts[0].struct_size");
+        }
+        qnc_mission_manager_destroy(mmgr);
+
+        // Carbon Top-5: ExtObstacleDetector duplicate-frame timestamp gate
+        qnc_ext_obstacle_detector_config_t ecfg{};
+        qnc_default_ext_obstacle_detector_config(&ecfg);
+        ecfg.stone_min_count = 3;
+        ecfg.tire_min_count = 3;
+        qnc_ext_obstacle_detector_t* edet = qnc_ext_obstacle_detector_create(&ecfg);
+        check(edet != nullptr, "ABI v8 ext det create with non-default fields ok");
+        qnc_ext_obstacle_detection_t edet_out{};
+        edet_out.struct_size = static_cast<uint32_t>(sizeof(qnc_ext_obstacle_detection_t));
+        check(qnc_ext_obstacle_detector_detect(
+                  edet, static_cast<int32_t>(ObstacleType::kHighWall),
+                  1.00, 10, dbuf, mbuf, 4, 4, K_ok, T_id, q_id,
+                  std::numeric_limits<double>::quiet_NaN(), &edet_out) ==
+                  static_cast<int32_t>(Status::kOk),
+              "ABI v8 ext det frame 1 ok");
+        check(edet_out.is_duplicate_frame == 0, "ABI v8 ext det frame 1 not duplicate");
+        check(qnc_ext_obstacle_detector_detect(
+                  edet, static_cast<int32_t>(ObstacleType::kHighWall),
+                  1.00, 10, dbuf, mbuf, 4, 4, K_ok, T_id, q_id,
+                  std::numeric_limits<double>::quiet_NaN(), &edet_out) ==
+                  static_cast<int32_t>(Status::kOk),
+              "ABI v8 ext det duplicate frame ok");
+        check(edet_out.is_duplicate_frame == 1, "ABI v8 ext det same timestamp marked duplicate");
+        qnc_ext_obstacle_detector_destroy(edet);
     }
 #endif
 }
@@ -1579,6 +1852,7 @@ int main() {
     test_stage4_bridge_detector_and_track_bank();
     test_stage5_bridge_fsm_and_c_abi_v6();
     test_codex_hardening_regressions();
+    test_stage6_detectors_skills_mission_and_abi_v8();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All quad_nav_core C++ unit tests passed!\n";

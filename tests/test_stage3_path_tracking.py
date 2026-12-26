@@ -373,6 +373,55 @@ def test_stage3_abi_v4_and_safety_protections() -> None:
         assert o_nan_path.tracker_status == TrackerStatus.SAFETY_STOP_INVALID_INPUT
         assert (o_nan_path.vx_cmd, o_nan_path.vy_cmd, o_nan_path.wz_cmd) == (0.0, 0.0, 0.0)
 
+        # Codex Stage 3 final-acceptance regression: non-finite / non-positive total_length & max_abs_curvature
+        valid_pts = (
+            PathPoint2D(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            PathPoint2D(1.0, 0.0, 1.0, 0.0, 0.0, 0.0),
+        )
+        for bad_len, bad_curv in (
+            (float("nan"), 0.0),
+            (float("inf"), 0.0),
+            (0.0, 0.0),
+            (-0.5, 0.0),
+            (1.0, float("nan")),
+            (1.0, -0.1),
+        ):
+            bad_meta_path = Path2D(
+                points=valid_pts,
+                xy=np.array([[0.0, 0.0], [1.0, 0.0]], dtype=np.float64),
+                s=np.array([0.0, 1.0], dtype=np.float64),
+                tangent_yaw=np.zeros(2, dtype=np.float64),
+                heading_yaw=np.zeros(2, dtype=np.float64),
+                curvature=np.zeros(2, dtype=np.float64),
+                total_length=bad_len,
+                max_abs_curvature=bad_curv,
+            )
+            o_bad_meta = tracker.track(good, bad_meta_path, 0.02)
+            assert o_bad_meta.tracker_status == TrackerStatus.SAFETY_STOP_INVALID_INPUT
+            assert (o_bad_meta.vx_cmd, o_bad_meta.vy_cmd, o_bad_meta.wz_cmd) == (0.0, 0.0, 0.0)
+
+        # Codex C ABI regression: all 3 path generators reject out_points[0].struct_size in {0, 1}
+        cap = 128
+        c_scfg = _QncQuinticSCurveConfig()
+        lib.qnc_default_quintic_scurve_config(ctypes.byref(c_scfg))
+        wps_c = (ctypes.c_double * 6)(0.0, 0.0, 0.5, 0.1, 1.0, 0.0)
+        for bad_sz in (0, 1):
+            buf = (_QncPathPoint2D * cap)()
+            for i in range(cap):
+                buf[i].struct_size = ctypes.sizeof(_QncPathPoint2D)
+            buf[0].struct_size = bad_sz
+            cnt = ctypes.c_uint64(0)
+            tlen = ctypes.c_double(0.0)
+            assert lib.qnc_generate_straight_path(
+                0.0, 0.0, 1.0, 0.0, 0.05, 0, 0.0, 0.0, buf, cap, ctypes.byref(cnt), ctypes.byref(tlen)
+            ) != 0
+            assert lib.qnc_generate_quintic_scurve_path(
+                ctypes.byref(c_scfg), buf, cap, ctypes.byref(cnt), ctypes.byref(tlen)
+            ) != 0
+            assert lib.qnc_generate_catmull_rom_path(
+                wps_c, 3, 0.05, 1, 0.0, 0.5, buf, cap, ctypes.byref(cnt), ctypes.byref(tlen)
+            ) != 0
+
         # Type safety: reject raw dict / non-LegOdomState
         with pytest.raises(TypeError):
             tracker.track({"pos_odom": [0, 0, 0]}, path, 0.02)  # type: ignore[arg-type]

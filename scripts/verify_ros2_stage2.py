@@ -12,7 +12,7 @@ ROS 2 Humble 阶段 2 本体里程计节点自环回与边界故障验收脚本�
 4. 异常消息安全拦截（节点存活不崩溃、不污染状态、不泄漏非法输出）：
    - IMU: angular_velocity_covariance[0] = -1.0、linear_acceleration_covariance[0] = -1.0、NaN、负秒/零戳/重复/倒退时间戳；
    - JointState: 缺失关节、重复规范关节、position/velocity 长度不匹配、NaN、负秒/零戳/重复/倒退时间戳；
-   - IMU 与 JointState 时间差超门限（> max_sync_diff_sec=0.025s）不触发伪融合；
+   - IMU 与 JointState 时间差超门限（> max_sync_diff_sec=0.005s）不触发伪融合，丢一拍关节后绝不跨拍错位配对；
 5. 恢复正常同步消息后继续干净输出。
 """
 from __future__ import annotations
@@ -355,6 +355,32 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
             verifier.publish_imu(2, 40_000_000, (0.0, 0.0, wz), acc0)
             assert verifier.wait_for_outputs(2, 40_000_000), "新 IMU 到达后未完成单次配对输出"
             assert len(verifier.odom_by_stamp[(2, 40_000_000)]) == 1
+
+            # 5. Codex Stage 2 5ms sync tolerance check:
+            #    Tick 1 (2.06s): normal synced pair;
+            #    Tick 2 (2.08s): bad JointState (NaN) + valid IMU(2.08s) left unpaired;
+            #    Ticks 2.10s, 2.12s, 2.14s: valid JointState arrives 7ms BEFORE valid IMU of same tick ->
+            #    MUST NOT cross-tick fuse with stale IMU(2.08s) or previous tick (20ms > 5ms tolerance)!
+            verifier.publish_imu(2, 60_000_000, (0.0, 0.0, wz), acc0)
+            verifier.publish_joints(2, 60_000_000, names_rec, q_rec, dq_rec)
+            assert verifier.wait_for_outputs(2, 60_000_000), "2.06s 同步基准拍未正常输出"
+
+            q_bad_tick2 = list(q_rec)
+            q_bad_tick2[0] = float("nan")
+            verifier.publish_joints(2, 80_000_000, names_rec, q_bad_tick2, dq_rec)
+            verifier.publish_imu(2, 80_000_000, (0.0, 0.0, wz), acc0)
+            verifier.spin_wait(0.03)
+            assert (2, 80_000_000) not in verifier.odom_by_stamp, "2.08s 坏 JointState 拍错误触发了输出！"
+
+            for ns_ms in (100_000_000, 120_000_000, 140_000_000):
+                verifier.publish_joints(2, ns_ms, names_rec, q_rec, dq_rec)
+                verifier.spin_wait(0.007)
+                assert (2, ns_ms) not in verifier.odom_by_stamp, (
+                    f"(2,{ns_ms}) JointState 提前 7ms 到达时与上一拍陈旧 IMU 发生了跨拍错位融合！"
+                )
+                verifier.publish_imu(2, ns_ms, (0.0, 0.0, wz), acc0)
+                assert verifier.wait_for_outputs(2, ns_ms), f"(2,{ns_ms}) 同拍 IMU 到达后未恢复正常配对输出"
+                assert len(verifier.odom_by_stamp[(2, ns_ms)]) == 1
 
         return {
             "pos": final_pos,

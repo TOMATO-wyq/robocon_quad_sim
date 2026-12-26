@@ -37,7 +37,7 @@
 
 ## 3. C ABI 与 ROS 2 话题契约
 
-- `QUAD_NAV_CORE_ABI_VERSION` 升级至 **`7U`**（严格校验全部输入/输出结构体 `struct_size == sizeof(*ptr)`，含 `qnc_projection_stats_t`）；
+- `QUAD_NAV_CORE_ABI_VERSION` 当前统一核心库版本已演进至 **`C ABI v8` (`8U`)**（严格校验全部输入/输出结构体 `struct_size == sizeof(*ptr)`，含 `qnc_projection_stats_t` 与 `qnc_path_point_2d_t`）；
 - `leg_odom_node` 严格执行 IMU 与 JointState 单次配对消费（每条样本最多融合一次）及数组等长校验，并同步发布同戳 `/quad_nav/odom_status`（`geometry_msgs/Vector3Stamped`：`vector.x = health`、`vector.y = confidence`、`vector.z = active_stance_legs`）供下游 `path_tracker_node`、`bridge_detector_node`、`bridge_fsm_node` 消费；
 - 全系统 TF 树严格保持单父结构：`odom -> base_link -> base_gravity` 与 `odom -> base_link -> camera_color_optical_frame`。
 

@@ -49,7 +49,7 @@ LegOdomNode::LegOdomNode(const rclcpp::NodeOptions& options)
     publish_tf_ = this->declare_parameter<bool>("publish_tf", true);
     publish_path_ = this->declare_parameter<bool>("publish_path", true);
 
-    max_sync_diff_sec_ = this->declare_parameter<double>("max_sync_diff_sec", 0.025);
+    max_sync_diff_sec_ = this->declare_parameter<double>("max_sync_diff_sec", 0.005);
     if (!std::isfinite(max_sync_diff_sec_) || max_sync_diff_sec_ <= 0.0) {
         throw std::invalid_argument("max_sync_diff_sec must be a finite positive number");
     }
@@ -108,12 +108,21 @@ void LegOdomNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
             "Ignoring non-monotonic or duplicate IMU timestamp.");
         return;
     }
+    has_last_imu_ = true;
+    last_imu_stamp_ns_ = stamp_ns;
+
+    auto purge_stale_joints = [&]() {
+        while (!joint_buffer_.empty() && joint_buffer_.front().stamp_ns < stamp_ns - max_sync_diff_ns_) {
+            joint_buffer_.pop_front();
+        }
+    };
 
     if (!valid_cov3x3(msg->angular_velocity_covariance)) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000,
             "Ignoring IMU with invalid angular_velocity_covariance (cov[0]=%.2f).",
             msg->angular_velocity_covariance[0]);
+        purge_stale_joints();
         return;
     }
     if (!valid_cov3x3(msg->linear_acceleration_covariance)) {
@@ -121,6 +130,7 @@ void LegOdomNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
             this->get_logger(), *this->get_clock(), 1000,
             "Ignoring IMU with invalid linear_acceleration_covariance (cov[0]=%.2f).",
             msg->linear_acceleration_covariance[0]);
+        purge_stale_joints();
         return;
     }
 
@@ -133,6 +143,7 @@ void LegOdomNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
             RCLCPP_WARN_THROTTLE(
                 this->get_logger(), *this->get_clock(), 1000,
                 "Ignoring IMU with non-finite gyro or acceleration values.");
+            purge_stale_joints();
             return;
         }
     }
@@ -143,8 +154,6 @@ void LegOdomNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
     item.gyro_body = gyro;
     item.acc_body = acc;
 
-    has_last_imu_ = true;
-    last_imu_stamp_ns_ = stamp_ns;
     imu_buffer_.push_back(item);
     while (imu_buffer_.size() > kMaxBufferSize) {
         imu_buffer_.pop_front();
@@ -168,16 +177,33 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
             "Ignoring non-monotonic or duplicate JointState timestamp.");
         return;
     }
+    has_last_joints_ = true;
+    last_joints_stamp_ns_ = stamp_ns;
+
+    auto purge_stale_imu = [&]() {
+        while (!imu_buffer_.empty() && imu_buffer_.front().stamp_ns < stamp_ns - max_sync_diff_ns_) {
+            imu_buffer_.pop_front();
+        }
+    };
 
     const std::size_t n_names = msg->name.size();
     if (n_names < quad_nav_core::kNumJoints ||
+        n_names > 64U ||
         msg->position.size() != n_names ||
-        msg->velocity.size() != n_names) {
+        msg->velocity.size() != n_names ||
+        (!msg->effort.empty() && msg->effort.size() != n_names)) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000,
-            "Ignoring malformed JointState (names=%zu, pos=%zu, vel=%zu).",
-            n_names, msg->position.size(), msg->velocity.size());
+            "Ignoring malformed JointState (names=%zu, pos=%zu, vel=%zu, eff=%zu).",
+            n_names, msg->position.size(), msg->velocity.size(), msg->effort.size());
+        purge_stale_imu();
         return;
+    }
+    for (double v : msg->velocity) {
+        if (!std::isfinite(v)) {
+            purge_stale_imu();
+            return;
+        }
     }
 
     // Strict mapping by joint name (handles arbitrary shuffled order!)
@@ -197,6 +223,7 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
                 this->get_logger(), *this->get_clock(), 1000,
                 "Ignoring JointState with duplicate canonical joint '%s'.",
                 msg->name[i].c_str());
+            purge_stale_imu();
             return;
         }
         const double q_val = msg->position[i];
@@ -206,6 +233,7 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
                 this->get_logger(), *this->get_clock(), 1000,
                 "Ignoring JointState with non-finite q/dq for joint '%s'.",
                 msg->name[i].c_str());
+            purge_stale_imu();
             return;
         }
         q_mapped[c_idx] = q_val;
@@ -219,6 +247,7 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
             this->get_logger(), *this->get_clock(), 1000,
             "Ignoring JointState missing canonical joints (%zu/%zu matched).",
             matched, quad_nav_core::kNumJoints);
+        purge_stale_imu();
         return;
     }
 
@@ -228,8 +257,6 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
     item.q = q_mapped;
     item.dq = dq_mapped;
 
-    has_last_joints_ = true;
-    last_joints_stamp_ns_ = stamp_ns;
     joint_buffer_.push_back(item);
     while (joint_buffer_.size() > kMaxBufferSize) {
         joint_buffer_.pop_front();
@@ -306,7 +333,18 @@ void LegOdomNode::try_fuse_latest() {
 void LegOdomNode::publish_outputs(
     const builtin_interfaces::msg::Time& stamp,
     const quad_nav_core::LegOdomState& state) {
-    // 1. /quad_nav/odom
+    // 1a. /quad_nav/odom_status FIRST (exact same stamp as /quad_nav/odom: x=health, y=confidence, z=active_stance_legs)
+    if (odom_status_pub_) {
+        geometry_msgs::msg::Vector3Stamped status_msg;
+        status_msg.header.stamp = stamp;
+        status_msg.header.frame_id = odom_frame_id_;
+        status_msg.vector.x = static_cast<double>(static_cast<int32_t>(state.health));
+        status_msg.vector.y = state.confidence;
+        status_msg.vector.z = static_cast<double>(state.active_stance_legs);
+        odom_status_pub_->publish(status_msg);
+    }
+
+    // 1b. /quad_nav/odom
     nav_msgs::msg::Odometry odom_msg;
     odom_msg.header.stamp = stamp;
     odom_msg.header.frame_id = odom_frame_id_;
@@ -330,17 +368,6 @@ void LegOdomNode::publish_outputs(
     odom_msg.twist.covariance = state.twist_cov_6x6;
 
     odom_pub_->publish(odom_msg);
-
-    // 1b. /quad_nav/odom_status (exact same stamp as /quad_nav/odom: x=health, y=confidence, z=active_stance_legs)
-    if (odom_status_pub_) {
-        geometry_msgs::msg::Vector3Stamped status_msg;
-        status_msg.header.stamp = stamp;
-        status_msg.header.frame_id = odom_frame_id_;
-        status_msg.vector.x = static_cast<double>(static_cast<int32_t>(state.health));
-        status_msg.vector.y = state.confidence;
-        status_msg.vector.z = static_cast<double>(state.active_stance_legs);
-        odom_status_pub_->publish(status_msg);
-    }
 
     // 2. /tf (odom -> base_link)
     if (tf_broadcaster_) {

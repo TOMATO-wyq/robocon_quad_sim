@@ -322,6 +322,10 @@ Status PathTracker::track(
         emit_safety_stop(TrackerStatus::kSafetyStopInvalidInput, out);
         return Status::kNonFiniteValue;
     }
+    if (odom_state.confidence < 0.0 || odom_state.confidence > 1.0) {
+        emit_safety_stop(TrackerStatus::kSafetyStopInvalidInput, out);
+        return Status::kInvalidArgument;
+    }
 
     double roll = 0.0, pitch = 0.0, yaw = 0.0;
     if (!quat_wxyz_to_rpy(odom_state.quat_odom_body_wxyz, roll, pitch, yaw)) {

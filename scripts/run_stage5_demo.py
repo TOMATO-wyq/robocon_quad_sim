@@ -696,6 +696,7 @@ def _plot_stage5_overview(
     speed_bench: dict,
     truth_iso: dict,
     ros2_status: str = "passed",
+    overall_gate_label: str = "ALL GATES PASSED",
 ) -> None:
     """绘制给主人看的高清阶段 5 总览验收图。"""
     fig = plt.figure(figsize=(20, 11.2), facecolor="#0f172a")
@@ -703,7 +704,7 @@ def _plot_stage5_overview(
                   left=0.04, right=0.98, top=0.90, bottom=0.06)
 
     fig.suptitle(
-        "ROBOCON Stage 5 Autonomous Narrow-Bridge Closed-Loop & Blind-Zone Handover Acceptance Overview\n"
+        f"ROBOCON Stage 5 Autonomous Narrow-Bridge Closed-Loop & Blind-Zone Handover [{overall_gate_label}]\n"
         f"Tier-3 (100 Random + Forced Blind Exit): {tier3_metrics.passed_count}/100 Pass | "
         f"Falls={tier3_metrics.fall_count} | FalseSwitch={tier3_metrics.false_switch_count} | "
         f"Rear-Foot P95: Lon={tier3_metrics.lon_p95_cm:.2f}cm(<=5) Lat={tier3_metrics.lat_p95_cm:.2f}cm(<=3) "
@@ -799,24 +800,24 @@ def _plot_stage5_overview(
 
     rng_j = np.random.default_rng(5)
     data_list = [lons, lats, yaws]
+    p95_inc_list = [tier3_metrics.lon_p95_cm, tier3_metrics.lat_p95_cm, tier3_metrics.yaw_p95_deg]
     gates = [THRESH_LON_P95_CM, THRESH_LAT_P95_CM, THRESH_YAW_P95_DEG]
     cols = ["#38bdf8", "#34d399", "#fbbf24"]
     x_pos = [1.0, 2.2, 3.4]
-    for xp, arr, thr, col in zip(x_pos, data_list, gates, cols):
-        if arr.size == 0:
-            continue
-        jit = rng_j.uniform(-0.18, 0.18, size=arr.size)
-        ax_err.scatter(xp + jit, arr, color=col, alpha=0.55, s=16, zorder=3)
-        bp = ax_err.boxplot(
-            [arr], positions=[xp], widths=0.38, patch_artist=True, showfliers=False,
-            medianprops=dict(color="white", lw=1.8),
-            whiskerprops=dict(color="#cbd5e1", lw=1.2),
-            capprops=dict(color="#cbd5e1", lw=1.2),
-        )
-        for p in bp["boxes"]:
-            p.set_facecolor(col); p.set_alpha(0.32); p.set_edgecolor(col)
-        p95 = float(np.percentile(arr, 95))
-        ax_err.scatter([xp], [p95], color="#f43f5e", marker="D", s=52, edgecolors="white", zorder=6)
+    for xp, arr, thr, col, p95_inc in zip(x_pos, data_list, gates, cols, p95_inc_list):
+        if arr.size > 0:
+            jit = rng_j.uniform(-0.18, 0.18, size=arr.size)
+            ax_err.scatter(xp + jit, arr, color=col, alpha=0.55, s=16, zorder=3)
+            bp = ax_err.boxplot(
+                [arr], positions=[xp], widths=0.38, patch_artist=True, showfliers=False,
+                medianprops=dict(color="white", lw=1.8),
+                whiskerprops=dict(color="#cbd5e1", lw=1.2),
+                capprops=dict(color="#cbd5e1", lw=1.2),
+            )
+            for p in bp["boxes"]:
+                p.set_facecolor(col); p.set_alpha(0.32); p.set_edgecolor(col)
+        if math.isfinite(p95_inc):
+            ax_err.scatter([xp], [p95_inc], color="#f43f5e", marker="D", s=52, edgecolors="white", zorder=6)
         ax_err.plot([xp - 0.35, xp + 0.35], [thr, thr], "--", color="#ef4444", lw=2.2, zorder=5)
         ax_err.text(xp, thr + 0.18, f"Gate<={thr:.0f}", color="#fca5a5", fontsize=7.8, ha="center", fontweight="bold")
 
@@ -1078,7 +1079,7 @@ def main() -> int:
     # ROS 2 Stage 5 check
     # =========================================================================
     ros2_skipped = bool(args.skip_ros2)
-    ros2_res = {"status": "skipped", "skipped": True, "passed": False}
+    ros2_res = {"status": "skipped", "skipped": True, "passed": None}
     if not ros2_skipped:
         print("=== [6/6] Running ROS 2 Stage 5 Loopback Verification ===")
         cmd_ros2 = (
@@ -1100,14 +1101,6 @@ def main() -> int:
         print(f"  ROS 2 Stage 5 verifier: status={ros2_res['status']} passed={ros2_res['passed']}")
     ros2_status = ros2_res["status"]
 
-    # Generate overview plot
-    if preview_media is not None:
-        _plot_stage5_overview(
-            overview_path, preview_media,
-            tier1_metrics, tier2_real_metrics, tier3_metrics, tier3_trials,
-            tier4_res, speed_bench, truth_iso, ros2_status=ros2_status,
-        )
-
     # Hard acceptance gates evaluation (ZERO hardcoded PASS!)
     non_ros2_gates = {
         "tier1_flat_low_pass_all": tier1_metrics.passed_count == 10 and tier1_metrics.fall_count == 0,
@@ -1124,8 +1117,28 @@ def main() -> int:
             and tier4_res["unauthorized_entry_count"] == 0
         ),
         "truth_isolation_bit_exact": truth_iso["bit_exact"],
-        "media_generated": overview_path.is_file() and video_path.is_file() and video_path.stat().st_size > 10_000,
+        "media_generated": video_path.is_file() and video_path.stat().st_size > 10_000,
     }
+    non_ros2_passed_pre = all(non_ros2_gates.values())
+    all_passed_pre = bool(non_ros2_passed_pre and (not ros2_skipped) and ros2_res["passed"])
+    if all_passed_pre:
+        overall_label = "ALL GATES PASSED"
+    elif ros2_skipped and non_ros2_passed_pre:
+        overall_label = "DEBUG (ROS2 SKIPPED)"
+    else:
+        overall_label = "FAILED"
+
+    # Generate overview plot
+    if preview_media is not None:
+        _plot_stage5_overview(
+            overview_path, preview_media,
+            tier1_metrics, tier2_real_metrics, tier3_metrics, tier3_trials,
+            tier4_res, speed_bench, truth_iso, ros2_status=ros2_status,
+            overall_gate_label=overall_label,
+        )
+    non_ros2_gates["media_generated"] = (
+        overview_path.is_file() and video_path.is_file() and video_path.stat().st_size > 10_000
+    )
     gates = {
         **non_ros2_gates,
         "ros2_stage5_passed": (None if ros2_skipped else bool(ros2_res["passed"])),
@@ -1169,7 +1182,23 @@ def main() -> int:
             "video_size_mb": round(video_path.stat().st_size / (1024 * 1024), 2) if video_path.is_file() else 0.0,
         },
     }
-    metrics_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    def _sanitize_json(obj):
+        if isinstance(obj, float):
+            return obj if math.isfinite(obj) else None
+        if isinstance(obj, np.floating):
+            v = float(obj)
+            return v if math.isfinite(v) else None
+        if isinstance(obj, np.integer):
+            return int(obj)
+        if isinstance(obj, dict):
+            return {k: _sanitize_json(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [_sanitize_json(v) for v in obj]
+        return obj
+
+    metrics_path.write_text(
+        json.dumps(_sanitize_json(report), indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8"
+    )
 
     print("\n================ STAGE 5 HARD ACCEPTANCE SUMMARY ================")
     for k, v in gates.items():

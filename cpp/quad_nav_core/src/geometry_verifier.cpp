@@ -53,6 +53,52 @@ const char* evidence_status_to_string(EvidenceStatus status) noexcept {
     }
 }
 
+const char* obstacle_type_to_string(ObstacleType type) noexcept {
+    switch (type) {
+        case ObstacleType::kUnknown:
+            return "unknown";
+        case ObstacleType::kNarrowBridge:
+            return "narrow_bridge";
+        case ObstacleType::kPoleSlalom:
+            return "l_piles_slalom";
+        case ObstacleType::kRamp:
+            return "ramp";
+        case ObstacleType::kStairs:
+            return "stairs";
+        case ObstacleType::kRoughPit:
+            return "rough_pit";
+        case ObstacleType::kHighWall:
+            return "high_wall";
+        case ObstacleType::kLimitFrame:
+            return "limit_frame";
+        case ObstacleType::kPlatformGap:
+            return "platform_gap";
+        case ObstacleType::kSteppingStones:
+            return "stepping_stones";
+        case ObstacleType::kTireArray:
+            return "tire_array";
+        default:
+            return "unknown";
+    }
+}
+
+const char* action_gate_label_to_string(ActionGateLabel label) noexcept {
+    switch (label) {
+        case ActionGateLabel::kPassableWalk:
+            return "PASSABLE_WALK";
+        case ActionGateLabel::kActionCrouch:
+            return "ACTION_CROUCH";
+        case ActionGateLabel::kActionJump:
+            return "ACTION_JUMP";
+        case ActionGateLabel::kActionFoothold:
+            return "ACTION_FOOTHOLD";
+        case ActionGateLabel::kHoldUnknown:
+            return "HOLD_UNKNOWN";
+        default:
+            return "HOLD_UNKNOWN";
+    }
+}
+
 Status validate_support_surface_config(const SupportSurfaceConfig& cfg) noexcept {
     if (!std::isfinite(cfg.min_depth_m) || !std::isfinite(cfg.max_depth_m) ||
         !std::isfinite(cfg.foot_support_z_bg_m) || !std::isfinite(cfg.foot_support_window_m) ||

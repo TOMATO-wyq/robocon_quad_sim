@@ -1,0 +1,109 @@
+# ROBOCON 2027 赛前可配置全赛道顺序表 (course.yaml)
+# 严格对齐 Robocon2027.xml 与主人确认的真实赛场拓扑顺序：
+#   stairs (登 platform_08) -> platform_gap (0.36m 沟壑 PRE_STAGE_ALIGN + ACTION_JUMP 门控)
+#   -> 在 platform_09 (0.80x0.80m) 上右转 -90° + max_safe_advance_m=0.15m 防坠崖 -> ramp (20° 下斜坡 ramp_10)
+#   -> rough_pit (L 坑碎石/木块) -> narrow_bridge (独木桥) -> l_piles_slalom (6 根 L 形桩)
+# 支持赛前任意合法顺序重排；所有 transition_hint 均为纯相对拓扑提示，严格零世界真值坐标。
+
+course_name: robocon2027_real_topology
+min_odom_confidence: 0.04
+odom_timeout_s: 0.15
+max_tilt_stop_rad: 0.68
+transition_turn_speed_rad_s: 0.65
+
+stages:
+  - obstacle_type: stairs
+    nominal_length_m: 0.80
+    nominal_width_m: 0.80
+    expect_descending: false
+    capability_enabled: true
+    timeout_s: 30.0
+    post_stage_turn_deg: 0.0
+    transition_hint:
+      transit_fwd_m: 0.0
+      transit_lat_m: 0.0
+      transit_turn_deg: 0.0
+      search_yaw_half_deg: 22.0
+      expect_lock_dist_min_m: 0.45
+      expect_lock_dist_max_m: 3.00
+      max_safe_advance_m: 2.00
+
+  - obstacle_type: platform_gap
+    nominal_length_m: 0.36
+    nominal_width_m: 0.80
+    expect_descending: false
+    capability_enabled: false   # 超出纯速度策略包络：PRE_STAGE_ALIGN 停靠触发线 + ACTION_JUMP 门控交接
+    timeout_s: 25.0
+    post_stage_turn_deg: -90.0  # 到达 platform_09 后正交右转 -90° 对准下斜坡 ramp_10
+    transition_hint:
+      transit_fwd_m: 0.0
+      transit_lat_m: 0.0
+      transit_turn_deg: -90.0
+      search_yaw_half_deg: 18.0
+      expect_lock_dist_min_m: 0.35
+      expect_lock_dist_max_m: 1.60
+      max_safe_advance_m: 0.15  # 0.80x0.80m 高台严格防坠崖受限前探
+
+  - obstacle_type: ramp
+    nominal_length_m: 1.00
+    nominal_width_m: 0.80
+    expect_descending: true     # 主人确认真实方向：沿 20° 斜坡 ramp_10 下坡至平地
+    capability_enabled: true
+    timeout_s: 30.0
+    post_stage_turn_deg: 0.0
+    transition_hint:
+      transit_fwd_m: 0.0
+      transit_lat_m: 0.0
+      transit_turn_deg: 0.0
+      search_yaw_half_deg: 20.0
+      expect_lock_dist_min_m: 0.30
+      expect_lock_dist_max_m: 2.20
+      max_safe_advance_m: 0.15  # 站在 platform_09 高台上未锁下坡前严禁盲进坠崖
+
+  - obstacle_type: rough_pit
+    nominal_length_m: 1.48
+    nominal_width_m: 0.95
+    arm2_length_m: 1.48
+    l_turn_deg: 90.0
+    capability_enabled: true
+    timeout_s: 35.0
+    post_stage_turn_deg: 0.0
+    transition_hint:
+      transit_fwd_m: 0.0
+      transit_lat_m: 0.0
+      transit_turn_deg: 0.0
+      search_yaw_half_deg: 22.0
+      expect_lock_dist_min_m: 0.45
+      expect_lock_dist_max_m: 3.20
+      max_safe_advance_m: 2.00
+
+  - obstacle_type: narrow_bridge
+    nominal_length_m: 3.00
+    nominal_width_m: 0.40
+    capability_enabled: true
+    timeout_s: 35.0
+    post_stage_turn_deg: 0.0
+    transition_hint:
+      transit_fwd_m: 0.0
+      transit_lat_m: 0.0
+      transit_turn_deg: 0.0
+      search_yaw_half_deg: 22.0
+      expect_lock_dist_min_m: 0.45
+      expect_lock_dist_max_m: 3.20
+      max_safe_advance_m: 2.00
+
+  - obstacle_type: l_piles_slalom
+    nominal_length_m: 2.70
+    nominal_width_m: 0.90
+    l_turn_deg: 90.0
+    capability_enabled: true
+    timeout_s: 45.0
+    post_stage_turn_deg: 0.0
+    transition_hint:
+      transit_fwd_m: 0.0
+      transit_lat_m: 0.0
+      transit_turn_deg: 0.0
+      search_yaw_half_deg: 22.0
+      expect_lock_dist_min_m: 0.45
+      expect_lock_dist_max_m: 3.20
+      max_safe_advance_m: 2.00

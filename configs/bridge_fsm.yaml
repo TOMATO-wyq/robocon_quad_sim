@@ -14,6 +14,7 @@ fsm:
   align_lat_tol_m: 0.015
   align_yaw_tol_rad: 0.030
   align_speed_m_s: 0.34
+  max_align_time_s: 8.0
   cross_speed_m_s: 0.43
   verify_speed_m_s: 0.24
   exit_clear_target_extra_m: 0.36

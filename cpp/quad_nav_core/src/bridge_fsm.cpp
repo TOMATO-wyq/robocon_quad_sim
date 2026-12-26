@@ -113,6 +113,7 @@ Status validate_bridge_fsm_config(const BridgeFsmConfig& cfg) noexcept {
         !finite_pos(cfg.align_lat_tol_m) ||
         !finite_pos(cfg.align_yaw_tol_rad) ||
         !finite_pos(cfg.align_speed_m_s) ||
+        !finite_pos(cfg.max_align_time_s) ||
         !finite_pos(cfg.cross_speed_m_s) ||
         !finite_pos(cfg.verify_speed_m_s) ||
         !finite_pos(cfg.exit_clear_target_extra_m) ||
@@ -578,12 +579,15 @@ void BridgeSkillFSM::reset() noexcept {
     early_vision_loss_count_ = 0;
     reacquire_attempts_ = 0;
 
+    has_align_start_time_ = false;
+    align_start_time_s_ = 0.0;
     blind_mode_active_ = false;
     blind_start_time_s_ = 0.0;
     blind_accum_dist_m_ = 0.0;
     has_prev_odom_xy_ = false;
     prev_odom_x_ = 0.0;
     prev_odom_y_ = 0.0;
+    low_conf_align_ticks_ = 0;
     low_conf_cross_ticks_ = 0;
 
     verify_settled_ticks_ = 0;
@@ -943,7 +947,10 @@ Status BridgeSkillFSM::step(
         !std::isfinite(odom_state.pos_odom[0]) || !std::isfinite(odom_state.pos_odom[1]) ||
         !std::isfinite(odom_state.pos_odom[2]) ||
         !std::isfinite(odom_state.vel_odom[0]) || !std::isfinite(odom_state.vel_odom[1]) ||
+        !std::isfinite(odom_state.vel_odom[2]) ||
         !std::isfinite(odom_state.vel_body[0]) || !std::isfinite(odom_state.vel_body[1]) ||
+        !std::isfinite(odom_state.vel_body[2]) ||
+        !std::isfinite(odom_state.ang_vel_body[0]) || !std::isfinite(odom_state.ang_vel_body[1]) ||
         !std::isfinite(odom_state.ang_vel_body[2])) {
         enter_hold(BridgeHoldReason::kInvalidInput, out);
         return Status::kNonFiniteValue;
@@ -954,7 +961,26 @@ Status BridgeSkillFSM::step(
             return Status::kNonFiniteValue;
         }
     }
-    if (odom_state.pose_cov_6x6[0] < 0.0 || odom_state.pose_cov_6x6[7] < 0.0 ||
+    for (double c : odom_state.twist_cov_6x6) {
+        if (!std::isfinite(c)) {
+            enter_hold(BridgeHoldReason::kInvalidInput, out);
+            return Status::kNonFiniteValue;
+        }
+    }
+    if (deck_obs_opt != nullptr && deck_obs_opt->valid_frame && deck_obs_opt->deck_visible) {
+        if (!std::isfinite(deck_obs_opt->deck_yaw_bg_rad) ||
+            !std::isfinite(deck_obs_opt->lateral_center_bg_m) ||
+            !std::isfinite(deck_obs_opt->measured_width_m) ||
+            (deck_obs_opt->exit_edge_visible &&
+             (!std::isfinite(deck_obs_opt->exit_pos_bg[0]) ||
+              !std::isfinite(deck_obs_opt->exit_pos_bg[1]) ||
+              !std::isfinite(deck_obs_opt->exit_pos_bg[2])))) {
+            enter_hold(BridgeHoldReason::kInvalidInput, out);
+            return Status::kNonFiniteValue;
+        }
+    }
+    if (odom_state.confidence < 0.0 || odom_state.confidence > 1.0 ||
+        odom_state.pose_cov_6x6[0] < 0.0 || odom_state.pose_cov_6x6[7] < 0.0 ||
         odom_state.pose_cov_6x6[35] < 0.0) {
         enter_hold(BridgeHoldReason::kInvalidInput, out);
         return Status::kInvalidArgument;
@@ -1039,6 +1065,17 @@ Status BridgeSkillFSM::step(
         }
     }
 
+    // Global true-airborne / collapsed-confidence 1-tick immediate HOLD across ALL active states
+    // (SEARCH / REACQUIRE / LOCK / ALIGN / CROSS / VERIFY).
+    // True suspension drops confidence to ~0.05 (<= 0.06 in leg_odom & Carbon repro tests),
+    // whereas 0.10 m bridge step-up/step-down flight (~4-5 ticks, sqrt(2*0.10/g)=0.143s) bottoms around ~0.064-0.119.
+    if ((odom_state.health == LegOdomHealth::kAirborne && odom_state.confidence <= 0.06) ||
+        odom_state.confidence <= 0.06) {
+        enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+        populate_common_output(odom_state, x_h, y_h, yaw_h, out);
+        return Status::kOk;
+    }
+
     // Helper: check whether Stage 4 track carries a fresh locked bridge pose
     const bool track_locked_valid =
         (track_opt != nullptr) &&
@@ -1051,6 +1088,24 @@ Status BridgeSkillFSM::step(
 
     // 5. State transitions & execution
     if (state_ == BridgeFsmState::kSearch || state_ == BridgeFsmState::kReacquire) {
+        // Immediate 1-tick HOLD if confidence collapsed <= 0.10; tolerate brief 1-3 tick trot flight
+        // (PathTracker outputs zero velocity on airborne/low-conf ticks), HOLD if sustained >= 4 ticks.
+        if (odom_state.confidence <= 0.10) {
+            enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+            populate_common_output(odom_state, x_h, y_h, yaw_h, out);
+            return Status::kOk;
+        }
+        if (odom_state.health == LegOdomHealth::kAirborne ||
+            odom_state.confidence < cfg_.min_odom_confidence_align) {
+            ++low_conf_align_ticks_;
+            if (low_conf_align_ticks_ >= 4) {
+                enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+                populate_common_output(odom_state, x_h, y_h, yaw_h, out);
+                return Status::kOk;
+            }
+        } else {
+            low_conf_align_ticks_ = 0;
+        }
         if (!has_search_origin_) {
             has_search_origin_ = true;
             search_origin_x_ = rx;
@@ -1144,17 +1199,46 @@ Status BridgeSkillFSM::step(
     }
 
     if (state_ == BridgeFsmState::kLock) {
+        if (odom_state.confidence <= 0.10) {
+            enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+            populate_common_output(odom_state, x_h, y_h, yaw_h, out);
+            return Status::kOk;
+        }
         state_ = BridgeFsmState::kAlign;
+        has_align_start_time_ = true;
+        align_start_time_s_ = sim_time_s;
     }
 
     if (state_ == BridgeFsmState::kAlign) {
         project_robot_into_h(rx, ry, yaw, x_h, y_h, yaw_h);
         const double dist_to_entrance = -x_h;
+        if (!has_align_start_time_) {
+            has_align_start_time_ = true;
+            align_start_time_s_ = sim_time_s;
+        }
 
-        // Check odom confidence strictly during ALIGN
+        // Immediate HOLD on collapsed confidence <= 0.10; tolerate brief 1-3 tick trot flight
+        // (while commanding zero velocity on those ticks), HOLD if sustained >= 4 ticks.
+        if (odom_state.confidence <= 0.10) {
+            enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+            populate_common_output(odom_state, x_h, y_h, yaw_h, out);
+            return Status::kOk;
+        }
         if (odom_state.confidence < cfg_.min_odom_confidence_align ||
             odom_state.health == LegOdomHealth::kAirborne) {
-            enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+            ++low_conf_align_ticks_;
+            if (low_conf_align_ticks_ >= 4) {
+                enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+                populate_common_output(odom_state, x_h, y_h, yaw_h, out);
+                return Status::kOk;
+            }
+        } else {
+            low_conf_align_ticks_ = 0;
+        }
+
+        // Bounded ALIGN timeout prevents infinite stuck-at-standoff trim loop
+        if ((sim_time_s - align_start_time_s_) > cfg_.max_align_time_s) {
+            enter_hold(BridgeHoldReason::kClearanceMarginInsufficient, out);
             populate_common_output(odom_state, x_h, y_h, yaw_h, out);
             return Status::kOk;
         }
@@ -1261,7 +1345,7 @@ Status BridgeSkillFSM::step(
                 (out.clearance_available_m <= cfg_.tracking_margin_m + cfg_.min_clearance_margin_m) ||
                 (out.brake_dist_m > bridge_length_m_) ||
                 (bridge_length_m_ < cfg_.min_support_runway_m);
-            if (structural_fail || dist_to_entrance <= cfg_.min_pre_entry_standoff_m) {
+            if (structural_fail || (low_conf_align_ticks_ == 0 && dist_to_entrance <= cfg_.min_pre_entry_standoff_m)) {
                 // At minimum standoff before P2: if still failing clearance gate, NEVER enter bridge!
                 if (!out.clearance_gate_passed) {
                     const BridgeHoldReason r = (out.brake_dist_m > bridge_length_m_ ||
@@ -1272,6 +1356,14 @@ Status BridgeSkillFSM::step(
                     populate_common_output(odom_state, x_h, y_h, yaw_h, out);
                     return Status::kOk;
                 }
+            }
+
+            if (low_conf_align_ticks_ > 0) {
+                out.vx_cmd = 0.0;
+                out.vy_cmd = 0.0;
+                out.wz_cmd = 0.0;
+                populate_common_output(odom_state, x_h, y_h, yaw_h, out);
+                return Status::kOk;
             }
 
             // Precision lateral & yaw trim right in front of P2 before crossing
@@ -1319,8 +1411,9 @@ Status BridgeSkillFSM::step(
     if (state_ == BridgeFsmState::kCross || state_ == BridgeFsmState::kVerify) {
         project_robot_into_h(rx, ry, yaw, x_h, y_h, yaw_h);
 
-        // Tolerate brief 1-2 tick confidence dips on 0.10 m step-up / step-down,
-        // but trigger HOLD if low confidence persists beyond max_low_conf_cross_ticks!
+        // Note: true airborne (health == kAirborne && confidence <= 0.10) already triggered
+        // 1-tick immediate HOLD above. Brief 1-3 tick 0.10 m step-up/step-down flight phases
+        // retain confidence ~0.119-0.391 (> 0.10) and are bounded by max_low_conf_cross_ticks.
         if (odom_state.confidence < cfg_.min_odom_confidence_cross ||
             odom_state.health == LegOdomHealth::kAirborne) {
             ++low_conf_cross_ticks_;
@@ -1342,6 +1435,8 @@ Status BridgeSkillFSM::step(
                 got_useful_cross_vision = true;
 
                 // Refresh blind-zone anchor since vision is actively observing the deck ahead
+                has_align_start_time_ = false;
+                align_start_time_s_ = 0.0;
                 blind_mode_active_ = false;
                 blind_accum_dist_m_ = 0.0;
                 has_last_valid_vis_time_ = true;
@@ -1431,6 +1526,8 @@ Status BridgeSkillFSM::step(
                        track_opt->length_m > 0.30) {
                 // Option B: Stage 4 track reports locked exit length (e.g. ROS 2 node without raw depth)
                 got_useful_cross_vision = true;
+                has_align_start_time_ = false;
+                align_start_time_s_ = 0.0;
                 blind_mode_active_ = false;
                 blind_accum_dist_m_ = 0.0;
                 has_last_valid_vis_time_ = true;

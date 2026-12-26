@@ -29,7 +29,7 @@ from .core_bindings import (
     _check_status,
     get_core_lib,
 )
-from .path import Path2D, PathPoint2D
+from .path import Path2D, PathPoint2D, _alloc_c_path_buffer, _c_buffer_to_path2d
 from .track import BridgeTrackState, _fill_full_c_odom_state
 from .tracker import PathTrackerConfig, TrackerOutput, TrackerStatus, _to_c_tracker_config
 from .types import DepthFrame, ImuSample, LegOdomState, VelocityCmd, make_readonly_copy
@@ -74,6 +74,7 @@ class BridgeFsmConfig:
     align_lat_tol_m: float = 0.015
     align_yaw_tol_rad: float = 0.030
     align_speed_m_s: float = 0.34
+    max_align_time_s: float = 8.0
     cross_speed_m_s: float = 0.43
     verify_speed_m_s: float = 0.24
     exit_clear_target_extra_m: float = 0.36
@@ -568,24 +569,12 @@ class CppBridgeSkillFSM:
         n = int(n_c.value)
         if n < 2:
             return None
-        buf = (_QncPathPoint2D * n)()
+        buf = _alloc_c_path_buffer(n)
         rc = self._lib.qnc_bridge_fsm_get_active_path(
             self._handle, buf, n, ctypes.byref(n_c), ctypes.byref(tot_c)
         )
         _check_status(self._lib, rc, "BridgeSkillFSM.get_active_path(copy)")
-        pts = tuple(
-            PathPoint2D(
-                x=float(buf[i].x),
-                y=float(buf[i].y),
-                s=float(buf[i].s),
-                tangent_yaw=float(buf[i].tangent_yaw),
-                heading_yaw=float(buf[i].heading_yaw),
-                curvature=float(buf[i].curvature),
-            )
-            for i in range(n)
-        )
-        max_k = max((abs(p.curvature) for p in pts), default=0.0)
-        return Path2D(points=pts, total_length=float(tot_c.value), max_abs_curvature=max_k)
+        return _c_buffer_to_path2d(buf, n, float(tot_c.value))
 
     def close(self) -> None:
         if getattr(self, "_handle", None):

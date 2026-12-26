@@ -53,8 +53,8 @@ private:
     std::string base_frame_id_;
     bool publish_tf_ = true;
     bool publish_path_ = true;
-    double max_sync_diff_sec_ = 0.025;
-    int64_t max_sync_diff_ns_ = 25000000LL;
+    double max_sync_diff_sec_ = 0.005;
+    int64_t max_sync_diff_ns_ = 5000000LL;
     std::size_t max_path_poses_ = 2000;
 
     std::unordered_map<std::string, std::size_t> canonical_joint_index_;

@@ -143,6 +143,7 @@ class Stage4LoopbackVerifier(Node):
         self.info_pub = self.create_publisher(CameraInfo, "/camera/depth/camera_info", reliable_qos)
         self.imu_pub = self.create_publisher(Imu, "/imu/data", qos_profile_sensor_data)
         self.odom_pub = self.create_publisher(Odometry, "/quad_nav/odom", reliable_qos)
+        self.odom_status_pub = self.create_publisher(Vector3Stamped, "/quad_nav/odom_status", reliable_qos)
         self.depth_pub = self.create_publisher(Image, "/camera/depth/image_rect_raw", qos_profile_sensor_data)
 
         self.markers: list[MarkerArray] = []
@@ -185,7 +186,37 @@ class Stage4LoopbackVerifier(Node):
         msg.orientation_covariance = [0.01, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.01]
         self.imu_pub.publish(msg)
 
-    def publish_odom(self, t_s: float, x: float, y: float, yaw: float, *, sec_override: int | None = None) -> None:
+    def publish_odom_status(
+        self,
+        t_s: float,
+        *,
+        health: int = 1,
+        confidence: float = 0.95,
+        stance_legs: int = 4,
+        sec_override: int | None = None,
+    ) -> None:
+        sec, nsec = _sec_to_stamp(t_s)
+        msg = Vector3Stamped()
+        msg.header.stamp.sec = sec if sec_override is None else sec_override
+        msg.header.stamp.nanosec = nsec
+        msg.header.frame_id = "odom"
+        msg.vector.x = float(health)
+        msg.vector.y = float(confidence)
+        msg.vector.z = float(stance_legs)
+        self.odom_status_pub.publish(msg)
+
+    def publish_odom(
+        self,
+        t_s: float,
+        x: float,
+        y: float,
+        yaw: float,
+        *,
+        sec_override: int | None = None,
+        with_status: bool = True,
+    ) -> None:
+        if with_status and sec_override is None:
+            self.publish_odom_status(t_s, health=1, confidence=0.95, stance_legs=4)
         sec, nsec = _sec_to_stamp(t_s)
         msg = Odometry()
         msg.header.stamp.sec = sec if sec_override is None else sec_override
@@ -273,6 +304,7 @@ def main() -> int:
                 verifier.info_pub.get_subscription_count() >= 1
                 and verifier.imu_pub.get_subscription_count() >= 1
                 and verifier.odom_pub.get_subscription_count() >= 1
+                and verifier.odom_status_pub.get_subscription_count() >= 1
                 and verifier.depth_pub.get_subscription_count() >= 1
                 and verifier.count_publishers("/quad_nav/bridge_markers") >= 1
                 and verifier.count_publishers("/quad_nav/bridge_track") >= 1
@@ -505,6 +537,74 @@ def main() -> int:
             tf_checker.destroy_node()
             _terminate_process_group(odom_proc)
             _terminate_process_group(pc_proc)
+
+        # 6. Codex Stage 4 exact-stamp odom + odom_status two-topic pairing regression on a fresh detector node:
+        #    3 valid frames (conf=0.95) -> 3 votes (unlocked);
+        #    4th & 5th frames sent in exact race order: odom(t) -> 23ms -> odom_status(t, NaN or 0.0) -> depth(t)
+        #    MUST NEVER enter OdomHistoryBuffer with fake 0.95, MUST NOT gain a 4th vote, and MUST NOT lock!
+        _terminate_process_group(node_proc)
+        det_proc2 = subprocess.Popen(
+            ["ros2", "run", "quad_nav_ros2", "bridge_detector_node"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            t_w2 = time.monotonic()
+            while time.monotonic() - t_w2 < 6.0:
+                rclpy.spin_once(verifier, timeout_sec=0.01)
+                if (
+                    verifier.info_pub.get_subscription_count() >= 1
+                    and verifier.imu_pub.get_subscription_count() >= 1
+                    and verifier.odom_pub.get_subscription_count() >= 1
+                    and verifier.odom_status_pub.get_subscription_count() >= 1
+                    and verifier.depth_pub.get_subscription_count() >= 1
+                    and verifier.count_publishers("/quad_nav/bridge_status") >= 1
+                ):
+                    break
+            assert verifier.odom_status_pub.get_subscription_count() >= 1, "fresh detector odom_status 订阅未建立"
+            verifier.statuses.clear()
+            verifier.tracks.clear()
+            verifier.markers.clear()
+            verifier.publish_camera_info()
+            verifier.spin_wait(0.06)
+
+            d_race = _render_synth_depth([(1.50 + 1.50, 0.0, -0.203, 1.50, 0.20, 0.0)])
+            t_race = 30.0
+            for _ in range(3):
+                t_race += 0.04
+                verifier.publish_imu(t_race)
+                verifier.publish_odom(t_race, 0.0, 0.0, 0.0, with_status=True)
+                verifier.spin_wait(0.01)
+                verifier.publish_depth(t_race, d_race)
+                verifier.spin_wait(0.04)
+            assert len(verifier.statuses) == 3, f"前 3 帧状态数异常: {len(verifier.statuses)}"
+            assert verifier.statuses[-1]["consistent_votes"] == 3 and not verifier.statuses[-1]["is_locked"], (
+                f"前 3 帧票数异常: {verifier.statuses[-1]}"
+            )
+            assert len(verifier.tracks) == 0
+
+            # Frame 4 (odom -> 23ms -> odom_status(conf=NaN) -> depth) & Frame 5 (odom -> 23ms -> odom_status(conf=0.0) -> depth)
+            for bad_conf in (float("nan"), 0.0):
+                t_race += 0.04
+                verifier.publish_imu(t_race)
+                verifier.publish_odom(t_race, 0.0, 0.0, 0.0, with_status=False)
+                verifier.spin_wait(0.023)
+                verifier.publish_odom_status(t_race, health=1, confidence=bad_conf, stance_legs=0)
+                verifier.spin_wait(0.005)
+                verifier.publish_depth(t_race, d_race)
+                verifier.spin_wait(0.04)
+                assert len(verifier.tracks) == 0, f"迟到非法 odom_status(conf={bad_conf}) 第 4/5 帧违规锁点！"
+                assert not any(s["is_locked"] for s in verifier.statuses), (
+                    f"迟到非法 odom_status(conf={bad_conf}) 触发了误锁: {verifier.statuses[-1]}"
+                )
+                assert verifier.statuses[-1]["consistent_votes"] <= 3, (
+                    f"迟到非法 odom_status(conf={bad_conf}) 违规获得了第 4 票: {verifier.statuses[-1]}"
+                )
+            assert det_proc2.poll() is None, "fresh bridge_detector_node 意外退出"
+        finally:
+            _terminate_process_group(det_proc2)
 
         print(
             f"[PASS] ROS 2 Humble bridge_detector_node + TF tree (odom->base_link->base_gravity 25/25) passed | "

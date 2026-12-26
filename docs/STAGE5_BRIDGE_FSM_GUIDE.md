@@ -1,7 +1,7 @@
 # ROBOCON 四足视觉导航 · 阶段 5 单关自主闭环 FSM 与近距盲区接力指南
 
 ## 1. 架构概览（纯 C++17 单源码双薄适配）
-阶段 5 在 `cpp/quad_nav_core/` 新增纯 C++17 + Eigen 单关独木桥有限状态机 `BridgeSkillFSM`（`bridge_fsm.hpp/cpp`）及桥上远边/出口视觉观测器 `observe_bridge_deck_ahead`，C ABI 升级至 **v6**（全部结构体均做 `struct_size` 严格校验），同时被 Python 锁步封装（`quad_nav/fsm.py`、`quad_nav/skills/bridge.py`）与 ROS 2 Humble 节点 `quad_nav_ros2/bridge_fsm_node` 直接复用：
+阶段 5 在 `cpp/quad_nav_core/` 新增纯 C++17 + Eigen 单关独木桥有限状态机 `BridgeSkillFSM`（`bridge_fsm.hpp/cpp`）及桥上远边/出口视觉观测器 `observe_bridge_deck_ahead`（阶段 5 引入于 v6，当前统一核心库已演进至 **C ABI v8** / `QUAD_NAV_CORE_ABI_VERSION = 8U`，全部输入/输出结构体均做 `struct_size == sizeof(*ptr)` 严格校验），同时被 Python 锁步封装（`quad_nav/fsm.py`、`quad_nav/skills/bridge.py`）与 ROS 2 Humble 节点 `quad_nav_ros2/bridge_fsm_node` 直接复用：
 
 1. **完整状态机**：`SEARCH → LOCK → ALIGN → CROSS → VERIFY → NEXT`，异常安全分支 `HOLD` / `REACQUIRE`。
 2. **入口前动态净空放行门控**（进入 `CROSS` 前强制校验）：

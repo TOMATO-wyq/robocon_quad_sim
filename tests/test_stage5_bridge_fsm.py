@@ -87,6 +87,7 @@ def _make_odom(
     var_xy: float = 1e-4,
     var_yaw: float = 1e-4,
     health: LegOdomHealth = LegOdomHealth.HEALTHY,
+    active_stance_legs: int = 4,
 ) -> LegOdomState:
     cov = np.zeros((6, 6), dtype=np.float64)
     cov[0, 0] = var_xy
@@ -108,7 +109,7 @@ def _make_odom(
         pose_cov_6x6=cov,
         twist_cov_6x6=np.eye(6, dtype=np.float64) * 1e-4,
         stance_prob=np.ones(4, dtype=np.float64),
-        active_stance_legs=4,
+        active_stance_legs=int(active_stance_legs),
         zupt_active=False,
     )
 
@@ -180,7 +181,7 @@ def _make_all_nan_depth(frame: DepthFrame) -> DepthFrame:
 def test_stage5_abi_v6_and_yaml_config() -> None:
     """校验 C ABI v6 与全部阶段 5 新增结构体 struct_size，以及 bridge_fsm.yaml 加载。"""
     lib = get_core_lib()
-    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 7
+    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION and EXPECTED_ABI_VERSION >= 7
     assert int(lib.quad_nav_bridge_fsm_config_size()) == ctypes.sizeof(_QncBridgeFsmConfig)
     assert int(lib.quad_nav_bridge_deck_obs_size()) == ctypes.sizeof(_QncBridgeDeckObs)
     assert int(lib.quad_nav_bridge_fsm_output_size()) == ctypes.sizeof(_QncBridgeFsmOutput)
@@ -510,3 +511,151 @@ def test_stage5_tier1_flat_low_edge_and_real_bridge_crossing() -> None:
         skill.close()
     finally:
         r_br.close()
+
+
+def test_stage5_carbon_pre_acceptance_regressions() -> None:
+    """
+    Carbon 阶段 5 预验收回归单测：
+    1. CppBridgeSkillFSM.get_active_path() 在 SEARCH / ALIGN / CROSS 正常返回有效 Path2D；
+    2. SEARCH 与 CROSS 下注入 AIRBORNE (conf=0.05, stance=0) 均第 1 拍立即 HOLD + (0,0,0)；
+    3. ALIGN 停驻线外大偏置 (dist=0.32m, y=0.14m) 超过 max_align_time_s (8s) 触发 HOLD；
+    4. 非有限 vel_odom[2]/vel_body[2]/ang_vel_body[0]/twist_cov/deck_obs 严格报错并 HOLD。
+    """
+    from quad_nav import BridgeDeckAheadObs, LegOdomHealth, Path2D
+
+    cfg = BridgeFsmConfig()
+    fsm = CppBridgeSkillFSM(cfg)
+    try:
+        # 1. get_active_path() in SEARCH, ALIGN, CROSS
+        out_s = fsm.step(sim_time_s=0.02, odom_state=_make_odom(0.02, 0.0, 0.0), q_joints=STAND_Q,
+                         has_new_vision_frame=True, vision_frame_valid=True)
+        assert out_s.state == BridgeFsmState.SEARCH
+        p_s = fsm.get_active_path()
+        assert isinstance(p_s, Path2D) and len(p_s.points) >= 2 and p_s.xy.shape == (len(p_s.points), 2)
+
+        tr = _make_locked_track(0.06, 1.50, 0.0, width_m=0.40, length_known=True, length_m=1.50)
+        fsm.step(sim_time_s=0.06, odom_state=_make_odom(0.06, 0.0, 0.0), q_joints=STAND_Q,
+                 track=tr, has_new_vision_frame=True, vision_frame_valid=True)
+        out_a = fsm.step(sim_time_s=0.08, odom_state=_make_odom(0.08, 0.20, 0.05), q_joints=STAND_Q,
+                         track=tr, has_new_vision_frame=True, vision_frame_valid=True)
+        assert out_a.state == BridgeFsmState.ALIGN
+        p_a = fsm.get_active_path()
+        assert isinstance(p_a, Path2D) and len(p_a.points) >= 2 and p_a.total_length > 0.1
+
+        out_c = fsm.step(sim_time_s=0.10, odom_state=_make_odom(0.10, 1.08, 0.0), q_joints=STAND_Q,
+                         track=tr, has_new_vision_frame=True, vision_frame_valid=True)
+        assert out_c.state == BridgeFsmState.CROSS
+        p_c = fsm.get_active_path()
+        assert isinstance(p_c, Path2D) and len(p_c.points) >= 2 and p_c.total_length > 0.5
+
+        # 2A. 1-tick immediate AIRBORNE HOLD in SEARCH
+        fsm.reset()
+        o_air = _make_odom(1.0, 0.0, 0.0, conf=0.05, health=LegOdomHealth.AIRBORNE, active_stance_legs=0)
+        out_air_s = fsm.step(sim_time_s=1.0, odom_state=o_air, q_joints=STAND_Q,
+                             has_new_vision_frame=True, vision_frame_valid=True)
+        assert out_air_s.state == BridgeFsmState.HOLD
+        assert out_air_s.hold_reason == BridgeHoldReason.ODOM_LOW_CONFIDENCE
+        assert out_air_s.vx_cmd == 0.0 and out_air_s.vy_cmd == 0.0 and out_air_s.wz_cmd == 0.0
+
+        # 2B. 1-tick immediate AIRBORNE HOLD in ALIGN (conf=0.05) + 1-tick trot flight tolerance (conf=0.429)
+        fsm.reset()
+        tr_al = _make_locked_track(1.5, 1.50, 0.0, width_m=0.40, length_known=True, length_m=1.50)
+        fsm.step(sim_time_s=1.5, odom_state=_make_odom(1.5, 0.0, 0.0), q_joints=STAND_Q,
+                 track=tr_al, has_new_vision_frame=True, vision_frame_valid=True)
+        out_al_trot = fsm.step(
+            sim_time_s=1.52,
+            odom_state=_make_odom(1.52, 0.10, 0.02, conf=0.429, health=LegOdomHealth.AIRBORNE, active_stance_legs=0),
+            q_joints=STAND_Q, track=tr_al, has_new_vision_frame=False, vision_frame_valid=True,
+        )
+        assert out_al_trot.state == BridgeFsmState.ALIGN
+        assert out_al_trot.vx_cmd == 0.0 and out_al_trot.vy_cmd == 0.0 and out_al_trot.wz_cmd == 0.0
+        out_air_al = fsm.step(
+            sim_time_s=1.54,
+            odom_state=_make_odom(1.54, 0.10, 0.02, conf=0.05, health=LegOdomHealth.AIRBORNE, active_stance_legs=0),
+            q_joints=STAND_Q, track=tr_al, has_new_vision_frame=True, vision_frame_valid=True,
+        )
+        assert out_air_al.state == BridgeFsmState.HOLD
+        assert out_air_al.hold_reason == BridgeHoldReason.ODOM_LOW_CONFIDENCE
+        assert out_air_al.vx_cmd == 0.0 and out_air_al.vy_cmd == 0.0 and out_air_al.wz_cmd == 0.0
+
+        # 2C. 1-tick immediate AIRBORNE HOLD in CROSS (conf=0.05, stance=0) + 3-tick step-up flight tolerance
+        fsm.reset()
+        tr2 = _make_locked_track(2.0, 1.30, 0.0, width_m=0.40, length_known=True, length_m=1.50)
+        fsm.step(sim_time_s=2.0, odom_state=_make_odom(2.0, 0.88, 0.0), q_joints=STAND_Q,
+                 track=tr2, has_new_vision_frame=True, vision_frame_valid=True)
+        out_c2 = fsm.step(sim_time_s=2.02, odom_state=_make_odom(2.02, 0.88, 0.0), q_joints=STAND_Q,
+                          track=tr2, has_new_vision_frame=True, vision_frame_valid=True)
+        assert out_c2.state == BridgeFsmState.CROSS
+        for idx_dip, c_dip in enumerate((0.391, 0.204, 0.119)):
+            out_dip = fsm.step(
+                sim_time_s=2.04 + 0.02 * idx_dip,
+                odom_state=_make_odom(
+                    2.04 + 0.02 * idx_dip, 0.95, 0.0, conf=c_dip, health=LegOdomHealth.AIRBORNE, active_stance_legs=0
+                ),
+                q_joints=STAND_Q, track=tr2, has_new_vision_frame=False, vision_frame_valid=True,
+            )
+            assert out_dip.state == BridgeFsmState.CROSS
+        o_air_c = _make_odom(2.10, 1.0, 0.0, conf=0.05, health=LegOdomHealth.AIRBORNE, active_stance_legs=0)
+        out_air_c = fsm.step(sim_time_s=2.10, odom_state=o_air_c, q_joints=STAND_Q,
+                             track=tr2, has_new_vision_frame=True, vision_frame_valid=True)
+        assert out_air_c.state == BridgeFsmState.HOLD
+        assert out_air_c.hold_reason == BridgeHoldReason.ODOM_LOW_CONFIDENCE
+        assert out_air_c.vx_cmd == 0.0 and out_air_c.vy_cmd == 0.0 and out_air_c.wz_cmd == 0.0
+
+        # 2D. 1-tick immediate AIRBORNE HOLD in VERIFY (conf=0.05, stance=0)
+        fsm.reset()
+        tr_v = _make_locked_track(3.0, 1.30, 0.0, width_m=0.40, length_known=True, length_m=1.50)
+        fsm.step(sim_time_s=3.0, odom_state=_make_odom(3.0, 0.88, 0.0), q_joints=STAND_Q,
+                 track=tr_v, has_new_vision_frame=True, vision_frame_valid=True)
+        fsm.step(sim_time_s=3.02, odom_state=_make_odom(3.02, 0.88, 0.0), q_joints=STAND_Q,
+                 track=tr_v, has_new_vision_frame=True, vision_frame_valid=True)
+        out_v = fsm.step(sim_time_s=3.04, odom_state=_make_odom(3.04, 2.55, 0.0), q_joints=STAND_Q,
+                         track=tr_v, has_new_vision_frame=True, vision_frame_valid=True)
+        assert out_v.state == BridgeFsmState.VERIFY
+        out_air_v = fsm.step(
+            sim_time_s=3.06,
+            odom_state=_make_odom(3.06, 2.56, 0.0, conf=0.05, health=LegOdomHealth.AIRBORNE, active_stance_legs=0),
+            q_joints=STAND_Q, track=tr_v, has_new_vision_frame=True, vision_frame_valid=True,
+        )
+        assert out_air_v.state == BridgeFsmState.HOLD
+        assert out_air_v.hold_reason == BridgeHoldReason.ODOM_LOW_CONFIDENCE
+        assert out_air_v.vx_cmd == 0.0 and out_air_v.vy_cmd == 0.0 and out_air_v.wz_cmd == 0.0
+
+        # 3. ALIGN timeout HOLD when stuck at dist=0.32m, y=0.14m for > 8s (600 ticks @ 50Hz)
+        fsm.reset()
+        tr3 = _make_locked_track(5.0, 1.32, 0.0, width_m=0.40, length_known=True, length_m=1.50)
+        fsm.step(sim_time_s=5.0, odom_state=_make_odom(5.0, 1.00, 0.14), q_joints=STAND_Q,
+                 track=tr3, has_new_vision_frame=True, vision_frame_valid=True)
+        held_t = None
+        for k in range(1, 600):
+            t = 5.0 + 0.02 * k
+            out_al = fsm.step(sim_time_s=t, odom_state=_make_odom(t, 1.00, 0.14), q_joints=STAND_Q,
+                              track=tr3, has_new_vision_frame=(k % 2 == 0), vision_frame_valid=True)
+            if out_al.state == BridgeFsmState.HOLD:
+                held_t = t - 5.0
+                assert out_al.hold_reason == BridgeHoldReason.CLEARANCE_MARGIN_INSUFFICIENT
+                assert out_al.vx_cmd == 0.0 and out_al.vy_cmd == 0.0 and out_al.wz_cmd == 0.0
+                break
+        assert held_t is not None and 7.8 <= held_t <= 8.5, f"ALIGN timeout 应在 ~8s 触发, got={held_t}"
+
+        # 4. Non-finite twist_cov & deck_obs strictly rejected
+        fsm.reset()
+        o_bad_tc = _make_odom(20.0, 0.0, 0.0)
+        bad_tc = np.array(o_bad_tc.twist_cov_6x6, dtype=np.float64, copy=True)
+        bad_tc[0, 0] = float("nan")
+        o_bad_tc = LegOdomState(**{**o_bad_tc.__dict__, "twist_cov_6x6": bad_tc})
+        with pytest.raises(ValueError):
+            fsm.step(sim_time_s=20.0, odom_state=o_bad_tc, q_joints=STAND_Q)
+
+        fsm.reset()
+        bad_obs = BridgeDeckAheadObs(
+            sim_time_s=21.0, valid_frame=True, valid_depth_ratio=0.8, deck_visible=True,
+            lateral_center_bg_m=float("nan"), deck_yaw_bg_rad=0.0, measured_width_m=0.40,
+            deck_x_min_bg_m=0.5, deck_x_max_bg_m=2.0, exit_edge_visible=False,
+            exit_pos_bg=np.zeros(3), confidence=0.9,
+        )
+        with pytest.raises(ValueError):
+            fsm.step(sim_time_s=21.0, odom_state=_make_odom(21.0, 0.0, 0.0), q_joints=STAND_Q,
+                     has_new_vision_frame=True, vision_frame_valid=True, deck_obs=bad_obs)
+    finally:
+        fsm.close()

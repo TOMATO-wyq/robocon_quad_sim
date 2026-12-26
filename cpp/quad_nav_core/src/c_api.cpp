@@ -10,9 +10,17 @@
 #include "quad_nav_core/geometry_verifier.hpp"
 #include "quad_nav_core/kinematics.hpp"
 #include "quad_nav_core/leg_odom.hpp"
+#include "quad_nav_core/mission_fsm.hpp"
+#include "quad_nav_core/obstacle_detectors_ext.hpp"
 #include "quad_nav_core/obstacle_track.hpp"
 #include "quad_nav_core/path_generator.hpp"
 #include "quad_nav_core/path_tracker.hpp"
+#include "quad_nav_core/pole_slalom_detector.hpp"
+#include "quad_nav_core/pole_slalom_fsm.hpp"
+#include "quad_nav_core/ramp_stairs_detector.hpp"
+#include "quad_nav_core/ramp_stairs_fsm.hpp"
+#include "quad_nav_core/rough_pit_detector.hpp"
+#include "quad_nav_core/rough_pit_fsm.hpp"
 #include "quad_nav_core/types.hpp"
 
 struct qnc_validator_t {
@@ -37,6 +45,38 @@ struct qnc_obstacle_track_bank_t {
 
 struct qnc_bridge_fsm_t {
     quad_nav_core::BridgeSkillFSM impl;
+};
+
+struct qnc_pole_slalom_detector_t {
+    quad_nav_core::PoleSlalomDetector impl;
+};
+
+struct qnc_pole_slalom_fsm_t {
+    quad_nav_core::PoleSlalomSkillFSM impl;
+};
+
+struct qnc_ramp_stairs_detector_t {
+    quad_nav_core::RampStairsDetector impl;
+};
+
+struct qnc_ramp_stairs_fsm_t {
+    quad_nav_core::RampStairsSkillFSM impl;
+};
+
+struct qnc_rough_pit_detector_t {
+    quad_nav_core::RoughPitDetector impl;
+};
+
+struct qnc_rough_pit_fsm_t {
+    quad_nav_core::RoughPitSkillFSM impl;
+};
+
+struct qnc_ext_obstacle_detector_t {
+    quad_nav_core::ExtObstacleDetector impl;
+};
+
+struct qnc_mission_manager_t {
+    quad_nav_core::MissionManager impl;
 };
 
 namespace {
@@ -224,17 +264,34 @@ int32_t copy_path_to_c_buffer(
     uint64_t* out_count,
     double* out_total_length) noexcept {
     const uint64_t n = static_cast<uint64_t>(path.points.size());
+    if (out_pts == nullptr) {
+        if (out_count != nullptr) {
+            *out_count = n;
+        }
+        if (out_total_length != nullptr) {
+            *out_total_length = path.total_length;
+        }
+        return static_cast<int32_t>(quad_nav_core::Status::kOk);
+    }
+    for (uint64_t i = 0; i < capacity; ++i) {
+        if (out_pts[i].struct_size != static_cast<uint32_t>(sizeof(qnc_path_point_2d_t))) {
+            return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+        }
+    }
+    if (capacity < n) {
+        if (out_count != nullptr) {
+            *out_count = n;
+        }
+        if (out_total_length != nullptr) {
+            *out_total_length = path.total_length;
+        }
+        return static_cast<int32_t>(quad_nav_core::Status::kOutputBufferTooSmall);
+    }
     if (out_count != nullptr) {
         *out_count = n;
     }
     if (out_total_length != nullptr) {
         *out_total_length = path.total_length;
-    }
-    if (out_pts == nullptr) {
-        return static_cast<int32_t>(quad_nav_core::Status::kOk);
-    }
-    if (capacity < n) {
-        return static_cast<int32_t>(quad_nav_core::Status::kOutputBufferTooSmall);
     }
     for (std::size_t i = 0; i < path.points.size(); ++i) {
         out_pts[i].struct_size = static_cast<uint32_t>(sizeof(qnc_path_point_2d_t));
@@ -284,6 +341,26 @@ const char* qnc_fsm_state_to_string(int32_t fsm_state) {
 const char* qnc_hold_reason_to_string(int32_t hold_reason) {
     return quad_nav_core::hold_reason_to_string(
         static_cast<quad_nav_core::BridgeHoldReason>(hold_reason));
+}
+
+const char* qnc_obstacle_type_to_string(int32_t obstacle_type) {
+    return quad_nav_core::obstacle_type_to_string(
+        static_cast<quad_nav_core::ObstacleType>(obstacle_type));
+}
+
+const char* qnc_action_gate_label_to_string(int32_t action_gate) {
+    return quad_nav_core::action_gate_label_to_string(
+        static_cast<quad_nav_core::ActionGateLabel>(action_gate));
+}
+
+const char* qnc_mission_state_to_string(int32_t mission_state) {
+    return quad_nav_core::mission_state_to_string(
+        static_cast<quad_nav_core::MissionState>(mission_state));
+}
+
+const char* qnc_mission_failure_attribution_to_string(int32_t attr) {
+    return quad_nav_core::mission_failure_attribution_to_string(
+        static_cast<quad_nav_core::MissionFailureAttribution>(attr));
 }
 
 uint32_t quad_nav_abi_version(void) {
@@ -352,6 +429,86 @@ size_t quad_nav_bridge_deck_obs_size(void) {
 
 size_t quad_nav_bridge_fsm_output_size(void) {
     return sizeof(qnc_bridge_fsm_output_t);
+}
+
+size_t quad_nav_pole_slalom_detector_config_size(void) {
+    return sizeof(qnc_pole_slalom_detector_config_t);
+}
+
+size_t quad_nav_pole_slalom_detection_size(void) {
+    return sizeof(qnc_pole_slalom_detection_t);
+}
+
+size_t quad_nav_pole_slalom_fsm_config_size(void) {
+    return sizeof(qnc_pole_slalom_fsm_config_t);
+}
+
+size_t quad_nav_pole_slalom_fsm_output_size(void) {
+    return sizeof(qnc_pole_slalom_fsm_output_t);
+}
+
+size_t quad_nav_ramp_stairs_detector_config_size(void) {
+    return sizeof(qnc_ramp_stairs_detector_config_t);
+}
+
+size_t quad_nav_ramp_stairs_detection_size(void) {
+    return sizeof(qnc_ramp_stairs_detection_t);
+}
+
+size_t quad_nav_ramp_stairs_fsm_config_size(void) {
+    return sizeof(qnc_ramp_stairs_fsm_config_t);
+}
+
+size_t quad_nav_ramp_stairs_fsm_output_size(void) {
+    return sizeof(qnc_ramp_stairs_fsm_output_t);
+}
+
+size_t quad_nav_rough_pit_detector_config_size(void) {
+    return sizeof(qnc_rough_pit_detector_config_t);
+}
+
+size_t quad_nav_rough_pit_detection_size(void) {
+    return sizeof(qnc_rough_pit_detection_t);
+}
+
+size_t quad_nav_rough_pit_fsm_config_size(void) {
+    return sizeof(qnc_rough_pit_fsm_config_t);
+}
+
+size_t quad_nav_rough_pit_fsm_output_size(void) {
+    return sizeof(qnc_rough_pit_fsm_output_t);
+}
+
+size_t quad_nav_ext_obstacle_detector_config_size(void) {
+    return sizeof(qnc_ext_obstacle_detector_config_t);
+}
+
+size_t quad_nav_ext_obstacle_detection_size(void) {
+    return sizeof(qnc_ext_obstacle_detection_t);
+}
+
+size_t quad_nav_mission_stage_spec_size(void) {
+    return sizeof(qnc_mission_stage_spec_t);
+}
+
+size_t quad_nav_mission_course_config_size(void) {
+    return sizeof(qnc_mission_course_config_t);
+}
+
+size_t quad_nav_mission_stage_log_size(void) {
+    return sizeof(qnc_mission_stage_log_t);
+}
+
+size_t quad_nav_mission_output_size(void) {
+    return sizeof(qnc_mission_output_t);
+}
+
+size_t quad_nav_action_request_size(void) {
+    return sizeof(qnc_action_request_t);
+}
+
+size_t quad_nav_action_feedback_size(void) {
+    return sizeof(qnc_action_feedback_t);
 }
 
 void qnc_default_pointcloud_config(qnc_pointcloud_config_t* out_cfg) {
@@ -1502,6 +1659,7 @@ quad_nav_core::BridgeFsmConfig from_c_fsm_config(const qnc_bridge_fsm_config_t& 
     cfg.align_lat_tol_m = c.align_lat_tol_m;
     cfg.align_yaw_tol_rad = c.align_yaw_tol_rad;
     cfg.align_speed_m_s = c.align_speed_m_s;
+    cfg.max_align_time_s = c.max_align_time_s;
     cfg.cross_speed_m_s = c.cross_speed_m_s;
     cfg.verify_speed_m_s = c.verify_speed_m_s;
     cfg.exit_clear_target_extra_m = c.exit_clear_target_extra_m;
@@ -1689,6 +1847,7 @@ void qnc_default_bridge_fsm_config(qnc_bridge_fsm_config_t* out_cfg) {
     out_cfg->align_lat_tol_m = def.align_lat_tol_m;
     out_cfg->align_yaw_tol_rad = def.align_yaw_tol_rad;
     out_cfg->align_speed_m_s = def.align_speed_m_s;
+    out_cfg->max_align_time_s = def.max_align_time_s;
     out_cfg->cross_speed_m_s = def.cross_speed_m_s;
     out_cfg->verify_speed_m_s = def.verify_speed_m_s;
     out_cfg->exit_clear_target_extra_m = def.exit_clear_target_extra_m;
@@ -1894,15 +2053,1469 @@ int32_t qnc_bridge_fsm_get_active_path(
     if (fsm == nullptr || out_count == nullptr) {
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
-    if (!fsm->impl.has_active_path()) {
-        *out_count = 0;
-        if (out_total_length != nullptr) {
-            *out_total_length = 0.0;
-        }
-        return static_cast<int32_t>(quad_nav_core::Status::kOk);
+    static const quad_nav_core::Path2D kEmptyPath{};
+    const auto& path = fsm->impl.has_active_path() ? fsm->impl.active_path() : kEmptyPath;
+    return copy_path_to_c_buffer(path, out_pts, capacity, out_count, out_total_length);
+}
+
+// =========================================================================
+// Stage 6 C ABI v8 converters & entrypoints (strict struct_size checks!)
+// =========================================================================
+namespace {
+
+quad_nav_core::PoleSlalomDetectorConfig from_c_pole_det_cfg(
+    const qnc_pole_slalom_detector_config_t& c) noexcept {
+    quad_nav_core::PoleSlalomDetectorConfig cfg{};
+    cfg.support.min_depth_m = c.min_depth_m;
+    cfg.support.max_depth_m = c.max_depth_m;
+    cfg.roi_x_min_m = c.roi_x_min_m;
+    cfg.roi_x_max_m = c.roi_x_max_m;
+    cfg.roi_y_abs_max_m = c.roi_y_abs_max_m;
+    cfg.nominal_radius_m = c.nominal_radius_m;
+    cfg.radius_min_m = c.radius_min_m;
+    cfg.radius_max_m = c.radius_max_m;
+    cfg.height_min_m = c.height_min_m;
+    cfg.height_max_m = c.height_max_m;
+    cfg.slice_h_min_m = c.slice_h_min_m;
+    cfg.max_cluster_span_m = c.max_cluster_span_m;
+    cfg.max_circle_rms_m = c.max_circle_rms_m;
+    cfg.min_arc_span_deg = c.min_arc_span_deg;
+    cfg.min_pole_points = c.min_pole_points;
+    cfg.far_pole_dist_m = c.far_pole_dist_m;
+    cfg.min_pole_points_far = c.min_pole_points_far;
+    cfg.min_arc_span_far_deg = c.min_arc_span_far_deg;
+    cfg.far_chord_min_m = c.far_chord_min_m;
+    cfg.far_chord_max_m = c.far_chord_max_m;
+    cfg.isolation_inner_r_m = c.isolation_inner_r_m;
+    cfg.isolation_outer_r_m = c.isolation_outer_r_m;
+    cfg.max_isolation_elev_points = c.max_isolation_elev_points;
+    cfg.nominal_pitch_m = c.nominal_pitch_m;
+    cfg.pitch_min_m = c.pitch_min_m;
+    cfg.pitch_max_m = c.pitch_max_m;
+    cfg.corner_angle_tol_deg = c.corner_angle_tol_deg;
+    cfg.collinear_angle_tol_deg = c.collinear_angle_tol_deg;
+    cfg.min_poles_for_pass = c.min_poles_for_pass;
+    cfg.required_circle_offset_m = c.required_circle_offset_m;
+    cfg.required_circle_radius_m = c.required_circle_radius_m;
+    cfg.long_arm_pole_count = c.long_arm_pole_count;
+    cfg.short_arm_pole_count = c.short_arm_pole_count;
+    return cfg;
+}
+
+void to_c_pole_det(
+    const quad_nav_core::PoleSlalomDetectionResult& d,
+    qnc_pole_slalom_detection_t& o) noexcept {
+    std::memset(&o, 0, sizeof(o));
+    o.struct_size = static_cast<uint32_t>(sizeof(qnc_pole_slalom_detection_t));
+    o.sim_time_s = d.sim_time_s;
+    o.is_duplicate_frame = d.is_duplicate_frame ? 1 : 0;
+    o.verdict = static_cast<int32_t>(d.verdict);
+    o.action_gate = static_cast<int32_t>(d.action_gate);
+    o.num_poles = d.num_poles;
+    for (int32_t i = 0; i < d.num_poles && i < 12; ++i) {
+        const auto& p = d.poles[static_cast<std::size_t>(i)];
+        o.pole_centers_bg[i * 2 + 0] = p.center_bg[0];
+        o.pole_centers_bg[i * 2 + 1] = p.center_bg[1];
+        o.pole_radii_m[i] = p.radius_m;
+        o.pole_heights_m[i] = p.height_m;
+        o.pole_arc_deg[i] = p.arc_span_deg;
     }
-    return copy_path_to_c_buffer(
-        fsm->impl.active_path(), out_pts, capacity, out_count, out_total_length);
+    o.l_graph_valid = d.l_graph_valid ? 1 : 0;
+    o.corner_detected = d.corner_detected ? 1 : 0;
+    o.corner_pole_index = d.corner_pole_index;
+    o.upstream_clear_verified = d.upstream_clear_verified ? 1 : 0;
+    o.l_origin_bg[0] = d.l_origin_bg[0];
+    o.l_origin_bg[1] = d.l_origin_bg[1];
+    o.long_arm_yaw_bg = d.long_arm_yaw_bg;
+    o.short_arm_yaw_bg = d.short_arm_yaw_bg;
+    o.measured_pitch_m = d.measured_pitch_m;
+    o.circles_source = static_cast<int32_t>(d.circles_source);
+    o.circle_a_valid = d.circle_a_valid ? 1 : 0;
+    o.circle_a_bg[0] = d.circle_a_bg[0]; o.circle_a_bg[1] = d.circle_a_bg[1];
+    o.circle_b_valid = d.circle_b_valid ? 1 : 0;
+    o.circle_b_bg[0] = d.circle_b_bg[0]; o.circle_b_bg[1] = d.circle_b_bg[1];
+    o.circle_c_valid = d.circle_c_valid ? 1 : 0;
+    o.circle_c_bg[0] = d.circle_c_bg[0]; o.circle_c_bg[1] = d.circle_c_bg[1];
+    std::memcpy(o.R_bg_b, d.R_bg_b.data(), sizeof(double) * 9);
+    o.has_ground_plane = d.has_ground_plane ? 1 : 0;
+    o.ground_z_bg = d.ground_z_bg;
+    o.confidence = d.confidence;
+}
+
+quad_nav_core::PoleSlalomDetectionResult from_c_pole_det(
+    const qnc_pole_slalom_detection_t& c) noexcept {
+    quad_nav_core::PoleSlalomDetectionResult d{};
+    d.sim_time_s = c.sim_time_s;
+    d.is_duplicate_frame = (c.is_duplicate_frame != 0);
+    d.verdict = static_cast<quad_nav_core::EvidenceStatus>(c.verdict);
+    d.action_gate = static_cast<quad_nav_core::ActionGateLabel>(c.action_gate);
+    d.num_poles = std::clamp(c.num_poles, 0, 12);
+    for (int32_t i = 0; i < d.num_poles; ++i) {
+        auto& p = d.poles[static_cast<std::size_t>(i)];
+        p.valid = true;
+        p.center_bg = {c.pole_centers_bg[i * 2 + 0], c.pole_centers_bg[i * 2 + 1]};
+        p.radius_m = c.pole_radii_m[i];
+        p.height_m = c.pole_heights_m[i];
+        p.arc_span_deg = c.pole_arc_deg[i];
+    }
+    d.l_graph_valid = (c.l_graph_valid != 0);
+    d.corner_detected = (c.corner_detected != 0);
+    d.corner_pole_index = c.corner_pole_index;
+    d.upstream_clear_verified = (c.upstream_clear_verified != 0);
+    d.l_origin_bg = {c.l_origin_bg[0], c.l_origin_bg[1]};
+    d.long_arm_yaw_bg = c.long_arm_yaw_bg;
+    d.short_arm_yaw_bg = c.short_arm_yaw_bg;
+    d.measured_pitch_m = c.measured_pitch_m;
+    d.circles_source = static_cast<quad_nav_core::RequiredCircleSource>(c.circles_source);
+    d.circle_a_valid = (c.circle_a_valid != 0);
+    d.circle_a_bg = {c.circle_a_bg[0], c.circle_a_bg[1]};
+    d.circle_b_valid = (c.circle_b_valid != 0);
+    d.circle_b_bg = {c.circle_b_bg[0], c.circle_b_bg[1]};
+    d.circle_c_valid = (c.circle_c_valid != 0);
+    d.circle_c_bg = {c.circle_c_bg[0], c.circle_c_bg[1]};
+    std::memcpy(d.R_bg_b.data(), c.R_bg_b, sizeof(double) * 9);
+    d.has_ground_plane = (c.has_ground_plane != 0);
+    d.ground_z_bg = c.ground_z_bg;
+    d.confidence = c.confidence;
+    return d;
+}
+
+quad_nav_core::PoleSlalomFsmConfig from_c_pole_fsm_cfg(
+    const qnc_pole_slalom_fsm_config_t& c) noexcept {
+    quad_nav_core::PoleSlalomFsmConfig cfg{};
+    cfg.search_speed_m_s = c.search_speed_m_s;
+    cfg.search_step_m = c.search_step_m;
+    cfg.search_max_dist_m = c.search_max_dist_m;
+    cfg.slalom_cruise_speed_m_s = c.slalom_cruise_speed_m_s;
+    cfg.slalom_lateral_offset_m = c.slalom_lateral_offset_m;
+    cfg.pole_pitch_m = c.pole_pitch_m;
+    cfg.required_circle_offset_m = c.required_circle_offset_m;
+    cfg.required_circle_hit_tol_m = c.required_circle_hit_tol_m;
+    cfg.long_arm_pole_count = c.long_arm_pole_count;
+    cfg.short_arm_pole_count = c.short_arm_pole_count;
+    cfg.default_l_turn_sign = c.default_l_turn_sign;
+    cfg.first_weave_sign = c.first_weave_sign;
+    cfg.entry_from_short_arm = (c.entry_from_short_arm != 0);
+    cfg.heading_tangent_gain = c.heading_tangent_gain;
+    cfg.heading_max_dev_deg = c.heading_max_dev_deg;
+    cfg.corner_pre_yaw_dist_m = c.corner_pre_yaw_dist_m;
+    cfg.corner_pre_yaw_deg = c.corner_pre_yaw_deg;
+    cfg.pole_assoc_dist_m = c.pole_assoc_dist_m;
+    cfg.pole_ema_alpha = c.pole_ema_alpha;
+    cfg.min_pole_votes = c.min_pole_votes;
+    cfg.min_confirmed_poles_to_start = c.min_confirmed_poles_to_start;
+    cfg.replan_pole_shift_thresh_m = c.replan_pole_shift_thresh_m;
+    cfg.path_ds_m = c.path_ds_m;
+    cfg.min_odom_confidence = c.min_odom_confidence;
+    cfg.odom_timeout_s = c.odom_timeout_s;
+    cfg.max_tilt_stop_rad = c.max_tilt_stop_rad;
+    cfg.verify_max_tilt_rad = c.verify_max_tilt_rad;
+    cfg.verify_max_speed_m_s = c.verify_max_speed_m_s;
+    cfg.verify_settle_ticks = c.verify_settle_ticks;
+    cfg.tracker = from_c_tracker_config(c.tracker);
+    return cfg;
+}
+
+quad_nav_core::RampStairsDetectorConfig from_c_rs_det_cfg(
+    const qnc_ramp_stairs_detector_config_t& c) noexcept {
+    quad_nav_core::RampStairsDetectorConfig cfg{};
+    cfg.support.min_depth_m = c.min_depth_m;
+    cfg.support.max_depth_m = c.max_depth_m;
+    cfg.roi_x_min_m = c.roi_x_min_m;
+    cfg.roi_x_max_m = c.roi_x_max_m;
+    cfg.roi_y_abs_max_m = c.roi_y_abs_max_m;
+    cfg.roi_h_abs_max_m = c.roi_h_abs_max_m;
+    cfg.nominal_width_m = c.nominal_width_m;
+    cfg.width_min_m = c.width_min_m;
+    cfg.width_max_m = c.width_max_m;
+    cfg.ramp_angle_min_deg = c.ramp_angle_min_deg;
+    cfg.ramp_angle_max_deg = c.ramp_angle_max_deg;
+    cfg.ramp_max_cross_slope_deg = c.ramp_max_cross_slope_deg;
+    cfg.ramp_max_holdout_rms_m = c.ramp_max_holdout_rms_m;
+    cfg.ramp_min_span_m = c.ramp_min_span_m;
+    cfg.stair_rise_min_m = c.stair_rise_min_m;
+    cfg.stair_rise_max_m = c.stair_rise_max_m;
+    cfg.stair_tread_min_m = c.stair_tread_min_m;
+    cfg.stair_tread_max_m = c.stair_tread_max_m;
+    cfg.stair_min_levels = c.stair_min_levels;
+    cfg.stair_max_holdout_rms_m = c.stair_max_holdout_rms_m;
+    cfg.mutual_exclusion_error_ratio = c.mutual_exclusion_error_ratio;
+    cfg.min_roi_points = c.min_roi_points;
+    return cfg;
+}
+
+void to_c_rs_det(
+    const quad_nav_core::RampStairsDetectionResult& d,
+    qnc_ramp_stairs_detection_t& o) noexcept {
+    std::memset(&o, 0, sizeof(o));
+    o.struct_size = static_cast<uint32_t>(sizeof(qnc_ramp_stairs_detection_t));
+    o.sim_time_s = d.sim_time_s;
+    o.is_duplicate_frame = d.is_duplicate_frame ? 1 : 0;
+    o.verdict = static_cast<int32_t>(d.verdict);
+    o.detected_type = static_cast<int32_t>(d.detected_type);
+    o.action_gate = static_cast<int32_t>(d.action_gate);
+    o.is_descending = d.is_descending ? 1 : 0;
+    std::memcpy(o.entrance_bg, d.entrance_bg.data(), sizeof(double) * 3);
+    o.axis_yaw_bg = d.axis_yaw_bg;
+    o.width_m = d.width_m;
+    o.slope_deg = d.slope_deg;
+    o.visible_length_m = d.visible_length_m;
+    o.step_count = d.step_count;
+    o.step_rise_m = d.step_rise_m;
+    o.step_tread_m = d.step_tread_m;
+    o.ramp_holdout_rms_m = d.ramp_holdout_rms_m;
+    o.stairs_holdout_rms_m = d.stairs_holdout_rms_m;
+    o.holdout_error_ratio = d.holdout_error_ratio;
+    std::memcpy(o.R_bg_b, d.R_bg_b.data(), sizeof(double) * 9);
+    o.has_ground_plane = d.has_ground_plane ? 1 : 0;
+    o.ground_z_bg = d.ground_z_bg;
+    o.confidence = d.confidence;
+}
+
+quad_nav_core::RampStairsDetectionResult from_c_rs_det(
+    const qnc_ramp_stairs_detection_t& c) noexcept {
+    quad_nav_core::RampStairsDetectionResult d{};
+    d.sim_time_s = c.sim_time_s;
+    d.is_duplicate_frame = (c.is_duplicate_frame != 0);
+    d.verdict = static_cast<quad_nav_core::EvidenceStatus>(c.verdict);
+    d.detected_type = static_cast<quad_nav_core::ObstacleType>(c.detected_type);
+    d.action_gate = static_cast<quad_nav_core::ActionGateLabel>(c.action_gate);
+    d.is_descending = (c.is_descending != 0);
+    std::memcpy(d.entrance_bg.data(), c.entrance_bg, sizeof(double) * 3);
+    d.axis_yaw_bg = c.axis_yaw_bg;
+    d.width_m = c.width_m;
+    d.slope_deg = c.slope_deg;
+    d.visible_length_m = c.visible_length_m;
+    d.step_count = c.step_count;
+    d.step_rise_m = c.step_rise_m;
+    d.step_tread_m = c.step_tread_m;
+    d.ramp_holdout_rms_m = c.ramp_holdout_rms_m;
+    d.stairs_holdout_rms_m = c.stairs_holdout_rms_m;
+    d.holdout_error_ratio = c.holdout_error_ratio;
+    std::memcpy(d.R_bg_b.data(), c.R_bg_b, sizeof(double) * 9);
+    d.has_ground_plane = (c.has_ground_plane != 0);
+    d.ground_z_bg = c.ground_z_bg;
+    d.confidence = c.confidence;
+    return d;
+}
+
+quad_nav_core::RampStairsFsmConfig from_c_rs_fsm_cfg(
+    const qnc_ramp_stairs_fsm_config_t& c) noexcept {
+    quad_nav_core::RampStairsFsmConfig cfg{};
+    cfg.target_type = static_cast<quad_nav_core::ObstacleType>(c.target_type);
+    cfg.expect_descending = (c.expect_descending != 0);
+    cfg.search_speed_m_s = c.search_speed_m_s;
+    cfg.search_step_m = c.search_step_m;
+    cfg.search_max_dist_m = c.search_max_dist_m;
+    cfg.min_lock_votes = c.min_lock_votes;
+    cfg.lock_pos_tol_m = c.lock_pos_tol_m;
+    cfg.lock_yaw_tol_deg = c.lock_yaw_tol_deg;
+    cfg.approach_offset_m = c.approach_offset_m;
+    cfg.align_lat_tol_m = c.align_lat_tol_m;
+    cfg.align_yaw_tol_rad = c.align_yaw_tol_rad;
+    cfg.align_speed_m_s = c.align_speed_m_s;
+    cfg.cross_speed_ascend_m_s = c.cross_speed_ascend_m_s;
+    cfg.cross_speed_descend_m_s = c.cross_speed_descend_m_s;
+    cfg.nominal_length_m = c.nominal_length_m;
+    cfg.exit_clear_extra_m = c.exit_clear_extra_m;
+    cfg.rear_foot_clear_margin_m = c.rear_foot_clear_margin_m;
+    cfg.path_ds_m = c.path_ds_m;
+    cfg.min_odom_confidence = c.min_odom_confidence;
+    cfg.max_low_conf_ticks = c.max_low_conf_ticks;
+    cfg.odom_timeout_s = c.odom_timeout_s;
+    cfg.max_tilt_stop_rad = c.max_tilt_stop_rad;
+    cfg.verify_max_tilt_rad = c.verify_max_tilt_rad;
+    cfg.verify_max_speed_m_s = c.verify_max_speed_m_s;
+    cfg.verify_settle_ticks = c.verify_settle_ticks;
+    cfg.tracker = from_c_tracker_config(c.tracker);
+    return cfg;
+}
+
+quad_nav_core::RoughPitDetectorConfig from_c_pit_det_cfg(
+    const qnc_rough_pit_detector_config_t& c) noexcept {
+    quad_nav_core::RoughPitDetectorConfig cfg{};
+    cfg.support.min_depth_m = c.min_depth_m;
+    cfg.support.max_depth_m = c.max_depth_m;
+    cfg.roi_x_min_m = c.roi_x_min_m;
+    cfg.roi_x_max_m = c.roi_x_max_m;
+    cfg.roi_y_abs_max_m = c.roi_y_abs_max_m;
+    cfg.roi_h_min_m = c.roi_h_min_m;
+    cfg.roi_h_max_m = c.roi_h_max_m;
+    cfg.grid_res_m = c.grid_res_m;
+    cfg.window_size_m = c.window_size_m;
+    cfg.min_window_cells = c.min_window_cells;
+    cfg.roughness_min_m = c.roughness_min_m;
+    cfg.roughness_max_m = c.roughness_max_m;
+    cfg.min_rough_area_m2 = c.min_rough_area_m2;
+    cfg.min_rough_windows = c.min_rough_windows;
+    cfg.wall_h_min_m = c.wall_h_min_m;
+    cfg.wall_h_max_m = c.wall_h_max_m;
+    cfg.inner_width_min_m = c.inner_width_min_m;
+    cfg.inner_width_max_m = c.inner_width_max_m;
+    cfg.nominal_inner_width_m = c.nominal_inner_width_m;
+    return cfg;
+}
+
+void to_c_pit_det(
+    const quad_nav_core::RoughPitDetectionResult& d,
+    qnc_rough_pit_detection_t& o) noexcept {
+    std::memset(&o, 0, sizeof(o));
+    o.struct_size = static_cast<uint32_t>(sizeof(qnc_rough_pit_detection_t));
+    o.sim_time_s = d.sim_time_s;
+    o.is_duplicate_frame = d.is_duplicate_frame ? 1 : 0;
+    o.verdict = static_cast<int32_t>(d.verdict);
+    o.action_gate = static_cast<int32_t>(d.action_gate);
+    std::memcpy(o.entrance_bg, d.entrance_bg.data(), sizeof(double) * 3);
+    o.rough_center_bg[0] = d.rough_center_bg[0];
+    o.rough_center_bg[1] = d.rough_center_bg[1];
+    o.axis_yaw_bg = d.axis_yaw_bg;
+    o.inner_width_m = d.inner_width_m;
+    o.roughness_p90_p10_median_m = d.roughness_p90_p10_median_m;
+    o.roughness_p90_p10_p90_m = d.roughness_p90_p10_p90_m;
+    o.rough_area_m2 = d.rough_area_m2;
+    o.rough_window_count = d.rough_window_count;
+    o.walls_detected = d.walls_detected ? 1 : 0;
+    o.separator_detected = d.separator_detected ? 1 : 0;
+    o.wall_point_count = d.wall_point_count;
+    std::memcpy(o.R_bg_b, d.R_bg_b.data(), sizeof(double) * 9);
+    o.has_ground_plane = d.has_ground_plane ? 1 : 0;
+    o.ground_z_bg = d.ground_z_bg;
+    o.confidence = d.confidence;
+}
+
+quad_nav_core::RoughPitDetectionResult from_c_pit_det(
+    const qnc_rough_pit_detection_t& c) noexcept {
+    quad_nav_core::RoughPitDetectionResult d{};
+    d.sim_time_s = c.sim_time_s;
+    d.is_duplicate_frame = (c.is_duplicate_frame != 0);
+    d.verdict = static_cast<quad_nav_core::EvidenceStatus>(c.verdict);
+    d.action_gate = static_cast<quad_nav_core::ActionGateLabel>(c.action_gate);
+    std::memcpy(d.entrance_bg.data(), c.entrance_bg, sizeof(double) * 3);
+    d.rough_center_bg = {c.rough_center_bg[0], c.rough_center_bg[1]};
+    d.axis_yaw_bg = c.axis_yaw_bg;
+    d.inner_width_m = c.inner_width_m;
+    d.roughness_p90_p10_median_m = c.roughness_p90_p10_median_m;
+    d.roughness_p90_p10_p90_m = c.roughness_p90_p10_p90_m;
+    d.rough_area_m2 = c.rough_area_m2;
+    d.rough_window_count = c.rough_window_count;
+    d.walls_detected = (c.walls_detected != 0);
+    d.separator_detected = (c.separator_detected != 0);
+    d.wall_point_count = c.wall_point_count;
+    std::memcpy(d.R_bg_b.data(), c.R_bg_b, sizeof(double) * 9);
+    d.has_ground_plane = (c.has_ground_plane != 0);
+    d.ground_z_bg = c.ground_z_bg;
+    d.confidence = c.confidence;
+    return d;
+}
+
+quad_nav_core::RoughPitFsmConfig from_c_pit_fsm_cfg(
+    const qnc_rough_pit_fsm_config_t& c) noexcept {
+    quad_nav_core::RoughPitFsmConfig cfg{};
+    cfg.search_speed_m_s = c.search_speed_m_s;
+    cfg.search_step_m = c.search_step_m;
+    cfg.search_max_dist_m = c.search_max_dist_m;
+    cfg.min_lock_votes = c.min_lock_votes;
+    cfg.lock_pos_tol_m = c.lock_pos_tol_m;
+    cfg.lock_yaw_tol_deg = c.lock_yaw_tol_deg;
+    cfg.align_speed_m_s = c.align_speed_m_s;
+    cfg.cross_speed_m_s = c.cross_speed_m_s;
+    cfg.arm1_length_m = c.arm1_length_m;
+    cfg.arm2_length_m = c.arm2_length_m;
+    cfg.l_turn_deg = c.l_turn_deg;
+    cfg.exit_clear_extra_m = c.exit_clear_extra_m;
+    cfg.rear_foot_clear_margin_m = c.rear_foot_clear_margin_m;
+    cfg.path_ds_m = c.path_ds_m;
+    cfg.min_odom_confidence = c.min_odom_confidence;
+    cfg.max_low_conf_ticks = c.max_low_conf_ticks;
+    cfg.odom_timeout_s = c.odom_timeout_s;
+    cfg.max_tilt_stop_rad = c.max_tilt_stop_rad;
+    cfg.verify_max_tilt_rad = c.verify_max_tilt_rad;
+    cfg.verify_max_speed_m_s = c.verify_max_speed_m_s;
+    cfg.verify_settle_ticks = c.verify_settle_ticks;
+    cfg.tracker = from_c_tracker_config(c.tracker);
+    return cfg;
+}
+
+quad_nav_core::ExtObstacleDetectorConfig from_c_ext_det_cfg(
+    const qnc_ext_obstacle_detector_config_t& c) noexcept {
+    quad_nav_core::ExtObstacleDetectorConfig cfg{};
+    cfg.support.min_depth_m = c.min_depth_m;
+    cfg.support.max_depth_m = c.max_depth_m;
+    cfg.robot_standing_height_m = c.robot_standing_height_m;
+    cfg.robot_crouch_height_m = c.robot_crouch_height_m;
+    cfg.crouch_capability_enabled = (c.crouch_capability_enabled != 0);
+    cfg.jump_capability_enabled = (c.jump_capability_enabled != 0);
+    cfg.foothold_capability_enabled = (c.foothold_capability_enabled != 0);
+    cfg.high_wall_width_min_m = c.high_wall_width_min_m;
+    cfg.high_wall_width_max_m = c.high_wall_width_max_m;
+    cfg.high_wall_height_min_m = c.high_wall_height_min_m;
+    cfg.high_wall_height_max_m = c.high_wall_height_max_m;
+    cfg.high_wall_min_vertical_coverage = c.high_wall_min_vertical_coverage;
+    cfg.limit_frame_clear_width_min_m = c.limit_frame_clear_width_min_m;
+    cfg.limit_frame_clear_width_max_m = c.limit_frame_clear_width_max_m;
+    cfg.limit_frame_clear_height_min_m = c.limit_frame_clear_height_min_m;
+    cfg.limit_frame_clear_height_max_m = c.limit_frame_clear_height_max_m;
+    cfg.limit_frame_min_bg_pierce_rays = c.limit_frame_min_bg_pierce_rays;
+    cfg.gap_min_width_m = c.gap_min_width_m;
+    cfg.gap_max_width_m = c.gap_max_width_m;
+    cfg.gap_max_bank_height_diff_m = c.gap_max_bank_height_diff_m;
+    cfg.gap_max_edge_parallel_err_deg = c.gap_max_edge_parallel_err_deg;
+    cfg.gap_min_pierce_rays = c.gap_min_pierce_rays;
+    cfg.stone_size_min_m = c.stone_size_min_m;
+    cfg.stone_size_max_m = c.stone_size_max_m;
+    cfg.stone_safe_inner_half_m = c.stone_safe_inner_half_m;
+    cfg.stone_min_count = c.stone_min_count;
+    cfg.tire_outer_r_min_m = c.tire_outer_r_min_m;
+    cfg.tire_outer_r_max_m = c.tire_outer_r_max_m;
+    cfg.tire_pitch_min_m = c.tire_pitch_min_m;
+    cfg.tire_pitch_max_m = c.tire_pitch_max_m;
+    cfg.tire_height_min_m = c.tire_height_min_m;
+    cfg.tire_height_max_m = c.tire_height_max_m;
+    cfg.tire_min_count = c.tire_min_count;
+    return cfg;
+}
+
+void to_c_ext_det(
+    const quad_nav_core::ExtObstacleDetectionResult& d,
+    qnc_ext_obstacle_detection_t& o) noexcept {
+    std::memset(&o, 0, sizeof(o));
+    o.struct_size = static_cast<uint32_t>(sizeof(qnc_ext_obstacle_detection_t));
+    o.sim_time_s = d.sim_time_s;
+    o.is_duplicate_frame = d.is_duplicate_frame ? 1 : 0;
+    o.target_type = static_cast<int32_t>(d.target_type);
+    o.verdict = static_cast<int32_t>(d.verdict);
+    o.action_gate = static_cast<int32_t>(d.action_gate);
+    o.passable_with_current_capability = d.passable_with_current_capability ? 1 : 0;
+    std::memcpy(o.trigger_bg, d.trigger_bg.data(), sizeof(double) * 3);
+    o.axis_yaw_bg = d.axis_yaw_bg;
+    o.width_m = d.width_m;
+    o.height_m = d.height_m;
+    o.gap_or_pitch_m = d.gap_or_pitch_m;
+    o.coverage_or_fill = d.coverage_or_fill;
+    o.positive_ray_count = d.positive_ray_count;
+    o.num_sub_targets = d.num_sub_targets;
+    for (int32_t i = 0; i < d.num_sub_targets && i < 12; ++i) {
+        const auto& t = d.sub_targets[static_cast<std::size_t>(i)];
+        o.sub_target_centers_bg[i * 3 + 0] = t.center_bg[0];
+        o.sub_target_centers_bg[i * 3 + 1] = t.center_bg[1];
+        o.sub_target_centers_bg[i * 3 + 2] = t.center_bg[2];
+        o.sub_target_sizes[i * 2 + 0] = t.size_x_m;
+        o.sub_target_sizes[i * 2 + 1] = t.size_y_m;
+        o.sub_target_safe_r[i] = t.safe_radius_m;
+    }
+    std::memcpy(o.R_bg_b, d.R_bg_b.data(), sizeof(double) * 9);
+    o.has_ground_plane = d.has_ground_plane ? 1 : 0;
+    o.ground_z_bg = d.ground_z_bg;
+    o.confidence = d.confidence;
+}
+
+bool build_validated_depth_view(
+    double sim_time_s,
+    int64_t step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    quad_nav_core::DepthFrameView& view_out,
+    int32_t& err_status_out) noexcept {
+    if (depth_m == nullptr || K_row_major == nullptr || T_body_optical_row_major == nullptr) {
+        err_status_out = static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+        return false;
+    }
+    view_out = quad_nav_core::DepthFrameView{};
+    view_out.sim_time_s = sim_time_s;
+    view_out.step_index = step_index;
+    view_out.depth_m = depth_m;
+    view_out.valid_mask = valid_mask;
+    const auto intr_st = quad_nav_core::validate_intrinsics_matrix_3x3(
+        K_row_major, width, height, view_out.intrinsics);
+    if (intr_st != quad_nav_core::Status::kOk) {
+        err_status_out = static_cast<int32_t>(intr_st);
+        return false;
+    }
+    std::memcpy(view_out.T_body_optical.data(), T_body_optical_row_major, sizeof(double) * 16);
+    err_status_out = static_cast<int32_t>(quad_nav_core::Status::kOk);
+    return true;
+}
+
+}  // namespace
+
+void qnc_default_pole_slalom_detector_config(qnc_pole_slalom_detector_config_t* out_cfg) {
+    if (out_cfg == nullptr) return;
+    quad_nav_core::PoleSlalomDetectorConfig d{};
+    std::memset(out_cfg, 0, sizeof(*out_cfg));
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_pole_slalom_detector_config_t));
+    out_cfg->min_depth_m = d.support.min_depth_m;
+    out_cfg->max_depth_m = d.support.max_depth_m;
+    out_cfg->roi_x_min_m = d.roi_x_min_m;
+    out_cfg->roi_x_max_m = d.roi_x_max_m;
+    out_cfg->roi_y_abs_max_m = d.roi_y_abs_max_m;
+    out_cfg->nominal_radius_m = d.nominal_radius_m;
+    out_cfg->radius_min_m = d.radius_min_m;
+    out_cfg->radius_max_m = d.radius_max_m;
+    out_cfg->height_min_m = d.height_min_m;
+    out_cfg->height_max_m = d.height_max_m;
+    out_cfg->slice_h_min_m = d.slice_h_min_m;
+    out_cfg->max_cluster_span_m = d.max_cluster_span_m;
+    out_cfg->max_circle_rms_m = d.max_circle_rms_m;
+    out_cfg->min_arc_span_deg = d.min_arc_span_deg;
+    out_cfg->min_pole_points = d.min_pole_points;
+    out_cfg->far_pole_dist_m = d.far_pole_dist_m;
+    out_cfg->min_pole_points_far = d.min_pole_points_far;
+    out_cfg->min_arc_span_far_deg = d.min_arc_span_far_deg;
+    out_cfg->far_chord_min_m = d.far_chord_min_m;
+    out_cfg->far_chord_max_m = d.far_chord_max_m;
+    out_cfg->isolation_inner_r_m = d.isolation_inner_r_m;
+    out_cfg->isolation_outer_r_m = d.isolation_outer_r_m;
+    out_cfg->max_isolation_elev_points = d.max_isolation_elev_points;
+    out_cfg->nominal_pitch_m = d.nominal_pitch_m;
+    out_cfg->pitch_min_m = d.pitch_min_m;
+    out_cfg->pitch_max_m = d.pitch_max_m;
+    out_cfg->corner_angle_tol_deg = d.corner_angle_tol_deg;
+    out_cfg->collinear_angle_tol_deg = d.collinear_angle_tol_deg;
+    out_cfg->min_poles_for_pass = d.min_poles_for_pass;
+    out_cfg->required_circle_offset_m = d.required_circle_offset_m;
+    out_cfg->required_circle_radius_m = d.required_circle_radius_m;
+    out_cfg->long_arm_pole_count = d.long_arm_pole_count;
+    out_cfg->short_arm_pole_count = d.short_arm_pole_count;
+}
+
+qnc_pole_slalom_detector_t* qnc_pole_slalom_detector_create(const qnc_pole_slalom_detector_config_t* cfg) {
+    quad_nav_core::PoleSlalomDetectorConfig cpp_cfg{};
+    if (cfg != nullptr) {
+        if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_pole_slalom_detector_config_t))) {
+            return nullptr;
+        }
+        cpp_cfg = from_c_pole_det_cfg(*cfg);
+        if (quad_nav_core::validate_pole_slalom_detector_config(cpp_cfg) != quad_nav_core::Status::kOk) {
+            return nullptr;
+        }
+    }
+    auto* obj = new qnc_pole_slalom_detector_t{};
+    if (obj->impl.configure(cpp_cfg) != quad_nav_core::Status::kOk) {
+        delete obj;
+        return nullptr;
+    }
+    return obj;
+}
+
+void qnc_pole_slalom_detector_destroy(qnc_pole_slalom_detector_t* det) { delete det; }
+void qnc_pole_slalom_detector_reset(qnc_pole_slalom_detector_t* det) { if (det) det->impl.reset(); }
+
+int32_t qnc_pole_slalom_detector_detect(
+    qnc_pole_slalom_detector_t* det,
+    double sim_time_s,
+    int64_t step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    double foot_support_z_bg_override,
+    qnc_pole_slalom_detection_t* out_det) {
+    if (det == nullptr || imu_quat_wxyz == nullptr || out_det == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_det->struct_size != static_cast<uint32_t>(sizeof(qnc_pole_slalom_detection_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    quad_nav_core::DepthFrameView view{};
+    int32_t err_st = 0;
+    if (!build_validated_depth_view(
+            sim_time_s, step_index, depth_m, valid_mask, width, height,
+            K_row_major, T_body_optical_row_major, view, err_st)) {
+        return err_st;
+    }
+    const std::array<double, 4> q_in{imu_quat_wxyz[0], imu_quat_wxyz[1], imu_quat_wxyz[2], imu_quat_wxyz[3]};
+    quad_nav_core::PoleSlalomDetectionResult cpp_out{};
+    const auto st = det->impl.detect(view, q_in, cpp_out, foot_support_z_bg_override);
+    to_c_pole_det(cpp_out, *out_det);
+    return static_cast<int32_t>(st);
+}
+
+void qnc_default_pole_slalom_fsm_config(qnc_pole_slalom_fsm_config_t* out_cfg) {
+    if (out_cfg == nullptr) return;
+    quad_nav_core::PoleSlalomFsmConfig d{};
+    std::memset(out_cfg, 0, sizeof(*out_cfg));
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_pole_slalom_fsm_config_t));
+    out_cfg->search_speed_m_s = d.search_speed_m_s;
+    out_cfg->search_step_m = d.search_step_m;
+    out_cfg->search_max_dist_m = d.search_max_dist_m;
+    out_cfg->slalom_cruise_speed_m_s = d.slalom_cruise_speed_m_s;
+    out_cfg->slalom_lateral_offset_m = d.slalom_lateral_offset_m;
+    out_cfg->pole_pitch_m = d.pole_pitch_m;
+    out_cfg->required_circle_offset_m = d.required_circle_offset_m;
+    out_cfg->required_circle_hit_tol_m = d.required_circle_hit_tol_m;
+    out_cfg->long_arm_pole_count = d.long_arm_pole_count;
+    out_cfg->short_arm_pole_count = d.short_arm_pole_count;
+    out_cfg->default_l_turn_sign = d.default_l_turn_sign;
+    out_cfg->first_weave_sign = d.first_weave_sign;
+    out_cfg->entry_from_short_arm = d.entry_from_short_arm ? 1 : 0;
+    out_cfg->heading_tangent_gain = d.heading_tangent_gain;
+    out_cfg->heading_max_dev_deg = d.heading_max_dev_deg;
+    out_cfg->corner_pre_yaw_dist_m = d.corner_pre_yaw_dist_m;
+    out_cfg->corner_pre_yaw_deg = d.corner_pre_yaw_deg;
+    out_cfg->pole_assoc_dist_m = d.pole_assoc_dist_m;
+    out_cfg->pole_ema_alpha = d.pole_ema_alpha;
+    out_cfg->min_pole_votes = d.min_pole_votes;
+    out_cfg->min_confirmed_poles_to_start = d.min_confirmed_poles_to_start;
+    out_cfg->replan_pole_shift_thresh_m = d.replan_pole_shift_thresh_m;
+    out_cfg->path_ds_m = d.path_ds_m;
+    out_cfg->min_odom_confidence = d.min_odom_confidence;
+    out_cfg->odom_timeout_s = d.odom_timeout_s;
+    out_cfg->max_tilt_stop_rad = d.max_tilt_stop_rad;
+    out_cfg->verify_max_tilt_rad = d.verify_max_tilt_rad;
+    out_cfg->verify_max_speed_m_s = d.verify_max_speed_m_s;
+    out_cfg->verify_settle_ticks = d.verify_settle_ticks;
+    qnc_default_path_tracker_config(&out_cfg->tracker);
+}
+
+qnc_pole_slalom_fsm_t* qnc_pole_slalom_fsm_create(const qnc_pole_slalom_fsm_config_t* cfg) {
+    quad_nav_core::PoleSlalomFsmConfig cpp_cfg{};
+    if (cfg != nullptr) {
+        if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_pole_slalom_fsm_config_t)) ||
+            cfg->tracker.struct_size != static_cast<uint32_t>(sizeof(qnc_path_tracker_config_t))) {
+            return nullptr;
+        }
+        cpp_cfg = from_c_pole_fsm_cfg(*cfg);
+        if (quad_nav_core::validate_pole_slalom_fsm_config(cpp_cfg) != quad_nav_core::Status::kOk) {
+            return nullptr;
+        }
+    }
+    auto* obj = new qnc_pole_slalom_fsm_t{};
+    if (obj->impl.configure(cpp_cfg) != quad_nav_core::Status::kOk) {
+        delete obj;
+        return nullptr;
+    }
+    return obj;
+}
+
+void qnc_pole_slalom_fsm_destroy(qnc_pole_slalom_fsm_t* fsm) { delete fsm; }
+void qnc_pole_slalom_fsm_reset(qnc_pole_slalom_fsm_t* fsm) { if (fsm) fsm->impl.reset(); }
+
+int32_t qnc_pole_slalom_fsm_step(
+    qnc_pole_slalom_fsm_t* fsm,
+    double sim_time_s,
+    const qnc_leg_odom_state_t* odom_state,
+    double odom_age_s,
+    const double q_joints[12],
+    const qnc_pole_slalom_detection_t* det_opt,
+    qnc_pole_slalom_fsm_output_t* out_fsm) {
+    if (fsm == nullptr || odom_state == nullptr || q_joints == nullptr || out_fsm == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (odom_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t)) ||
+        out_fsm->struct_size != static_cast<uint32_t>(sizeof(qnc_pole_slalom_fsm_output_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (det_opt != nullptr &&
+        det_opt->struct_size != static_cast<uint32_t>(sizeof(qnc_pole_slalom_detection_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    std::array<double, 12> q_arr{};
+    std::memcpy(q_arr.data(), q_joints, sizeof(double) * 12);
+    quad_nav_core::PoleSlalomDetectionResult det_cpp{};
+    const quad_nav_core::PoleSlalomDetectionResult* det_ptr = nullptr;
+    if (det_opt != nullptr) {
+        det_cpp = from_c_pole_det(*det_opt);
+        det_ptr = &det_cpp;
+    }
+    quad_nav_core::PoleSlalomFsmOutput cpp_out{};
+    const auto st = fsm->impl.step(
+        sim_time_s, from_c_leg_odom_state(*odom_state), odom_age_s, q_arr, det_ptr, cpp_out);
+    std::memset(out_fsm, 0, sizeof(*out_fsm));
+    out_fsm->struct_size = static_cast<uint32_t>(sizeof(qnc_pole_slalom_fsm_output_t));
+    out_fsm->state = static_cast<int32_t>(cpp_out.state);
+    out_fsm->hold_reason = static_cast<int32_t>(cpp_out.hold_reason);
+    out_fsm->vx_cmd = cpp_out.vx_cmd;
+    out_fsm->vy_cmd = cpp_out.vy_cmd;
+    out_fsm->wz_cmd = cpp_out.wz_cmd;
+    out_fsm->confirmed_pole_count = cpp_out.confirmed_pole_count;
+    out_fsm->corner_observed = cpp_out.corner_observed ? 1 : 0;
+    out_fsm->circle_a_reached = cpp_out.circle_a_reached ? 1 : 0;
+    out_fsm->circle_c_reached = cpp_out.circle_c_reached ? 1 : 0;
+    out_fsm->circle_b_reached = cpp_out.circle_b_reached ? 1 : 0;
+    out_fsm->skill_completed = cpp_out.skill_completed ? 1 : 0;
+    out_fsm->plan_version = cpp_out.plan_version;
+    out_fsm->circle_a_odom[0] = cpp_out.circle_a_odom[0]; out_fsm->circle_a_odom[1] = cpp_out.circle_a_odom[1];
+    out_fsm->circle_c_odom[0] = cpp_out.circle_c_odom[0]; out_fsm->circle_c_odom[1] = cpp_out.circle_c_odom[1];
+    out_fsm->circle_b_odom[0] = cpp_out.circle_b_odom[0]; out_fsm->circle_b_odom[1] = cpp_out.circle_b_odom[1];
+    for (int i = 0; i < 6; ++i) {
+        out_fsm->estimated_poles_odom[i * 2 + 0] = cpp_out.estimated_poles_odom[static_cast<std::size_t>(i)][0];
+        out_fsm->estimated_poles_odom[i * 2 + 1] = cpp_out.estimated_poles_odom[static_cast<std::size_t>(i)][1];
+    }
+    to_c_tracker_output(cpp_out.tracker_out, out_fsm->tracker_out);
+    return static_cast<int32_t>(st);
+}
+
+void qnc_default_ramp_stairs_detector_config(qnc_ramp_stairs_detector_config_t* out_cfg) {
+    if (out_cfg == nullptr) return;
+    quad_nav_core::RampStairsDetectorConfig d{};
+    std::memset(out_cfg, 0, sizeof(*out_cfg));
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_ramp_stairs_detector_config_t));
+    out_cfg->min_depth_m = d.support.min_depth_m;
+    out_cfg->max_depth_m = d.support.max_depth_m;
+    out_cfg->roi_x_min_m = d.roi_x_min_m;
+    out_cfg->roi_x_max_m = d.roi_x_max_m;
+    out_cfg->roi_y_abs_max_m = d.roi_y_abs_max_m;
+    out_cfg->roi_h_abs_max_m = d.roi_h_abs_max_m;
+    out_cfg->nominal_width_m = d.nominal_width_m;
+    out_cfg->width_min_m = d.width_min_m;
+    out_cfg->width_max_m = d.width_max_m;
+    out_cfg->ramp_angle_min_deg = d.ramp_angle_min_deg;
+    out_cfg->ramp_angle_max_deg = d.ramp_angle_max_deg;
+    out_cfg->ramp_max_cross_slope_deg = d.ramp_max_cross_slope_deg;
+    out_cfg->ramp_max_holdout_rms_m = d.ramp_max_holdout_rms_m;
+    out_cfg->ramp_min_span_m = d.ramp_min_span_m;
+    out_cfg->stair_rise_min_m = d.stair_rise_min_m;
+    out_cfg->stair_rise_max_m = d.stair_rise_max_m;
+    out_cfg->stair_tread_min_m = d.stair_tread_min_m;
+    out_cfg->stair_tread_max_m = d.stair_tread_max_m;
+    out_cfg->stair_min_levels = d.stair_min_levels;
+    out_cfg->stair_max_holdout_rms_m = d.stair_max_holdout_rms_m;
+    out_cfg->mutual_exclusion_error_ratio = d.mutual_exclusion_error_ratio;
+    out_cfg->min_roi_points = d.min_roi_points;
+}
+
+qnc_ramp_stairs_detector_t* qnc_ramp_stairs_detector_create(const qnc_ramp_stairs_detector_config_t* cfg) {
+    quad_nav_core::RampStairsDetectorConfig cpp_cfg{};
+    if (cfg != nullptr) {
+        if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_ramp_stairs_detector_config_t))) {
+            return nullptr;
+        }
+        cpp_cfg = from_c_rs_det_cfg(*cfg);
+        if (quad_nav_core::validate_ramp_stairs_detector_config(cpp_cfg) != quad_nav_core::Status::kOk) {
+            return nullptr;
+        }
+    }
+    auto* obj = new qnc_ramp_stairs_detector_t{};
+    if (obj->impl.configure(cpp_cfg) != quad_nav_core::Status::kOk) {
+        delete obj;
+        return nullptr;
+    }
+    return obj;
+}
+
+void qnc_ramp_stairs_detector_destroy(qnc_ramp_stairs_detector_t* det) { delete det; }
+void qnc_ramp_stairs_detector_reset(qnc_ramp_stairs_detector_t* det) { if (det) det->impl.reset(); }
+
+int32_t qnc_ramp_stairs_detector_detect(
+    qnc_ramp_stairs_detector_t* det,
+    double sim_time_s,
+    int64_t step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    double foot_support_z_bg_override,
+    qnc_ramp_stairs_detection_t* out_det) {
+    if (det == nullptr || imu_quat_wxyz == nullptr || out_det == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_det->struct_size != static_cast<uint32_t>(sizeof(qnc_ramp_stairs_detection_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    quad_nav_core::DepthFrameView view{};
+    int32_t err_st = 0;
+    if (!build_validated_depth_view(
+            sim_time_s, step_index, depth_m, valid_mask, width, height,
+            K_row_major, T_body_optical_row_major, view, err_st)) {
+        return err_st;
+    }
+    const std::array<double, 4> q_in{imu_quat_wxyz[0], imu_quat_wxyz[1], imu_quat_wxyz[2], imu_quat_wxyz[3]};
+    quad_nav_core::RampStairsDetectionResult cpp_out{};
+    const auto st = det->impl.detect(view, q_in, cpp_out, foot_support_z_bg_override);
+    to_c_rs_det(cpp_out, *out_det);
+    return static_cast<int32_t>(st);
+}
+
+void qnc_default_ramp_stairs_fsm_config(qnc_ramp_stairs_fsm_config_t* out_cfg) {
+    if (out_cfg == nullptr) return;
+    quad_nav_core::RampStairsFsmConfig d{};
+    std::memset(out_cfg, 0, sizeof(*out_cfg));
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_ramp_stairs_fsm_config_t));
+    out_cfg->target_type = static_cast<int32_t>(d.target_type);
+    out_cfg->expect_descending = d.expect_descending ? 1 : 0;
+    out_cfg->search_speed_m_s = d.search_speed_m_s;
+    out_cfg->search_step_m = d.search_step_m;
+    out_cfg->search_max_dist_m = d.search_max_dist_m;
+    out_cfg->min_lock_votes = d.min_lock_votes;
+    out_cfg->lock_pos_tol_m = d.lock_pos_tol_m;
+    out_cfg->lock_yaw_tol_deg = d.lock_yaw_tol_deg;
+    out_cfg->approach_offset_m = d.approach_offset_m;
+    out_cfg->align_lat_tol_m = d.align_lat_tol_m;
+    out_cfg->align_yaw_tol_rad = d.align_yaw_tol_rad;
+    out_cfg->align_speed_m_s = d.align_speed_m_s;
+    out_cfg->cross_speed_ascend_m_s = d.cross_speed_ascend_m_s;
+    out_cfg->cross_speed_descend_m_s = d.cross_speed_descend_m_s;
+    out_cfg->nominal_length_m = d.nominal_length_m;
+    out_cfg->exit_clear_extra_m = d.exit_clear_extra_m;
+    out_cfg->rear_foot_clear_margin_m = d.rear_foot_clear_margin_m;
+    out_cfg->path_ds_m = d.path_ds_m;
+    out_cfg->min_odom_confidence = d.min_odom_confidence;
+    out_cfg->max_low_conf_ticks = d.max_low_conf_ticks;
+    out_cfg->odom_timeout_s = d.odom_timeout_s;
+    out_cfg->max_tilt_stop_rad = d.max_tilt_stop_rad;
+    out_cfg->verify_max_tilt_rad = d.verify_max_tilt_rad;
+    out_cfg->verify_max_speed_m_s = d.verify_max_speed_m_s;
+    out_cfg->verify_settle_ticks = d.verify_settle_ticks;
+    qnc_default_path_tracker_config(&out_cfg->tracker);
+}
+
+qnc_ramp_stairs_fsm_t* qnc_ramp_stairs_fsm_create(const qnc_ramp_stairs_fsm_config_t* cfg) {
+    quad_nav_core::RampStairsFsmConfig cpp_cfg{};
+    if (cfg != nullptr) {
+        if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_ramp_stairs_fsm_config_t)) ||
+            cfg->tracker.struct_size != static_cast<uint32_t>(sizeof(qnc_path_tracker_config_t))) {
+            return nullptr;
+        }
+        cpp_cfg = from_c_rs_fsm_cfg(*cfg);
+        if (quad_nav_core::validate_ramp_stairs_fsm_config(cpp_cfg) != quad_nav_core::Status::kOk) {
+            return nullptr;
+        }
+    }
+    auto* obj = new qnc_ramp_stairs_fsm_t{};
+    if (obj->impl.configure(cpp_cfg) != quad_nav_core::Status::kOk) {
+        delete obj;
+        return nullptr;
+    }
+    return obj;
+}
+
+void qnc_ramp_stairs_fsm_destroy(qnc_ramp_stairs_fsm_t* fsm) { delete fsm; }
+void qnc_ramp_stairs_fsm_reset(qnc_ramp_stairs_fsm_t* fsm) { if (fsm) fsm->impl.reset(); }
+
+int32_t qnc_ramp_stairs_fsm_step(
+    qnc_ramp_stairs_fsm_t* fsm,
+    double sim_time_s,
+    const qnc_leg_odom_state_t* odom_state,
+    double odom_age_s,
+    const double q_joints[12],
+    const qnc_ramp_stairs_detection_t* det_opt,
+    qnc_ramp_stairs_fsm_output_t* out_fsm) {
+    if (fsm == nullptr || odom_state == nullptr || q_joints == nullptr || out_fsm == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (odom_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t)) ||
+        out_fsm->struct_size != static_cast<uint32_t>(sizeof(qnc_ramp_stairs_fsm_output_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (det_opt != nullptr &&
+        det_opt->struct_size != static_cast<uint32_t>(sizeof(qnc_ramp_stairs_detection_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    std::array<double, 12> q_arr{};
+    std::memcpy(q_arr.data(), q_joints, sizeof(double) * 12);
+    quad_nav_core::RampStairsDetectionResult det_cpp{};
+    const quad_nav_core::RampStairsDetectionResult* det_ptr = nullptr;
+    if (det_opt != nullptr) {
+        det_cpp = from_c_rs_det(*det_opt);
+        det_ptr = &det_cpp;
+    }
+    quad_nav_core::RampStairsFsmOutput cpp_out{};
+    const auto st = fsm->impl.step(
+        sim_time_s, from_c_leg_odom_state(*odom_state), odom_age_s, q_arr, det_ptr, cpp_out);
+    std::memset(out_fsm, 0, sizeof(*out_fsm));
+    out_fsm->struct_size = static_cast<uint32_t>(sizeof(qnc_ramp_stairs_fsm_output_t));
+    out_fsm->state = static_cast<int32_t>(cpp_out.state);
+    out_fsm->hold_reason = static_cast<int32_t>(cpp_out.hold_reason);
+    out_fsm->locked_type = static_cast<int32_t>(cpp_out.locked_type);
+    out_fsm->vx_cmd = cpp_out.vx_cmd;
+    out_fsm->vy_cmd = cpp_out.vy_cmd;
+    out_fsm->wz_cmd = cpp_out.wz_cmd;
+    out_fsm->lock_votes = cpp_out.lock_votes;
+    out_fsm->all_feet_cleared_exit = cpp_out.all_feet_cleared_exit ? 1 : 0;
+    out_fsm->skill_completed = cpp_out.skill_completed ? 1 : 0;
+    out_fsm->slope_deg = cpp_out.slope_deg;
+    out_fsm->robot_x_in_h_m = cpp_out.robot_x_in_h_m;
+    out_fsm->robot_y_in_h_m = cpp_out.robot_y_in_h_m;
+    out_fsm->rear_foot_min_s_past_exit_m = cpp_out.rear_foot_min_s_past_exit_m;
+    std::memcpy(out_fsm->entrance_odom, cpp_out.entrance_odom.data(), sizeof(double) * 3);
+    std::memcpy(out_fsm->exit_odom, cpp_out.exit_odom.data(), sizeof(double) * 3);
+    out_fsm->axis_yaw_odom = cpp_out.axis_yaw_odom;
+    to_c_tracker_output(cpp_out.tracker_out, out_fsm->tracker_out);
+    return static_cast<int32_t>(st);
+}
+
+void qnc_default_rough_pit_detector_config(qnc_rough_pit_detector_config_t* out_cfg) {
+    if (out_cfg == nullptr) return;
+    quad_nav_core::RoughPitDetectorConfig d{};
+    std::memset(out_cfg, 0, sizeof(*out_cfg));
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_rough_pit_detector_config_t));
+    out_cfg->min_depth_m = d.support.min_depth_m;
+    out_cfg->max_depth_m = d.support.max_depth_m;
+    out_cfg->roi_x_min_m = d.roi_x_min_m;
+    out_cfg->roi_x_max_m = d.roi_x_max_m;
+    out_cfg->roi_y_abs_max_m = d.roi_y_abs_max_m;
+    out_cfg->roi_h_min_m = d.roi_h_min_m;
+    out_cfg->roi_h_max_m = d.roi_h_max_m;
+    out_cfg->grid_res_m = d.grid_res_m;
+    out_cfg->window_size_m = d.window_size_m;
+    out_cfg->min_window_cells = d.min_window_cells;
+    out_cfg->roughness_min_m = d.roughness_min_m;
+    out_cfg->roughness_max_m = d.roughness_max_m;
+    out_cfg->min_rough_area_m2 = d.min_rough_area_m2;
+    out_cfg->min_rough_windows = d.min_rough_windows;
+    out_cfg->wall_h_min_m = d.wall_h_min_m;
+    out_cfg->wall_h_max_m = d.wall_h_max_m;
+    out_cfg->inner_width_min_m = d.inner_width_min_m;
+    out_cfg->inner_width_max_m = d.inner_width_max_m;
+    out_cfg->nominal_inner_width_m = d.nominal_inner_width_m;
+}
+
+qnc_rough_pit_detector_t* qnc_rough_pit_detector_create(const qnc_rough_pit_detector_config_t* cfg) {
+    quad_nav_core::RoughPitDetectorConfig cpp_cfg{};
+    if (cfg != nullptr) {
+        if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_rough_pit_detector_config_t))) {
+            return nullptr;
+        }
+        cpp_cfg = from_c_pit_det_cfg(*cfg);
+        if (quad_nav_core::validate_rough_pit_detector_config(cpp_cfg) != quad_nav_core::Status::kOk) {
+            return nullptr;
+        }
+    }
+    auto* obj = new qnc_rough_pit_detector_t{};
+    if (obj->impl.configure(cpp_cfg) != quad_nav_core::Status::kOk) {
+        delete obj;
+        return nullptr;
+    }
+    return obj;
+}
+
+void qnc_rough_pit_detector_destroy(qnc_rough_pit_detector_t* det) { delete det; }
+void qnc_rough_pit_detector_reset(qnc_rough_pit_detector_t* det) { if (det) det->impl.reset(); }
+
+int32_t qnc_rough_pit_detector_detect(
+    qnc_rough_pit_detector_t* det,
+    double sim_time_s,
+    int64_t step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    double foot_support_z_bg_override,
+    qnc_rough_pit_detection_t* out_det) {
+    if (det == nullptr || imu_quat_wxyz == nullptr || out_det == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_det->struct_size != static_cast<uint32_t>(sizeof(qnc_rough_pit_detection_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    quad_nav_core::DepthFrameView view{};
+    int32_t err_st = 0;
+    if (!build_validated_depth_view(
+            sim_time_s, step_index, depth_m, valid_mask, width, height,
+            K_row_major, T_body_optical_row_major, view, err_st)) {
+        return err_st;
+    }
+    const std::array<double, 4> q_in{imu_quat_wxyz[0], imu_quat_wxyz[1], imu_quat_wxyz[2], imu_quat_wxyz[3]};
+    quad_nav_core::RoughPitDetectionResult cpp_out{};
+    const auto st = det->impl.detect(view, q_in, cpp_out, foot_support_z_bg_override);
+    to_c_pit_det(cpp_out, *out_det);
+    return static_cast<int32_t>(st);
+}
+
+void qnc_default_rough_pit_fsm_config(qnc_rough_pit_fsm_config_t* out_cfg) {
+    if (out_cfg == nullptr) return;
+    quad_nav_core::RoughPitFsmConfig d{};
+    std::memset(out_cfg, 0, sizeof(*out_cfg));
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_rough_pit_fsm_config_t));
+    out_cfg->search_speed_m_s = d.search_speed_m_s;
+    out_cfg->search_step_m = d.search_step_m;
+    out_cfg->search_max_dist_m = d.search_max_dist_m;
+    out_cfg->min_lock_votes = d.min_lock_votes;
+    out_cfg->lock_pos_tol_m = d.lock_pos_tol_m;
+    out_cfg->lock_yaw_tol_deg = d.lock_yaw_tol_deg;
+    out_cfg->align_speed_m_s = d.align_speed_m_s;
+    out_cfg->cross_speed_m_s = d.cross_speed_m_s;
+    out_cfg->arm1_length_m = d.arm1_length_m;
+    out_cfg->arm2_length_m = d.arm2_length_m;
+    out_cfg->l_turn_deg = d.l_turn_deg;
+    out_cfg->exit_clear_extra_m = d.exit_clear_extra_m;
+    out_cfg->rear_foot_clear_margin_m = d.rear_foot_clear_margin_m;
+    out_cfg->path_ds_m = d.path_ds_m;
+    out_cfg->min_odom_confidence = d.min_odom_confidence;
+    out_cfg->max_low_conf_ticks = d.max_low_conf_ticks;
+    out_cfg->odom_timeout_s = d.odom_timeout_s;
+    out_cfg->max_tilt_stop_rad = d.max_tilt_stop_rad;
+    out_cfg->verify_max_tilt_rad = d.verify_max_tilt_rad;
+    out_cfg->verify_max_speed_m_s = d.verify_max_speed_m_s;
+    out_cfg->verify_settle_ticks = d.verify_settle_ticks;
+    qnc_default_path_tracker_config(&out_cfg->tracker);
+}
+
+qnc_rough_pit_fsm_t* qnc_rough_pit_fsm_create(const qnc_rough_pit_fsm_config_t* cfg) {
+    quad_nav_core::RoughPitFsmConfig cpp_cfg{};
+    if (cfg != nullptr) {
+        if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_rough_pit_fsm_config_t)) ||
+            cfg->tracker.struct_size != static_cast<uint32_t>(sizeof(qnc_path_tracker_config_t))) {
+            return nullptr;
+        }
+        cpp_cfg = from_c_pit_fsm_cfg(*cfg);
+        if (quad_nav_core::validate_rough_pit_fsm_config(cpp_cfg) != quad_nav_core::Status::kOk) {
+            return nullptr;
+        }
+    }
+    auto* obj = new qnc_rough_pit_fsm_t{};
+    if (obj->impl.configure(cpp_cfg) != quad_nav_core::Status::kOk) {
+        delete obj;
+        return nullptr;
+    }
+    return obj;
+}
+
+void qnc_rough_pit_fsm_destroy(qnc_rough_pit_fsm_t* fsm) { delete fsm; }
+void qnc_rough_pit_fsm_reset(qnc_rough_pit_fsm_t* fsm) { if (fsm) fsm->impl.reset(); }
+
+int32_t qnc_rough_pit_fsm_step(
+    qnc_rough_pit_fsm_t* fsm,
+    double sim_time_s,
+    const qnc_leg_odom_state_t* odom_state,
+    double odom_age_s,
+    const double q_joints[12],
+    const qnc_rough_pit_detection_t* det_opt,
+    qnc_rough_pit_fsm_output_t* out_fsm) {
+    if (fsm == nullptr || odom_state == nullptr || q_joints == nullptr || out_fsm == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (odom_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t)) ||
+        out_fsm->struct_size != static_cast<uint32_t>(sizeof(qnc_rough_pit_fsm_output_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (det_opt != nullptr &&
+        det_opt->struct_size != static_cast<uint32_t>(sizeof(qnc_rough_pit_detection_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    std::array<double, 12> q_arr{};
+    std::memcpy(q_arr.data(), q_joints, sizeof(double) * 12);
+    quad_nav_core::RoughPitDetectionResult det_cpp{};
+    const quad_nav_core::RoughPitDetectionResult* det_ptr = nullptr;
+    if (det_opt != nullptr) {
+        det_cpp = from_c_pit_det(*det_opt);
+        det_ptr = &det_cpp;
+    }
+    quad_nav_core::RoughPitFsmOutput cpp_out{};
+    const auto st = fsm->impl.step(
+        sim_time_s, from_c_leg_odom_state(*odom_state), odom_age_s, q_arr, det_ptr, cpp_out);
+    std::memset(out_fsm, 0, sizeof(*out_fsm));
+    out_fsm->struct_size = static_cast<uint32_t>(sizeof(qnc_rough_pit_fsm_output_t));
+    out_fsm->state = static_cast<int32_t>(cpp_out.state);
+    out_fsm->hold_reason = static_cast<int32_t>(cpp_out.hold_reason);
+    out_fsm->vx_cmd = cpp_out.vx_cmd;
+    out_fsm->vy_cmd = cpp_out.vy_cmd;
+    out_fsm->wz_cmd = cpp_out.wz_cmd;
+    out_fsm->lock_votes = cpp_out.lock_votes;
+    out_fsm->roughness_p90_p10_m = cpp_out.roughness_p90_p10_m;
+    out_fsm->all_feet_cleared_exit = cpp_out.all_feet_cleared_exit ? 1 : 0;
+    out_fsm->skill_completed = cpp_out.skill_completed ? 1 : 0;
+    out_fsm->rear_foot_min_s_past_exit_m = cpp_out.rear_foot_min_s_past_exit_m;
+    std::memcpy(out_fsm->entrance_odom, cpp_out.entrance_odom.data(), sizeof(double) * 3);
+    std::memcpy(out_fsm->exit_odom, cpp_out.exit_odom.data(), sizeof(double) * 3);
+    out_fsm->axis_yaw_odom = cpp_out.axis_yaw_odom;
+    out_fsm->exit_yaw_odom = cpp_out.exit_yaw_odom;
+    to_c_tracker_output(cpp_out.tracker_out, out_fsm->tracker_out);
+    return static_cast<int32_t>(st);
+}
+
+void qnc_default_ext_obstacle_detector_config(qnc_ext_obstacle_detector_config_t* out_cfg) {
+    if (out_cfg == nullptr) return;
+    quad_nav_core::ExtObstacleDetectorConfig d{};
+    std::memset(out_cfg, 0, sizeof(*out_cfg));
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_ext_obstacle_detector_config_t));
+    out_cfg->min_depth_m = d.support.min_depth_m;
+    out_cfg->max_depth_m = d.support.max_depth_m;
+    out_cfg->robot_standing_height_m = d.robot_standing_height_m;
+    out_cfg->robot_crouch_height_m = d.robot_crouch_height_m;
+    out_cfg->crouch_capability_enabled = d.crouch_capability_enabled ? 1 : 0;
+    out_cfg->jump_capability_enabled = d.jump_capability_enabled ? 1 : 0;
+    out_cfg->foothold_capability_enabled = d.foothold_capability_enabled ? 1 : 0;
+    out_cfg->high_wall_width_min_m = d.high_wall_width_min_m;
+    out_cfg->high_wall_width_max_m = d.high_wall_width_max_m;
+    out_cfg->high_wall_height_min_m = d.high_wall_height_min_m;
+    out_cfg->high_wall_height_max_m = d.high_wall_height_max_m;
+    out_cfg->high_wall_min_vertical_coverage = d.high_wall_min_vertical_coverage;
+    out_cfg->limit_frame_clear_width_min_m = d.limit_frame_clear_width_min_m;
+    out_cfg->limit_frame_clear_width_max_m = d.limit_frame_clear_width_max_m;
+    out_cfg->limit_frame_clear_height_min_m = d.limit_frame_clear_height_min_m;
+    out_cfg->limit_frame_clear_height_max_m = d.limit_frame_clear_height_max_m;
+    out_cfg->limit_frame_min_bg_pierce_rays = d.limit_frame_min_bg_pierce_rays;
+    out_cfg->gap_min_width_m = d.gap_min_width_m;
+    out_cfg->gap_max_width_m = d.gap_max_width_m;
+    out_cfg->gap_max_bank_height_diff_m = d.gap_max_bank_height_diff_m;
+    out_cfg->gap_max_edge_parallel_err_deg = d.gap_max_edge_parallel_err_deg;
+    out_cfg->gap_min_pierce_rays = d.gap_min_pierce_rays;
+    out_cfg->stone_size_min_m = d.stone_size_min_m;
+    out_cfg->stone_size_max_m = d.stone_size_max_m;
+    out_cfg->stone_safe_inner_half_m = d.stone_safe_inner_half_m;
+    out_cfg->stone_min_count = d.stone_min_count;
+    out_cfg->tire_outer_r_min_m = d.tire_outer_r_min_m;
+    out_cfg->tire_outer_r_max_m = d.tire_outer_r_max_m;
+    out_cfg->tire_pitch_min_m = d.tire_pitch_min_m;
+    out_cfg->tire_pitch_max_m = d.tire_pitch_max_m;
+    out_cfg->tire_height_min_m = d.tire_height_min_m;
+    out_cfg->tire_height_max_m = d.tire_height_max_m;
+    out_cfg->tire_min_count = d.tire_min_count;
+}
+
+qnc_ext_obstacle_detector_t* qnc_ext_obstacle_detector_create(const qnc_ext_obstacle_detector_config_t* cfg) {
+    quad_nav_core::ExtObstacleDetectorConfig cpp_cfg{};
+    if (cfg != nullptr) {
+        if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_ext_obstacle_detector_config_t))) {
+            return nullptr;
+        }
+        cpp_cfg = from_c_ext_det_cfg(*cfg);
+        if (quad_nav_core::validate_ext_obstacle_detector_config(cpp_cfg) != quad_nav_core::Status::kOk) {
+            return nullptr;
+        }
+    }
+    auto* obj = new qnc_ext_obstacle_detector_t{};
+    if (obj->impl.configure(cpp_cfg) != quad_nav_core::Status::kOk) {
+        delete obj;
+        return nullptr;
+    }
+    return obj;
+}
+
+void qnc_ext_obstacle_detector_destroy(qnc_ext_obstacle_detector_t* det) { delete det; }
+void qnc_ext_obstacle_detector_reset(qnc_ext_obstacle_detector_t* det) { if (det) det->impl.reset(); }
+
+int32_t qnc_ext_obstacle_detector_detect(
+    qnc_ext_obstacle_detector_t* det,
+    int32_t target_type,
+    double sim_time_s,
+    int64_t step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    double foot_support_z_bg_override,
+    qnc_ext_obstacle_detection_t* out_det) {
+    if (det == nullptr || imu_quat_wxyz == nullptr || out_det == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_det->struct_size != static_cast<uint32_t>(sizeof(qnc_ext_obstacle_detection_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    quad_nav_core::DepthFrameView view{};
+    int32_t err_st = 0;
+    if (!build_validated_depth_view(
+            sim_time_s, step_index, depth_m, valid_mask, width, height,
+            K_row_major, T_body_optical_row_major, view, err_st)) {
+        return err_st;
+    }
+    const std::array<double, 4> q_in{imu_quat_wxyz[0], imu_quat_wxyz[1], imu_quat_wxyz[2], imu_quat_wxyz[3]};
+    quad_nav_core::ExtObstacleDetectionResult cpp_out{};
+    const auto st = det->impl.detect(
+        static_cast<quad_nav_core::ObstacleType>(target_type),
+        view, q_in, cpp_out, foot_support_z_bg_override);
+    to_c_ext_det(cpp_out, *out_det);
+    return static_cast<int32_t>(st);
+}
+
+void qnc_default_mission_course_config(qnc_mission_course_config_t* out_cfg) {
+    if (out_cfg == nullptr) return;
+    std::memset(out_cfg, 0, sizeof(*out_cfg));
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_mission_course_config_t));
+    out_cfg->num_stages = 1;
+    quad_nav_core::TransitionHint def_hint{};
+    for (int i = 0; i < 16; ++i) {
+        out_cfg->stages[i].struct_size = static_cast<uint32_t>(sizeof(qnc_mission_stage_spec_t));
+        out_cfg->stages[i].obstacle_type = static_cast<int32_t>(quad_nav_core::ObstacleType::kNarrowBridge);
+        out_cfg->stages[i].nominal_length_m = 3.00;
+        out_cfg->stages[i].nominal_width_m = 0.40;
+        out_cfg->stages[i].arm2_length_m = 0.0;
+        out_cfg->stages[i].l_turn_deg = 90.0;
+        out_cfg->stages[i].expect_descending = 0;
+        out_cfg->stages[i].capability_enabled = 1;
+        out_cfg->stages[i].timeout_s = 45.0;
+        out_cfg->stages[i].post_stage_turn_deg = 0.0;
+        out_cfg->stages[i].transit_fwd_m = def_hint.transit_fwd_m;
+        out_cfg->stages[i].transit_lat_m = def_hint.transit_lat_m;
+        out_cfg->stages[i].transit_turn_deg = def_hint.transit_turn_deg;
+        out_cfg->stages[i].search_yaw_half_deg = def_hint.search_yaw_half_deg;
+        out_cfg->stages[i].expect_lock_dist_min_m = def_hint.expect_lock_dist_min_m;
+        out_cfg->stages[i].expect_lock_dist_max_m = def_hint.expect_lock_dist_max_m;
+        out_cfg->stages[i].max_safe_advance_m = def_hint.max_safe_advance_m;
+    }
+    qnc_default_bridge_detector_config(&out_cfg->bridge_detector);
+    qnc_default_obstacle_track_config(&out_cfg->bridge_track);
+    qnc_default_bridge_fsm_config(&out_cfg->bridge_fsm);
+    qnc_default_pole_slalom_detector_config(&out_cfg->pole_detector);
+    qnc_default_pole_slalom_fsm_config(&out_cfg->pole_fsm);
+    qnc_default_ramp_stairs_detector_config(&out_cfg->ramp_stairs_detector);
+    qnc_default_ramp_stairs_fsm_config(&out_cfg->ramp_fsm);
+    out_cfg->ramp_fsm.target_type = static_cast<int32_t>(quad_nav_core::ObstacleType::kRamp);
+    qnc_default_ramp_stairs_fsm_config(&out_cfg->stairs_fsm);
+    out_cfg->stairs_fsm.target_type = static_cast<int32_t>(quad_nav_core::ObstacleType::kStairs);
+    qnc_default_rough_pit_detector_config(&out_cfg->rough_pit_detector);
+    qnc_default_rough_pit_fsm_config(&out_cfg->rough_pit_fsm);
+    qnc_default_ext_obstacle_detector_config(&out_cfg->ext_detector);
+    quad_nav_core::MissionCourseConfig def{};
+    out_cfg->min_odom_confidence = def.min_odom_confidence;
+    out_cfg->odom_timeout_s = def.odom_timeout_s;
+    out_cfg->max_tilt_stop_rad = def.max_tilt_stop_rad;
+    out_cfg->transition_turn_speed_rad_s = def.transition_turn_speed_rad_s;
+}
+
+qnc_mission_manager_t* qnc_mission_manager_create(const qnc_mission_course_config_t* cfg) {
+    quad_nav_core::MissionCourseConfig cpp_cfg{};
+    cpp_cfg.num_stages = 1;
+    cpp_cfg.stages[0] = quad_nav_core::MissionStageSpec{};
+    cpp_cfg.ramp_fsm.target_type = quad_nav_core::ObstacleType::kRamp;
+    cpp_cfg.stairs_fsm.target_type = quad_nav_core::ObstacleType::kStairs;
+
+    if (cfg != nullptr) {
+        if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_mission_course_config_t)) ||
+            cfg->bridge_detector.struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_detector_config_t)) ||
+            cfg->bridge_track.struct_size != static_cast<uint32_t>(sizeof(qnc_obstacle_track_config_t)) ||
+            cfg->bridge_fsm.struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_fsm_config_t)) ||
+            cfg->pole_detector.struct_size != static_cast<uint32_t>(sizeof(qnc_pole_slalom_detector_config_t)) ||
+            cfg->pole_fsm.struct_size != static_cast<uint32_t>(sizeof(qnc_pole_slalom_fsm_config_t)) ||
+            cfg->ramp_stairs_detector.struct_size != static_cast<uint32_t>(sizeof(qnc_ramp_stairs_detector_config_t)) ||
+            cfg->ramp_fsm.struct_size != static_cast<uint32_t>(sizeof(qnc_ramp_stairs_fsm_config_t)) ||
+            cfg->stairs_fsm.struct_size != static_cast<uint32_t>(sizeof(qnc_ramp_stairs_fsm_config_t)) ||
+            cfg->rough_pit_detector.struct_size != static_cast<uint32_t>(sizeof(qnc_rough_pit_detector_config_t)) ||
+            cfg->rough_pit_fsm.struct_size != static_cast<uint32_t>(sizeof(qnc_rough_pit_fsm_config_t)) ||
+            cfg->ext_detector.struct_size != static_cast<uint32_t>(sizeof(qnc_ext_obstacle_detector_config_t))) {
+            return nullptr;
+        }
+        if (cfg->num_stages < 1 || cfg->num_stages > 16) {
+            return nullptr;
+        }
+        cpp_cfg.num_stages = cfg->num_stages;
+        for (int32_t i = 0; i < cfg->num_stages; ++i) {
+            if (cfg->stages[i].struct_size != static_cast<uint32_t>(sizeof(qnc_mission_stage_spec_t))) {
+                return nullptr;
+            }
+            auto& s = cpp_cfg.stages[static_cast<std::size_t>(i)];
+            s.obstacle_type = static_cast<quad_nav_core::ObstacleType>(cfg->stages[i].obstacle_type);
+            s.nominal_length_m = cfg->stages[i].nominal_length_m;
+            s.nominal_width_m = cfg->stages[i].nominal_width_m;
+            s.arm2_length_m = cfg->stages[i].arm2_length_m;
+            s.l_turn_deg = cfg->stages[i].l_turn_deg;
+            s.expect_descending = (cfg->stages[i].expect_descending != 0);
+            s.capability_enabled = (cfg->stages[i].capability_enabled != 0);
+            s.timeout_s = cfg->stages[i].timeout_s;
+            s.post_stage_turn_deg = cfg->stages[i].post_stage_turn_deg;
+            s.transition_hint.transit_fwd_m = cfg->stages[i].transit_fwd_m;
+            s.transition_hint.transit_lat_m = cfg->stages[i].transit_lat_m;
+            s.transition_hint.transit_turn_deg = cfg->stages[i].transit_turn_deg;
+            s.transition_hint.search_yaw_half_deg = cfg->stages[i].search_yaw_half_deg;
+            s.transition_hint.expect_lock_dist_min_m = cfg->stages[i].expect_lock_dist_min_m;
+            s.transition_hint.expect_lock_dist_max_m = cfg->stages[i].expect_lock_dist_max_m;
+            s.transition_hint.max_safe_advance_m = cfg->stages[i].max_safe_advance_m;
+        }
+        cpp_cfg.bridge_detector = from_c_bridge_cfg(cfg->bridge_detector);
+        cpp_cfg.bridge_track = from_c_track_cfg(cfg->bridge_track);
+        cpp_cfg.bridge_fsm = from_c_fsm_config(cfg->bridge_fsm);
+        cpp_cfg.pole_detector = from_c_pole_det_cfg(cfg->pole_detector);
+        cpp_cfg.pole_fsm = from_c_pole_fsm_cfg(cfg->pole_fsm);
+        cpp_cfg.ramp_stairs_detector = from_c_rs_det_cfg(cfg->ramp_stairs_detector);
+        cpp_cfg.ramp_fsm = from_c_rs_fsm_cfg(cfg->ramp_fsm);
+        cpp_cfg.stairs_fsm = from_c_rs_fsm_cfg(cfg->stairs_fsm);
+        cpp_cfg.rough_pit_detector = from_c_pit_det_cfg(cfg->rough_pit_detector);
+        cpp_cfg.rough_pit_fsm = from_c_pit_fsm_cfg(cfg->rough_pit_fsm);
+        cpp_cfg.ext_detector = from_c_ext_det_cfg(cfg->ext_detector);
+        cpp_cfg.min_odom_confidence = cfg->min_odom_confidence;
+        cpp_cfg.odom_timeout_s = cfg->odom_timeout_s;
+        cpp_cfg.max_tilt_stop_rad = cfg->max_tilt_stop_rad;
+        cpp_cfg.transition_turn_speed_rad_s = cfg->transition_turn_speed_rad_s;
+    }
+
+    auto* obj = new qnc_mission_manager_t{};
+    if (obj->impl.configure(cpp_cfg) != quad_nav_core::Status::kOk) {
+        delete obj;
+        return nullptr;
+    }
+    return obj;
+}
+
+void qnc_mission_manager_destroy(qnc_mission_manager_t* mgr) { delete mgr; }
+void qnc_mission_manager_reset(qnc_mission_manager_t* mgr) { if (mgr) mgr->impl.reset(); }
+
+int32_t qnc_mission_manager_step(
+    qnc_mission_manager_t* mgr,
+    double sim_time_s,
+    const qnc_leg_odom_state_t* odom_state,
+    double odom_age_s,
+    const double q_joints[12],
+    int32_t has_depth,
+    double depth_time_s,
+    int64_t depth_step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    qnc_mission_output_t* out_mission) {
+    if (mgr == nullptr || odom_state == nullptr || q_joints == nullptr || out_mission == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (odom_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t)) ||
+        out_mission->struct_size != static_cast<uint32_t>(sizeof(qnc_mission_output_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    std::array<double, 12> q_arr{};
+    std::memcpy(q_arr.data(), q_joints, sizeof(double) * 12);
+
+    quad_nav_core::DepthFrameView view{};
+    const quad_nav_core::DepthFrameView* view_ptr = nullptr;
+    std::array<double, 4> imu_q{};
+    const std::array<double, 4>* imu_ptr = nullptr;
+    if (has_depth != 0) {
+        if (imu_quat_wxyz == nullptr) {
+            return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+        }
+        int32_t err_st = 0;
+        if (!build_validated_depth_view(
+                depth_time_s, depth_step_index, depth_m, valid_mask, width, height,
+                K_row_major, T_body_optical_row_major, view, err_st)) {
+            return err_st;
+        }
+        imu_q = {imu_quat_wxyz[0], imu_quat_wxyz[1], imu_quat_wxyz[2], imu_quat_wxyz[3]};
+        view_ptr = &view;
+        imu_ptr = &imu_q;
+    }
+
+    quad_nav_core::MissionOutput cpp_out{};
+    const auto st = mgr->impl.step(
+        sim_time_s, from_c_leg_odom_state(*odom_state), odom_age_s, q_arr, view_ptr, imu_ptr, cpp_out);
+
+    std::memset(out_mission, 0, sizeof(*out_mission));
+    out_mission->struct_size = static_cast<uint32_t>(sizeof(qnc_mission_output_t));
+    out_mission->mission_state = static_cast<int32_t>(cpp_out.mission_state);
+    out_mission->active_skill_state = static_cast<int32_t>(cpp_out.active_skill_state);
+    out_mission->hold_reason = static_cast<int32_t>(cpp_out.hold_reason);
+    out_mission->action_gate = static_cast<int32_t>(cpp_out.action_gate);
+    out_mission->failure_attribution = static_cast<int32_t>(cpp_out.failure_attribution);
+    out_mission->active_stage_index = cpp_out.active_stage_index;
+    out_mission->num_stages = cpp_out.num_stages;
+    out_mission->completed_stages = cpp_out.completed_stages;
+    out_mission->active_obstacle_type = static_cast<int32_t>(cpp_out.active_obstacle_type);
+    out_mission->mission_completed = cpp_out.mission_completed ? 1 : 0;
+    out_mission->vx_cmd = cpp_out.vx_cmd;
+    out_mission->vy_cmd = cpp_out.vy_cmd;
+    out_mission->wz_cmd = cpp_out.wz_cmd;
+    out_mission->active_target_locked = cpp_out.active_target_locked ? 1 : 0;
+    std::memcpy(out_mission->active_anchor_odom, cpp_out.active_anchor_odom.data(), sizeof(double) * 3);
+    out_mission->active_axis_yaw_odom = cpp_out.active_axis_yaw_odom;
+    out_mission->active_stage_elapsed_s = cpp_out.active_stage_elapsed_s;
+    out_mission->rel_odom_pos_std_m = cpp_out.rel_odom_pos_std_m;
+    out_mission->rel_odom_yaw_std_rad = cpp_out.rel_odom_yaw_std_rad;
+    out_mission->trigger_ready = cpp_out.trigger_ready ? 1 : 0;
+    out_mission->cliff_guard_active = cpp_out.cliff_guard_active ? 1 : 0;
+    return static_cast<int32_t>(st);
+}
+
+int32_t qnc_mission_manager_get_stage_log(
+    const qnc_mission_manager_t* mgr,
+    int32_t stage_index,
+    qnc_mission_stage_log_t* out_log) {
+    if (mgr == nullptr || out_log == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_log->struct_size != static_cast<uint32_t>(sizeof(qnc_mission_stage_log_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (stage_index < 0 || stage_index >= mgr->impl.config().num_stages) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    const auto& lg = mgr->impl.stage_log(stage_index);
+    std::memset(out_log, 0, sizeof(*out_log));
+    out_log->struct_size = static_cast<uint32_t>(sizeof(qnc_mission_stage_log_t));
+    out_log->stage_index = lg.stage_index;
+    out_log->obstacle_type = static_cast<int32_t>(lg.obstacle_type);
+    out_log->entered = lg.entered ? 1 : 0;
+    out_log->locked = lg.locked ? 1 : 0;
+    out_log->completed = lg.completed ? 1 : 0;
+    out_log->enter_time_s = lg.enter_time_s;
+    out_log->first_lock_time_s = lg.first_lock_time_s;
+    out_log->first_lock_dist_m = lg.first_lock_dist_m;
+    out_log->clear_time_s = lg.clear_time_s;
+    out_log->action_gate = static_cast<int32_t>(lg.action_gate);
+    out_log->failure_attribution = static_cast<int32_t>(lg.failure_attribution);
+    return static_cast<int32_t>(quad_nav_core::Status::kOk);
+}
+
+int32_t qnc_mission_manager_get_active_path(
+    const qnc_mission_manager_t* mgr,
+    qnc_path_point_2d_t* out_pts,
+    uint64_t capacity,
+    uint64_t* out_count,
+    double* out_total_length) {
+    if (mgr == nullptr || out_count == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    static const quad_nav_core::Path2D kEmptyPath{};
+    const auto& path = mgr->impl.has_active_path() ? mgr->impl.active_path() : kEmptyPath;
+    return copy_path_to_c_buffer(path, out_pts, capacity, out_count, out_total_length);
+}
+
+int32_t qnc_mission_manager_get_action_request(
+    const qnc_mission_manager_t* mgr,
+    qnc_action_request_t* out_req) {
+    if (mgr == nullptr || out_req == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_req->struct_size != static_cast<uint32_t>(sizeof(qnc_action_request_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    const auto& req = mgr->impl.active_action_request();
+    std::memset(out_req, 0, sizeof(*out_req));
+    out_req->struct_size = static_cast<uint32_t>(sizeof(qnc_action_request_t));
+    out_req->valid = req.valid ? 1 : 0;
+    out_req->trigger_ready = req.trigger_ready ? 1 : 0;
+    out_req->stage_index = req.stage_index;
+    out_req->obstacle_type = static_cast<int32_t>(req.obstacle_type);
+    out_req->action_gate = static_cast<int32_t>(req.action_gate);
+    std::memcpy(out_req->trigger_odom, req.trigger_odom.data(), sizeof(double) * 3);
+    out_req->axis_yaw_odom = req.axis_yaw_odom;
+    out_req->standoff_m = req.standoff_m;
+    out_req->width_m = req.width_m;
+    out_req->height_m = req.height_m;
+    out_req->gap_or_pitch_m = req.gap_or_pitch_m;
+    std::memcpy(out_req->exit_odom, req.exit_odom.data(), sizeof(double) * 3);
+    out_req->num_footholds = req.num_footholds;
+    for (int32_t i = 0; i < req.num_footholds && i < 12; ++i) {
+        const auto& fh = req.foothold_targets_odom[static_cast<std::size_t>(i)];
+        out_req->foothold_targets_odom[i * 3 + 0] = fh[0];
+        out_req->foothold_targets_odom[i * 3 + 1] = fh[1];
+        out_req->foothold_targets_odom[i * 3 + 2] = fh[2];
+    }
+    return static_cast<int32_t>(quad_nav_core::Status::kOk);
+}
+
+int32_t qnc_mission_manager_set_action_feedback(
+    qnc_mission_manager_t* mgr,
+    const qnc_action_feedback_t* fb) {
+    if (mgr == nullptr || fb == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (fb->struct_size != static_cast<uint32_t>(sizeof(qnc_action_feedback_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    quad_nav_core::ActionFeedback cpp_fb{};
+    cpp_fb.active = (fb->active != 0);
+    cpp_fb.completed = (fb->completed != 0);
+    cpp_fb.failed = (fb->failed != 0);
+    cpp_fb.suppress_airborne_estop = (fb->suppress_airborne_estop != 0);
+    mgr->impl.set_action_feedback(cpp_fb);
+    return static_cast<int32_t>(quad_nav_core::Status::kOk);
 }
 
 }  // extern "C"

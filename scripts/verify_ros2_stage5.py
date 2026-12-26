@@ -20,6 +20,7 @@ import json
 import math
 import os
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -29,7 +30,7 @@ from geometry_msgs.msg import PoseStamped, TwistStamped, Vector3Stamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import Imu, JointState
+from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from std_msgs.msg import String
 from visualization_msgs.msg import MarkerArray
 
@@ -57,8 +58,8 @@ def _sec_to_stamp(t_s: float) -> tuple[int, int]:
     return sec, max(0, nanosec)
 
 
-def _start_fsm_node(extra_args: list[str] | None = None) -> subprocess.Popen:
-    cmd = ["ros2", "run", "quad_nav_ros2", "bridge_fsm_node"]
+def _start_node(exe: str, extra_args: list[str] | None = None) -> subprocess.Popen:
+    cmd = ["ros2", "run", "quad_nav_ros2", exe]
     if extra_args:
         cmd.extend(extra_args)
     return subprocess.Popen(
@@ -67,6 +68,80 @@ def _start_fsm_node(extra_args: list[str] | None = None) -> subprocess.Popen:
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
+
+
+def _start_fsm_node(extra_args: list[str] | None = None) -> subprocess.Popen:
+    return _start_node("bridge_fsm_node", extra_args)
+
+
+def _render_synth_bridge_depth(
+    rx: float,
+    ry: float,
+    ryaw: float,
+    *,
+    bridge_x0: float = 2.00,
+    bridge_len: float = 3.00,
+    bridge_w: float = 0.40,
+    bridge_h: float = 0.10,
+    img_w: int = 160,
+    img_h: int = 120,
+    fx: float = 120.0,
+    fy: float = 120.0,
+) -> bytes:
+    """Synthesize a realistic 32FC1 D435i depth frame of flat ground + 3.0m narrow bridge."""
+    pitch = math.radians(20.0)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cam_x, cam_y, cam_z = 0.2495, 0.0, 0.0975
+    z_gnd = -0.303
+    z_top = z_gnd + bridge_h
+    cy_r, sy_r = math.cos(ryaw), math.sin(ryaw)
+    cx, cy_p = 0.5 * img_w, 0.5 * img_h
+    buf = bytearray(img_w * img_h * 4)
+    hw = 0.5 * bridge_w
+    bx1 = bridge_x0 + bridge_len
+    base_z = bridge_h if (bridge_x0 <= rx <= bx1 and abs(ry) <= hw + 0.08) else 0.0
+
+    for v in range(img_h):
+        yn = (v - cy_p) / fy
+        for u in range(img_w):
+            xn = (u - cx) / fx
+            dx_b = -sp * yn + cp
+            dy_b = -xn
+            dz_b = -cp * yn - sp
+            # World ray origin & direction
+            ox = rx + cy_r * cam_x - sy_r * cam_y
+            oy = ry + sy_r * cam_x + cy_r * cam_y
+            oz = cam_z + base_z
+            dx = cy_r * dx_b - sy_r * dy_b
+            dy = sy_r * dx_b + cy_r * dy_b
+            dz = dz_b
+
+            best_t = 1e9
+            # Ground plane z = z_gnd
+            if dz < -1e-4:
+                t = (z_gnd - oz) / dz
+                if 0.28 <= t <= 3.50:
+                    best_t = min(best_t, t)
+            # Bridge top deck z = z_top, x in [bridge_x0, bx1], |y| <= hw
+            if dz < -1e-4:
+                t = (z_top - oz) / dz
+                if 0.28 <= t <= 3.50:
+                    px = ox + t * dx
+                    py = oy + t * dy
+                    if bridge_x0 <= px <= bx1 and abs(py) <= hw:
+                        best_t = min(best_t, t)
+            # Bridge front face x = bridge_x0
+            if dx > 1e-4:
+                t = (bridge_x0 - ox) / dx
+                if 0.28 <= t <= 3.50:
+                    py = oy + t * dy
+                    pz = oz + t * dz
+                    if abs(py) <= hw and z_gnd <= pz <= z_top:
+                        best_t = min(best_t, t)
+
+            val = float(best_t) if best_t < 10.0 else float("nan")
+            struct.pack_into("<f", buf, (v * img_w + u) * 4, val)
+    return bytes(buf)
 
 
 def _stop_proc_group(proc: subprocess.Popen | None) -> None:
@@ -105,6 +180,8 @@ class Stage5LoopbackVerifier(Node):
         self.status_pub = self.create_publisher(String, "/quad_nav/bridge_status", reliable_qos)
         self.joint_pub = self.create_publisher(JointState, "/joint_states", qos_profile_sensor_data)
         self.imu_pub = self.create_publisher(Imu, "/imu/data", qos_profile_sensor_data)
+        self.cam_info_pub = self.create_publisher(CameraInfo, "/camera/depth/camera_info", reliable_qos)
+        self.depth_pub = self.create_publisher(Image, "/camera/depth/image_rect_raw", qos_profile_sensor_data)
 
         self.cmds: list[TwistStamped] = []
         self.states: list[dict] = []
@@ -224,6 +301,31 @@ class Stage5LoopbackVerifier(Node):
         msg.pose.orientation.w = math.cos(0.5 * yaw)
         msg.pose.orientation.z = math.sin(0.5 * yaw)
         self.track_pub.publish(msg)
+
+    def publish_cam_info(self, t_s: float, w: int = 160, h: int = 120, fx: float = 120.0, fy: float = 120.0) -> None:
+        sec, nsec = _sec_to_stamp(t_s)
+        msg = CameraInfo()
+        msg.header.stamp.sec = sec
+        msg.header.stamp.nanosec = nsec
+        msg.header.frame_id = "camera_depth_optical_frame"
+        msg.width = w
+        msg.height = h
+        msg.k = [fx, 0.0, 0.5 * w, 0.0, fy, 0.5 * h, 0.0, 0.0, 1.0]
+        self.cam_info_pub.publish(msg)
+
+    def publish_depth(self, t_s: float, raw_bytes: bytes, w: int = 160, h: int = 120) -> None:
+        sec, nsec = _sec_to_stamp(t_s)
+        msg = Image()
+        msg.header.stamp.sec = sec
+        msg.header.stamp.nanosec = nsec
+        msg.header.frame_id = "camera_depth_optical_frame"
+        msg.width = w
+        msg.height = h
+        msg.encoding = "32FC1"
+        msg.is_bigendian = 0
+        msg.step = w * 4
+        msg.data = raw_bytes
+        self.depth_pub.publish(msg)
 
     def publish_bridge_status(
         self,
@@ -371,14 +473,94 @@ def _run_early_vision_loss_hold_scenario() -> dict:
         _stop_proc_group(proc)
 
 
+def _run_dual_node_3m_bridge_integration() -> dict:
+    """Real dual-node integration: bridge_detector_node + bridge_fsm_node on flat approach + 3.0m bridge."""
+    p_det = _start_node("bridge_detector_node")
+    p_fsm = _start_node("bridge_fsm_node")
+    node = Stage5LoopbackVerifier("stage5_verifier_dual_node")
+    try:
+        # Wait for BOTH nodes to match camera/imu/odom/joints
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 8.0:
+            rclpy.spin_once(node, timeout_sec=0.01)
+            if (
+                node.cam_info_pub.get_subscription_count() >= 2
+                and node.depth_pub.get_subscription_count() >= 2
+                and node.odom_pub.get_subscription_count() >= 2
+                and node.odom_status_pub.get_subscription_count() >= 2
+                and node.imu_pub.get_subscription_count() >= 2
+                and node.joint_pub.get_subscription_count() >= 1
+                and node.count_publishers("/quad_nav/fsm_cmd_vel") >= 1
+                and node.count_publishers("/quad_nav/fsm_state") >= 1
+            ):
+                break
+        else:
+            raise RuntimeError("等待 bridge_detector_node + bridge_fsm_node 双节点话题匹配超时")
+
+        # Bridge sits at x in [3.20, 6.20] (L=3.00 m, W=0.40 m, H=0.10 m).
+        # Start at rx = 0.0 -> first ~15 depth frames see ONLY flat ground (MUST NOT false-HOLD!),
+        # then bridge enters FOV -> detector locks -> ALIGN -> CROSS (on-deck observe_bridge_deck_ahead!) -> VERIFY -> NEXT!
+        t_sim = 30.0
+        rx, ry, ryaw = 0.0, 0.02, 0.0
+        vx, vy, wz = 0.0, 0.0, 0.0
+        seen_states: set[str] = set()
+        node.publish_cam_info(t_sim)
+
+        for k in range(1100):
+            t_sim += 0.02
+            if k % 25 == 0:
+                node.publish_cam_info(t_sim)
+            node.publish_odom_status(t_sim, health=1, confidence=0.95, stance_legs=4)
+            node.publish_odom(t_sim, rx, ry, ryaw, vx, vy, wz)
+            node.publish_joints(t_sim, reversed_order=True)
+            node.publish_imu(t_sim)
+            if k % 2 == 0:
+                raw = _render_synth_bridge_depth(rx, ry, ryaw, bridge_x0=3.20, bridge_len=3.00)
+                node.publish_depth(t_sim, raw)
+
+            t_wait = time.monotonic()
+            while time.monotonic() - t_wait < 0.018:
+                rclpy.spin_once(node, timeout_sec=0.004)
+
+            if node.states:
+                st = node.states[-1]
+                seen_states.add(st["state"])
+                if st["state"] in ("NEXT", "HOLD"):
+                    break
+            if node.cmds:
+                c = node.cmds[-1].twist
+                vx, vy, wz = float(c.linear.x), float(c.linear.y), float(c.angular.z)
+                cy, sy = math.cos(ryaw), math.sin(ryaw)
+                rx += (cy * vx - sy * vy) * 0.02
+                ry += (sy * vx + cy * vy) * 0.02
+                ryaw = math.atan2(math.sin(ryaw + wz * 0.02), math.cos(ryaw + wz * 0.02))
+
+        assert p_det.poll() is None and p_fsm.poll() is None, "双节点之一意外退出"
+        last_st = node.states[-1] if node.states else {}
+        assert last_st.get("state") == "NEXT", f"双节点 3.0m 真桥联调未到达 NEXT: states={seen_states}, last={last_st}, rx={rx:.3f}"
+        assert last_st.get("all_feet_cleared_exit") is True, f"未确认四足清线: {last_st}"
+        return {
+            "seen_states": sorted(seen_states),
+            "final_x": round(rx, 3),
+            "bridge_length_m": round(float(last_st.get("bridge_length_m", 0.0)), 3),
+            "rear_foot_past_exit_m": round(float(last_st.get("rear_foot_min_s_past_exit_m", 0.0)), 4),
+        }
+    finally:
+        node.destroy_node()
+        _stop_proc_group(p_fsm)
+        _stop_proc_group(p_det)
+
+
 def main() -> int:
     rclpy.init()
     try:
         cross_res = _run_full_crossing_scenario()
         hold_res = _run_early_vision_loss_hold_scenario()
-        print("[PASS] Stage 5 ROS 2 bridge_fsm_node loopback verified!")
+        dual_res = _run_dual_node_3m_bridge_integration()
+        print("[PASS] Stage 5 ROS 2 bridge_fsm_node + dual-node 3.0m integration verified!")
         print("  full_crossing:", json.dumps(cross_res))
         print("  early_loss_hold:", json.dumps(hold_res))
+        print("  dual_node_3m:", json.dumps(dual_res))
         return 0
     finally:
         rclpy.shutdown()

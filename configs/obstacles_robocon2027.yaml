@@ -1,0 +1,106 @@
+# ROBOCON 2027 全赛道 10 类障碍物几何参数与物理能力门控配置
+# 严格仅包含局部障碍物几何尺寸与校验门槛（严禁硬编码场地世界坐标！）
+
+robot_envelope:
+  standing_height_m: 0.408        # XZ2 静立 D435i 顶面高度
+  crouch_height_m: 0.240          # 预留未来下蹲姿态包络高度
+  crouch_capability_enabled: false
+  jump_capability_enabled: false
+  foothold_capability_enabled: false
+
+narrow_bridge:
+  nominal_width_m: 0.40
+  width_min_m: 0.35
+  width_max_m: 0.45
+  nominal_height_m: 0.10
+  height_min_m: 0.07
+  height_max_m: 0.13
+  nominal_length_m: 3.00
+
+l_piles_slalom:
+  # Robocon2027.xml 实测：d=0.10m, h=0.10m, 节距=0.90m，长臂 4 桩 + 短臂 3 桩共用角桩
+  # 实机高杆可通过调高 height_max_m（如 1.20）无缝适配
+  nominal_radius_m: 0.05
+  radius_min_m: 0.035
+  radius_max_m: 0.065
+  height_min_m: 0.07
+  height_max_m: 0.13
+  slice_h_min_m: 0.022
+  max_cluster_span_m: 0.18
+  max_circle_rms_m: 0.018
+  min_arc_span_deg: 70.0
+  min_pole_points: 10
+  nominal_pitch_m: 0.90
+  pitch_min_m: 0.78
+  pitch_max_m: 1.02
+  min_poles_for_pass: 2
+  required_circle_offset_m: 0.45
+  required_circle_radius_m: 0.15
+  long_arm_pole_count: 4
+  short_arm_pole_count: 3
+
+ramp_stairs:
+  # Robocon2027.xml: ramp_10 (20 deg, W=0.80m, L=0.989m, H=0.36m)
+  #                  stairs_07 (rise=0.12m, tread=0.32m, W=0.80m)
+  width_min_m: 0.62
+  width_max_m: 0.98
+  ramp_angle_min_deg: 8.0
+  ramp_angle_max_deg: 32.0
+  ramp_max_holdout_rms_m: 0.016
+  stair_rise_min_m: 0.08
+  stair_rise_max_m: 0.16
+  stair_tread_min_m: 0.20
+  stair_tread_max_m: 0.45
+  stair_min_levels: 2
+  stair_max_holdout_rms_m: 0.018
+  mutual_exclusion_error_ratio: 0.70
+
+rough_pit:
+  # Robocon2027.xml: L 坑 0.15m 围壁、内宽 0.95m、-45° 隔板、5cm 碎石 / 6cm 木块粗糙区
+  grid_res_m: 0.02
+  window_size_m: 0.20
+  min_window_cells: 22
+  roughness_min_m: 0.015
+  roughness_max_m: 0.065
+  min_rough_area_m2: 0.20
+  min_rough_windows: 8
+  wall_h_min_m: 0.125
+  wall_h_max_m: 0.195
+  inner_width_min_m: 0.65
+  inner_width_max_m: 1.30
+
+extended_gated_obstacles:
+  high_wall:
+    width_m: 0.80
+    height_m: 0.30
+    thickness_m: 0.08
+    min_vertical_coverage: 0.70
+    action_gate: ACTION_JUMP
+  limit_frame:
+    outer_size_m: 0.88
+    clear_width_min_m: 0.65
+    clear_width_max_m: 0.96
+    clear_height_min_m: 0.22
+    clear_height_max_m: 0.36
+    min_bg_pierce_rays: 5
+    action_gate: ACTION_CROUCH
+  platform_gap:
+    platform_size_m: 0.80
+    platform_height_m: 0.36
+    gap_min_width_m: 0.30
+    gap_max_width_m: 0.42
+    min_pierce_rays: 3
+    action_gate: ACTION_JUMP
+  stepping_stones:
+    stone_size_m: 0.20
+    stone_height_m: 0.10
+    rows: 2
+    cols: 3
+    action_gate: ACTION_FOOTHOLD
+  tire_array:
+    outer_diameter_m: 0.55
+    height_m: 0.165
+    pitch_m: 0.55
+    rows: 2
+    cols: 4
+    action_gate: ACTION_FOOTHOLD

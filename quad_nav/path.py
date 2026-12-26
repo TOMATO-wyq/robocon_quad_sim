@@ -71,6 +71,14 @@ class QuinticSCurveConfig:
     end_heading_rad: float = 0.0
 
 
+def _alloc_c_path_buffer(count: int) -> ctypes.Array:
+    buf = (_QncPathPoint2D * count)()
+    sz = ctypes.sizeof(_QncPathPoint2D)
+    for i in range(count):
+        buf[i].struct_size = sz
+    return buf
+
+
 def _c_buffer_to_path2d(buf: ctypes.Array, count: int, total_length: float) -> Path2D:
     pts: list[PathPoint2D] = []
     xy = np.empty((count, 2), dtype=np.float64)
@@ -153,7 +161,7 @@ def generate_straight_path(
     )
     _check_status(lib, rc, "generate_straight_path(query)")
     n = int(count.value)
-    buf = (_QncPathPoint2D * n)()
+    buf = _alloc_c_path_buffer(n)
     rc = lib.qnc_generate_straight_path(
         x0, y0, x1, y1, float(ds_m),
         1 if use_custom_heading else 0,
@@ -218,7 +226,7 @@ def generate_quintic_scurve_path(cfg: QuinticSCurveConfig) -> Path2D:
     )
     _check_status(lib, rc, "generate_quintic_scurve_path(query)")
     n = int(count.value)
-    buf = (_QncPathPoint2D * n)()
+    buf = _alloc_c_path_buffer(n)
     rc = lib.qnc_generate_quintic_scurve_path(
         ctypes.byref(c_cfg), buf, n, ctypes.byref(count), ctypes.byref(total_len)
     )
@@ -258,7 +266,7 @@ def generate_catmull_rom_path(
     )
     _check_status(lib, rc, "generate_catmull_rom_path(query)")
     n = int(count.value)
-    buf = (_QncPathPoint2D * n)()
+    buf = _alloc_c_path_buffer(n)
     rc = lib.qnc_generate_catmull_rom_path(
         arr.ctypes.data_as(c_dp),
         int(arr.shape[0]),

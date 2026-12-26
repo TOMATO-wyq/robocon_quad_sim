@@ -1,0 +1,162 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include "quad_nav_core/bridge_fsm.hpp"
+#include "quad_nav_core/kinematics.hpp"
+#include "quad_nav_core/leg_odom.hpp"
+#include "quad_nav_core/path_generator.hpp"
+#include "quad_nav_core/path_tracker.hpp"
+#include "quad_nav_core/pole_slalom_detector.hpp"
+#include "quad_nav_core/types.hpp"
+
+namespace quad_nav_core {
+
+struct PoleSlalomFsmConfig {
+    double search_speed_m_s = 0.28;
+    double search_step_m = 1.10;
+    double search_max_dist_m = 3.00;
+
+    double slalom_cruise_speed_m_s = 0.38;
+    double slalom_lateral_offset_m = 0.40;
+    double pole_pitch_m = 0.90;
+    double required_circle_offset_m = 0.45;
+    double required_circle_hit_tol_m = 0.26;
+    int32_t long_arm_pole_count = 4;
+    int32_t short_arm_pole_count = 3;
+    // +1: short arm turns +90 deg (left) from long arm (Robocon2027 default when entering from A)
+    // -1: short arm turns -90 deg (right); auto-overridden whenever actual corner + short arm poles are observed
+    int32_t default_l_turn_sign = 1;
+    // +1: weave left of first pole first (smoothly routes through outside corner C)
+    int32_t first_weave_sign = 1;
+    // Support both long-arm entry (A->C->B, default) and short-arm entry (B->C->A)
+    bool entry_from_short_arm = false;
+    // Damped look-ahead heading gain & corner pre-yaw to keep P4 inside D435i 44.4 deg half-FOV
+    double heading_tangent_gain = 0.35;
+    double heading_max_dev_deg = 18.0;
+    double corner_pre_yaw_dist_m = 0.65;
+    double corner_pre_yaw_deg = 30.0;
+
+    double pole_assoc_dist_m = 0.26;
+    double pole_ema_alpha = 0.25;
+    int32_t min_pole_votes = 2;
+    int32_t min_confirmed_poles_to_start = 2;
+    double replan_pole_shift_thresh_m = 0.035;
+    double path_ds_m = 0.025;
+
+    // Safety limits
+    double min_odom_confidence = 0.15;
+    double odom_timeout_s = 0.15;
+    double max_tilt_stop_rad = 0.55;
+    double verify_max_tilt_rad = 0.18;
+    double verify_max_speed_m_s = 0.22;
+    int32_t verify_settle_ticks = 4;
+
+    PathTrackerConfig tracker{};
+};
+
+struct PoleSlalomFsmOutput {
+    BridgeFsmState state = BridgeFsmState::kSearch;
+    BridgeHoldReason hold_reason = BridgeHoldReason::kNone;
+
+    double vx_cmd = 0.0;
+    double vy_cmd = 0.0;
+    double wz_cmd = 0.0;
+
+    int32_t confirmed_pole_count = 0;
+    bool corner_observed = false;
+    bool circle_a_reached = false;
+    bool circle_c_reached = false;
+    bool circle_b_reached = false;
+    bool skill_completed = false;
+    int32_t plan_version = 0;
+
+    std::array<double, 2> circle_a_odom = {0.0, 0.0};
+    std::array<double, 2> circle_c_odom = {0.0, 0.0};
+    std::array<double, 2> circle_b_odom = {0.0, 0.0};
+
+    std::array<std::array<double, 2>, 6> estimated_poles_odom = {{
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+        {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
+    }};
+    TrackerOutput tracker_out{};
+};
+
+Status validate_pole_slalom_fsm_config(const PoleSlalomFsmConfig& cfg) noexcept;
+
+class PoleSlalomSkillFSM {
+public:
+    PoleSlalomSkillFSM() noexcept;
+    explicit PoleSlalomSkillFSM(const PoleSlalomFsmConfig& cfg) noexcept;
+
+    Status configure(const PoleSlalomFsmConfig& cfg) noexcept;
+    void reset() noexcept;
+
+    const PoleSlalomFsmConfig& config() const noexcept { return cfg_; }
+    BridgeFsmState state() const noexcept { return state_; }
+    const Path2D& active_path() const noexcept { return active_path_; }
+    bool has_active_path() const noexcept { return has_active_path_; }
+
+    Status step(
+        double sim_time_s,
+        const LegOdomState& odom_state,
+        double odom_age_s,
+        const std::array<double, kNumJoints>& q_joints,
+        const PoleSlalomDetectionResult* det_opt,
+        PoleSlalomFsmOutput& out) noexcept;
+
+private:
+    struct TrackedPole {
+        double x = 0.0;
+        double y = 0.0;
+        int32_t votes = 0;
+        double last_seen_s = 0.0;
+    };
+
+    void enter_hold(BridgeHoldReason reason, PoleSlalomFsmOutput& out) noexcept;
+    bool update_pole_map(
+        double sim_time_s,
+        const LegOdomState& odom,
+        const PoleSlalomDetectionResult& det) noexcept;
+    bool reconstruct_l_array_and_circles(const LegOdomState& odom) noexcept;
+    bool build_slalom_spline_path(const LegOdomState& odom, bool preserve_progress) noexcept;
+    bool build_search_path(double rx, double ry, double ryaw) noexcept;
+    void populate_output(PoleSlalomFsmOutput& out) const noexcept;
+
+    PoleSlalomFsmConfig cfg_{};
+    PathTracker tracker_{};
+    BridgeFsmState state_ = BridgeFsmState::kSearch;
+    BridgeHoldReason hold_reason_ = BridgeHoldReason::kNone;
+
+    bool has_last_time_ = false;
+    double last_time_s_ = 0.0;
+
+    bool has_search_origin_ = false;
+    double search_origin_x_ = 0.0;
+    double search_origin_y_ = 0.0;
+
+    std::vector<TrackedPole> pole_map_;
+    bool l_locked_ = false;
+    bool upstream_clear_seen_ = false;
+    bool corner_observed_ = false;
+    int32_t active_turn_sign_ = 1;
+    std::array<std::array<double, 2>, 6> est_poles_odom_{};
+    std::array<double, 2> circle_a_odom_ = {0.0, 0.0};
+    std::array<double, 2> circle_c_odom_ = {0.0, 0.0};
+    std::array<double, 2> circle_b_odom_ = {0.0, 0.0};
+    double long_arm_yaw_odom_ = 0.0;
+    double short_arm_yaw_odom_ = 0.0;
+
+    bool circle_a_reached_ = false;
+    bool circle_c_reached_ = false;
+    bool circle_b_reached_ = false;
+
+    bool has_active_path_ = false;
+    Path2D active_path_{};
+    int32_t plan_version_ = 0;
+    int32_t verify_settled_ticks_ = 0;
+};
+
+}  // namespace quad_nav_core

@@ -123,7 +123,7 @@ bool ObstacleTrackBank::validate_odom_state(const LegOdomState& odom, bool check
     if (!odom.initialized || !std::isfinite(odom.sim_time_s) || odom.sim_time_s <= 0.0) {
         return false;
     }
-    if (!std::isfinite(odom.confidence)) {
+    if (!std::isfinite(odom.confidence) || odom.confidence < 0.0 || odom.confidence > 1.0) {
         return false;
     }
     for (double v : odom.pos_odom) {
@@ -153,7 +153,7 @@ bool ObstacleTrackBank::validate_odom_state(const LegOdomState& odom, bool check
             odom.health == LegOdomHealth::kFault) {
             return false;
         }
-        if (odom.confidence < cfg_.min_odom_confidence) {
+        if (odom.confidence < cfg_.min_odom_confidence || odom.confidence > 1.0) {
             return false;
         }
         if (var_x > cfg_.max_odom_pos_var_m2 ||
@@ -229,6 +229,15 @@ Status ObstacleTrackBank::interpolate_odom(double t_capture_s, LegOdomState& out
     out_state = s1;
     out_state.sim_time_s = t_capture_s;
     out_state.confidence = (1.0 - alpha) * s0.confidence + alpha * s1.confidence;
+    if (s0.health == LegOdomHealth::kFault || s1.health == LegOdomHealth::kFault) {
+        out_state.health = LegOdomHealth::kFault;
+    } else if (s0.health == LegOdomHealth::kAirborne || s1.health == LegOdomHealth::kAirborne) {
+        out_state.health = LegOdomHealth::kAirborne;
+    } else if (s0.health == LegOdomHealth::kUninitialized || s1.health == LegOdomHealth::kUninitialized) {
+        out_state.health = LegOdomHealth::kUninitialized;
+    } else if (s0.health == LegOdomHealth::kDegraded || s1.health == LegOdomHealth::kDegraded) {
+        out_state.health = LegOdomHealth::kDegraded;
+    }
     for (int i = 0; i < 3; ++i) {
         out_state.pos_odom[i] = (1.0 - alpha) * s0.pos_odom[i] + alpha * s1.pos_odom[i];
         out_state.vel_odom[i] = (1.0 - alpha) * s0.vel_odom[i] + alpha * s1.vel_odom[i];

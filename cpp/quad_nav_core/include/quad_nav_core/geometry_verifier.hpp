@@ -20,6 +20,23 @@ enum class EvidenceStatus : int32_t {
 enum class ObstacleType : int32_t {
     kUnknown = 0,
     kNarrowBridge = 1,
+    kPoleSlalom = 2,
+    kRamp = 3,
+    kStairs = 4,
+    kRoughPit = 5,
+    kHighWall = 6,
+    kLimitFrame = 7,
+    kPlatformGap = 8,
+    kSteppingStones = 9,
+    kTireArray = 10,
+};
+
+enum class ActionGateLabel : int32_t {
+    kPassableWalk = 0,
+    kActionCrouch = 1,
+    kActionJump = 2,
+    kActionFoothold = 3,
+    kHoldUnknown = 4,
 };
 
 enum class RayPierceEvidence : int32_t {
@@ -30,6 +47,8 @@ enum class RayPierceEvidence : int32_t {
 };
 
 const char* evidence_status_to_string(EvidenceStatus status) noexcept;
+const char* obstacle_type_to_string(ObstacleType type) noexcept;
+const char* action_gate_label_to_string(ActionGateLabel label) noexcept;
 
 struct PlaneModel {
     bool valid = false;

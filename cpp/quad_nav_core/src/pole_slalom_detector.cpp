@@ -1,0 +1,769 @@
+#include "quad_nav_core/pole_slalom_detector.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <queue>
+
+#include <Eigen/Dense>
+
+namespace quad_nav_core {
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kRadToDeg = 180.0 / kPi;
+
+double wrap_angle(double a) noexcept {
+    while (a > kPi) {
+        a -= 2.0 * kPi;
+    }
+    while (a <= -kPi) {
+        a += 2.0 * kPi;
+    }
+    return a;
+}
+
+struct PolePoint {
+    double x;
+    double y;
+    double h;
+};
+
+// Fit a 2D circle (cx, cy, r) via Kasa algebraic fit + Huber IRLS Gauss-Newton refinement.
+bool fit_circle_2d_robust(
+    const std::vector<Eigen::Vector2d>& pts,
+    double& cx_out,
+    double& cy_out,
+    double& r_out,
+    double& rms_out) noexcept {
+    const std::size_t n = pts.size();
+    if (n < 5) {
+        return false;
+    }
+    Eigen::Vector2d mean = Eigen::Vector2d::Zero();
+    for (const auto& p : pts) {
+        mean += p;
+    }
+    mean /= static_cast<double>(n);
+
+    // Kasa algebraic fit in centered coordinates: 2*u*a + 2*v*b + c = u^2 + v^2
+    Eigen::Matrix3d A = Eigen::Matrix3d::Zero();
+    Eigen::Vector3d b = Eigen::Vector3d::Zero();
+    for (const auto& p : pts) {
+        const double u = p.x() - mean.x();
+        const double v = p.y() - mean.y();
+        const double rhs = u * u + v * v;
+        Eigen::Vector3d row(2.0 * u, 2.0 * v, 1.0);
+        A += row * row.transpose();
+        b += row * rhs;
+    }
+    // Small Tikhonov regularization for numerical safety on short arcs
+    A(0, 0) += 1e-8;
+    A(1, 1) += 1e-8;
+    A(2, 2) += 1e-10;
+    const Eigen::LDLT<Eigen::Matrix3d> ldlt(A);
+    if (ldlt.info() != Eigen::Success) {
+        return false;
+    }
+    const Eigen::Vector3d sol = ldlt.solve(b);
+    if (!sol.allFinite()) {
+        return false;
+    }
+    double cx = mean.x() + sol(0);
+    double cy = mean.y() + sol(1);
+    const double r2 = sol(0) * sol(0) + sol(1) * sol(1) + sol(2);
+    if (!std::isfinite(r2) || r2 <= 1e-8) {
+        return false;
+    }
+    double r = std::sqrt(r2);
+
+    // 4 iterations of Huber-weighted Gauss-Newton geometric circle fit
+    constexpr double kHuber = 0.008;
+    for (int iter = 0; iter < 4; ++iter) {
+        Eigen::Matrix3d H = Eigen::Matrix3d::Zero();
+        Eigen::Vector3d g = Eigen::Vector3d::Zero();
+        for (const auto& p : pts) {
+            const double dx = p.x() - cx;
+            const double dy = p.y() - cy;
+            const double dist = std::hypot(dx, dy);
+            if (dist < 1e-6) {
+                continue;
+            }
+            const double res = dist - r;
+            const double abs_res = std::abs(res);
+            const double w = (abs_res <= kHuber) ? 1.0 : (kHuber / abs_res);
+            Eigen::Vector3d J(-dx / dist, -dy / dist, -1.0);
+            H += w * (J * J.transpose());
+            g += w * J * res;
+        }
+        H(0, 0) += 1e-6;
+        H(1, 1) += 1e-6;
+        H(2, 2) += 1e-6;
+        const Eigen::Vector3d step = H.ldlt().solve(-g);
+        if (!step.allFinite()) {
+            break;
+        }
+        // Clamp per-iteration step
+        const double max_step = 0.03;
+        const double sn = step.norm();
+        const Eigen::Vector3d clamped = (sn > max_step) ? (step * (max_step / sn)) : step;
+        cx += clamped(0);
+        cy += clamped(1);
+        r = std::max(0.005, r + clamped(2));
+        if (sn < 1e-5) {
+            break;
+        }
+    }
+
+    double sq_sum = 0.0;
+    for (const auto& p : pts) {
+        const double err = std::hypot(p.x() - cx, p.y() - cy) - r;
+        sq_sum += err * err;
+    }
+    cx_out = cx;
+    cy_out = cy;
+    r_out = r;
+    rms_out = std::sqrt(sq_sum / static_cast<double>(n));
+    return std::isfinite(cx_out) && std::isfinite(cy_out) && std::isfinite(r_out) && std::isfinite(rms_out);
+}
+
+// Fixed-radius 2-DoF Huber circle-center fit (prevents 3-DoF radius collapse on far poles <10px).
+bool fit_circle_center_fixed_radius_huber(
+    const std::vector<Eigen::Vector2d>& pts,
+    double fixed_r,
+    const Eigen::Vector2d& view_dir,
+    double& cx_out,
+    double& cy_out,
+    double& rms_out) noexcept {
+    if (pts.size() < 4 || !(fixed_r > 0.005)) {
+        return false;
+    }
+    Eigen::Vector2d mean = Eigen::Vector2d::Zero();
+    for (const auto& p : pts) mean += p;
+    mean /= static_cast<double>(pts.size());
+    // Initialize center behind the front-facing surface along view_dir by fixed_r
+    double cx = mean.x() + fixed_r * view_dir.x();
+    double cy = mean.y() + fixed_r * view_dir.y();
+
+    constexpr double kHuber = 0.008;
+    for (int iter = 0; iter < 6; ++iter) {
+        Eigen::Matrix2d H = Eigen::Matrix2d::Zero();
+        Eigen::Vector2d g = Eigen::Vector2d::Zero();
+        for (const auto& p : pts) {
+            const double dx = p.x() - cx;
+            const double dy = p.y() - cy;
+            const double dist = std::hypot(dx, dy);
+            if (dist < 1e-6) continue;
+            const double res = dist - fixed_r;
+            const double w = (std::abs(res) <= kHuber) ? 1.0 : (kHuber / std::abs(res));
+            Eigen::Vector2d J(-dx / dist, -dy / dist);
+            H += w * (J * J.transpose());
+            g += w * J * res;
+        }
+        H(0, 0) += 1e-5;
+        H(1, 1) += 1e-5;
+        const Eigen::Vector2d step = H.ldlt().solve(-g);
+        if (!step.allFinite()) break;
+        const double sn = step.norm();
+        const Eigen::Vector2d cl = (sn > 0.03) ? (step * (0.03 / sn)) : step;
+        cx += cl.x();
+        cy += cl.y();
+        if (sn < 1e-5) break;
+    }
+    double sq_sum = 0.0;
+    for (const auto& p : pts) {
+        const double err = std::hypot(p.x() - cx, p.y() - cy) - fixed_r;
+        sq_sum += err * err;
+    }
+    cx_out = cx;
+    cy_out = cy;
+    rms_out = std::sqrt(sq_sum / static_cast<double>(pts.size()));
+    return std::isfinite(cx_out) && std::isfinite(cy_out) && std::isfinite(rms_out);
+}
+
+// Compute largest covered angular arc span (in degrees) of points around (cx, cy).
+// Equals 360 - max_angular_gap_deg.
+double compute_arc_span_deg(
+    const std::vector<Eigen::Vector2d>& pts,
+    double cx,
+    double cy) noexcept {
+    if (pts.size() < 3) {
+        return 0.0;
+    }
+    std::vector<double> angs;
+    angs.reserve(pts.size());
+    for (const auto& p : pts) {
+        angs.push_back(std::atan2(p.y() - cy, p.x() - cx));
+    }
+    std::sort(angs.begin(), angs.end());
+    double max_gap = 0.0;
+    for (std::size_t i = 1; i < angs.size(); ++i) {
+        max_gap = std::max(max_gap, angs[i] - angs[i - 1]);
+    }
+    const double wrap_gap = (angs.front() + 2.0 * kPi) - angs.back();
+    max_gap = std::max(max_gap, wrap_gap);
+    const double span_rad = std::max(0.0, 2.0 * kPi - max_gap);
+    return span_rad * kRadToDeg;
+}
+
+}  // namespace
+
+Status validate_pole_slalom_detector_config(const PoleSlalomDetectorConfig& cfg) noexcept {
+    const Status sup_st = validate_support_surface_config(cfg.support);
+    if (sup_st != Status::kOk) {
+        return sup_st;
+    }
+    if (!std::isfinite(cfg.roi_x_min_m) || !std::isfinite(cfg.roi_x_max_m) ||
+        !std::isfinite(cfg.roi_y_abs_max_m) || !std::isfinite(cfg.nominal_radius_m) ||
+        !std::isfinite(cfg.radius_min_m) || !std::isfinite(cfg.radius_max_m) ||
+        !std::isfinite(cfg.height_min_m) || !std::isfinite(cfg.height_max_m) ||
+        !std::isfinite(cfg.slice_h_min_m) || !std::isfinite(cfg.max_cluster_span_m) ||
+        !std::isfinite(cfg.max_circle_rms_m) || !std::isfinite(cfg.min_arc_span_deg) ||
+        !std::isfinite(cfg.nominal_pitch_m) || !std::isfinite(cfg.pitch_min_m) ||
+        !std::isfinite(cfg.pitch_max_m) || !std::isfinite(cfg.required_circle_offset_m) ||
+        !std::isfinite(cfg.required_circle_radius_m)) {
+        return Status::kNonFiniteValue;
+    }
+    if (!(cfg.roi_x_min_m >= 0.0 && cfg.roi_x_min_m < cfg.roi_x_max_m && cfg.roi_y_abs_max_m > 0.2)) {
+        return Status::kInvalidArgument;
+    }
+    if (!(cfg.radius_min_m > 0.0 && cfg.radius_min_m <= cfg.nominal_radius_m &&
+          cfg.nominal_radius_m <= cfg.radius_max_m)) {
+        return Status::kInvalidArgument;
+    }
+    if (!(cfg.height_min_m > 0.0 && cfg.height_min_m < cfg.height_max_m &&
+          cfg.slice_h_min_m > 0.0 && cfg.slice_h_min_m < cfg.height_min_m)) {
+        return Status::kInvalidArgument;
+    }
+    if (!(cfg.pitch_min_m > 0.2 && cfg.pitch_min_m < cfg.pitch_max_m &&
+          cfg.min_pole_points >= 5 && cfg.min_poles_for_pass >= 1 &&
+          cfg.long_arm_pole_count >= 2 && cfg.short_arm_pole_count >= 2)) {
+        return Status::kInvalidArgument;
+    }
+    return Status::kOk;
+}
+
+PoleSlalomDetector::PoleSlalomDetector(const PoleSlalomDetectorConfig& cfg) {
+    configure(cfg);
+}
+
+Status PoleSlalomDetector::configure(const PoleSlalomDetectorConfig& cfg) noexcept {
+    const Status st = validate_pole_slalom_detector_config(cfg);
+    if (st != Status::kOk) {
+        return st;
+    }
+    cfg_ = cfg;
+    reset();
+    return Status::kOk;
+}
+
+void PoleSlalomDetector::reset() noexcept {
+    has_last_depth_time_ = false;
+    last_depth_time_s_ = 0.0;
+}
+
+Status PoleSlalomDetector::detect(
+    const DepthFrameView& frame,
+    const std::array<double, 4>& imu_quat_wxyz,
+    PoleSlalomDetectionResult& out,
+    double foot_support_z_bg_override) {
+    out = PoleSlalomDetectionResult{};
+    out.sim_time_s = frame.sim_time_s;
+    out.action_gate = ActionGateLabel::kPassableWalk;
+
+    if (!std::isfinite(frame.sim_time_s)) {
+        return Status::kNonFiniteValue;
+    }
+    if (has_last_depth_time_ && std::abs(frame.sim_time_s - last_depth_time_s_) <= 1e-9) {
+        out.is_duplicate_frame = true;
+        out.verdict = EvidenceStatus::kUnknown;
+        return Status::kOk;
+    }
+
+    const Status proj_st = build_projected_ray_grid(frame, imu_quat_wxyz, cfg_.support, grid_scratch_);
+    if (proj_st != Status::kOk) {
+        return proj_st;
+    }
+    SupportSegmentationResult seg{};
+    const Status seg_st = segment_support_surfaces(
+        grid_scratch_, cfg_.support, seg, foot_support_z_bg_override);
+    if (seg_st != Status::kOk) {
+        return seg_st;
+    }
+    return detect_from_grid(frame.sim_time_s, grid_scratch_, seg, out);
+}
+
+Status PoleSlalomDetector::detect_from_grid(
+    double sim_time_s,
+    const ProjectedRayGrid& grid,
+    const SupportSegmentationResult& seg,
+    PoleSlalomDetectionResult& out) {
+    out = PoleSlalomDetectionResult{};
+    out.sim_time_s = sim_time_s;
+    out.action_gate = ActionGateLabel::kPassableWalk;
+
+    if (!std::isfinite(sim_time_s)) {
+        return Status::kNonFiniteValue;
+    }
+    if (has_last_depth_time_ && std::abs(sim_time_s - last_depth_time_s_) <= 1e-9) {
+        out.is_duplicate_frame = true;
+        out.verdict = EvidenceStatus::kUnknown;
+        return Status::kOk;
+    }
+
+    has_last_depth_time_ = true;
+    last_depth_time_s_ = sim_time_s;
+    out.R_bg_b = grid.R_bg_b;
+    out.has_ground_plane = seg.has_ground_plane;
+    out.ground_z_bg = seg.reference_z_bg;
+
+    if (!seg.has_ground_plane || seg.valid_pixel_count < 200) {
+        out.verdict = EvidenceStatus::kReject;
+        return Status::kOk;
+    }
+
+    // Build 2D occupancy grid (2 cm cells) over ROI for elevated candidate points
+    constexpr double kCellM = 0.02;
+    const double x_min = cfg_.roi_x_min_m;
+    const double x_max = cfg_.roi_x_max_m;
+    const double y_min = -cfg_.roi_y_abs_max_m;
+    const double y_max = cfg_.roi_y_abs_max_m;
+    const int32_t nx = static_cast<int32_t>(std::ceil((x_max - x_min) / kCellM));
+    const int32_t ny = static_cast<int32_t>(std::ceil((y_max - y_min) / kCellM));
+    if (nx <= 0 || ny <= 0 || nx > 500 || ny > 500) {
+        return Status::kInvalidArgument;
+    }
+
+    std::vector<std::vector<int32_t>> cell_pts(static_cast<std::size_t>(nx * ny));
+    std::vector<PolePoint> elev_pts;
+    elev_pts.reserve(4096);
+
+    const std::size_t n_pix = static_cast<std::size_t>(grid.width) *
+                              static_cast<std::size_t>(grid.height);
+    const double h_hi_cap = cfg_.height_max_m + 0.08;
+    for (std::size_t i = 0; i < n_pix; ++i) {
+        if (grid.valid[i] == 0U) {
+            continue;
+        }
+        const double x = static_cast<double>(grid.px[i]);
+        const double y = static_cast<double>(grid.py[i]);
+        const double h = static_cast<double>(grid.h_rel[i]);
+        if (x < x_min || x > x_max || y < y_min || y > y_max) {
+            continue;
+        }
+        if (h < cfg_.slice_h_min_m || h > h_hi_cap) {
+            continue;
+        }
+        const int32_t ix = static_cast<int32_t>((x - x_min) / kCellM);
+        const int32_t iy = static_cast<int32_t>((y - y_min) / kCellM);
+        if (ix < 0 || ix >= nx || iy < 0 || iy >= ny) {
+            continue;
+        }
+        const int32_t p_idx = static_cast<int32_t>(elev_pts.size());
+        elev_pts.push_back(PolePoint{x, y, h});
+        cell_pts[static_cast<std::size_t>(iy * nx + ix)].push_back(p_idx);
+    }
+
+    if (static_cast<int32_t>(elev_pts.size()) < cfg_.min_pole_points_far) {
+        out.verdict = EvidenceStatus::kReject;
+        return Status::kOk;
+    }
+
+    // Connected components (8-neighbor BFS with radius 1 cell = 2 cm)
+    std::vector<uint8_t> visited(static_cast<std::size_t>(nx * ny), 0U);
+    std::vector<DetectedPole> candidates;
+    candidates.reserve(16);
+
+    for (int32_t iy = 0; iy < ny; ++iy) {
+        for (int32_t ix = 0; ix < nx; ++ix) {
+            const std::size_t cidx = static_cast<std::size_t>(iy * nx + ix);
+            if (visited[cidx] != 0U || cell_pts[cidx].empty()) {
+                continue;
+            }
+            std::queue<std::pair<int32_t, int32_t>> q;
+            q.push({ix, iy});
+            visited[cidx] = 1U;
+            std::vector<int32_t> comp_pts;
+
+            while (!q.empty()) {
+                const auto [cx_i, cy_i] = q.front();
+                q.pop();
+                const auto& bucket = cell_pts[static_cast<std::size_t>(cy_i * nx + cx_i)];
+                comp_pts.insert(comp_pts.end(), bucket.begin(), bucket.end());
+                for (int32_t dy = -1; dy <= 1; ++dy) {
+                    const int32_t ny_i = cy_i + dy;
+                    if (ny_i < 0 || ny_i >= ny) continue;
+                    for (int32_t dx = -1; dx <= 1; ++dx) {
+                        const int32_t nx_i = cx_i + dx;
+                        if (nx_i < 0 || nx_i >= nx) continue;
+                        const std::size_t nidx = static_cast<std::size_t>(ny_i * nx + nx_i);
+                        if (visited[nidx] == 0U && !cell_pts[nidx].empty()) {
+                            visited[nidx] = 1U;
+                            q.push({nx_i, ny_i});
+                        }
+                    }
+                }
+            }
+
+            if (static_cast<int32_t>(comp_pts.size()) < cfg_.min_pole_points_far) {
+                continue;
+            }
+
+            // Compute height quantiles and XY bounding span
+            double min_x = 1e9, max_x = -1e9, min_y = 1e9, max_y = -1e9;
+            std::vector<double> hs;
+            hs.reserve(comp_pts.size());
+            for (int32_t pid : comp_pts) {
+                const auto& p = elev_pts[static_cast<std::size_t>(pid)];
+                min_x = std::min(min_x, p.x);
+                max_x = std::max(max_x, p.x);
+                min_y = std::min(min_y, p.y);
+                max_y = std::max(max_y, p.y);
+                hs.push_back(p.h);
+            }
+            const double span_x = max_x - min_x;
+            const double span_y = max_y - min_y;
+            if (span_x > cfg_.max_cluster_span_m || span_y > cfg_.max_cluster_span_m) {
+                continue;
+            }
+            const double approx_x = 0.5 * (min_x + max_x);
+            const bool is_far_pole = (approx_x > cfg_.far_pole_dist_m);
+            const int32_t req_pts = is_far_pole ? cfg_.min_pole_points_far : cfg_.min_pole_points;
+            if (static_cast<int32_t>(comp_pts.size()) < req_pts) {
+                continue;
+            }
+
+            std::sort(hs.begin(), hs.end());
+            const double h_p95 = hs[static_cast<std::size_t>(0.95 * static_cast<double>(hs.size() - 1))];
+            if (h_p95 < cfg_.height_min_m || h_p95 > cfg_.height_max_m) {
+                continue;
+            }
+
+            const double wall_h_hi = h_p95 - 0.012;
+            std::vector<Eigen::Vector2d> wall_xy;
+            wall_xy.reserve(comp_pts.size());
+            for (int32_t pid : comp_pts) {
+                const auto& p = elev_pts[static_cast<std::size_t>(pid)];
+                if (p.h >= cfg_.slice_h_min_m && p.h <= wall_h_hi) {
+                    wall_xy.emplace_back(p.x, p.y);
+                }
+            }
+            if (wall_xy.size() < 5) {
+                wall_xy.clear();
+                for (int32_t pid : comp_pts) {
+                    const auto& p = elev_pts[static_cast<std::size_t>(pid)];
+                    wall_xy.emplace_back(p.x, p.y);
+                }
+            }
+
+            Eigen::Vector2d approx_c(0.5 * (min_x + max_x), 0.5 * (min_y + max_y));
+            const double view_norm = approx_c.norm();
+            if (view_norm < 1e-4) {
+                continue;
+            }
+            const Eigen::Vector2d view_dir = approx_c / view_norm;
+            const Eigen::Vector2d perp_dir(-view_dir.y(), view_dir.x());
+            double lat_min = 1e9, lat_max = -1e9, front_min = 1e9;
+            for (const auto& pt : wall_xy) {
+                const double s_lat = pt.dot(perp_dir);
+                const double s_fwd = pt.dot(view_dir);
+                lat_min = std::min(lat_min, s_lat);
+                lat_max = std::max(lat_max, s_lat);
+                front_min = std::min(front_min, s_fwd);
+            }
+            const double chord_w = lat_max - lat_min;
+
+            double cx = 0.0, cy = 0.0, r_fit = cfg_.nominal_radius_m, rms = 0.0;
+            bool fit_ok = false;
+            double arc_deg = 0.0;
+
+            if (is_far_pole) {
+                // Far-pole 2-DoF fixed-radius Huber center fit + chord width gate [0.045, 0.14] m
+                if (chord_w < cfg_.far_chord_min_m || chord_w > cfg_.far_chord_max_m) {
+                    continue;
+                }
+                fit_ok = fit_circle_center_fixed_radius_huber(
+                    wall_xy, cfg_.nominal_radius_m, view_dir, cx, cy, rms);
+                r_fit = cfg_.nominal_radius_m;
+                arc_deg = fit_ok ? compute_arc_span_deg(wall_xy, cx, cy) : 0.0;
+                if (!fit_ok || rms > cfg_.max_circle_rms_m || arc_deg < cfg_.min_arc_span_far_deg) {
+                    continue;
+                }
+            } else {
+                if (chord_w < 1.30 * cfg_.radius_min_m || chord_w > 2.60 * cfg_.radius_max_m) {
+                    continue;
+                }
+                fit_ok = fit_circle_2d_robust(wall_xy, cx, cy, r_fit, rms);
+                arc_deg = fit_ok ? compute_arc_span_deg(wall_xy, cx, cy) : 0.0;
+                if (!fit_ok ||
+                    r_fit < cfg_.radius_min_m || r_fit > cfg_.radius_max_m ||
+                    rms > cfg_.max_circle_rms_m ||
+                    arc_deg < cfg_.min_arc_span_deg) {
+                    continue;
+                }
+            }
+
+            // Verify fitted center is consistent with front surface along view ray
+            const Eigen::Vector2d c_fit(cx, cy);
+            const double c_fwd = c_fit.dot(view_dir);
+            if (c_fwd < front_min + 0.35 * cfg_.radius_min_m ||
+                c_fwd > front_min + 2.2 * cfg_.radius_max_m) {
+                continue;
+            }
+
+            // Anti-wall isolation check: ensure no connected elevated wall in radial annulus
+            int32_t iso_elev = 0;
+            const int32_t r_cells = static_cast<int32_t>(std::ceil(cfg_.isolation_outer_r_m / kCellM));
+            const int32_t cx_cell = static_cast<int32_t>((cx - x_min) / kCellM);
+            const int32_t cy_cell = static_cast<int32_t>((cy - y_min) / kCellM);
+            const double r_in2 = cfg_.isolation_inner_r_m * cfg_.isolation_inner_r_m;
+            const double r_out2 = cfg_.isolation_outer_r_m * cfg_.isolation_outer_r_m;
+            for (int32_t gy = std::max(0, cy_cell - r_cells);
+                 gy <= std::min(ny - 1, cy_cell + r_cells); ++gy) {
+                for (int32_t gx = std::max(0, cx_cell - r_cells);
+                     gx <= std::min(nx - 1, cx_cell + r_cells); ++gx) {
+                    const auto& bkt = cell_pts[static_cast<std::size_t>(gy * nx + gx)];
+                    for (int32_t pid : bkt) {
+                        const auto& p = elev_pts[static_cast<std::size_t>(pid)];
+                        const double d2 = (p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy);
+                        if (d2 >= r_in2 && d2 <= r_out2 && p.h >= 0.04) {
+                            ++iso_elev;
+                        }
+                    }
+                }
+            }
+            if (iso_elev > cfg_.max_isolation_elev_points) {
+                continue;
+            }
+
+            DetectedPole dp{};
+            dp.valid = true;
+            dp.center_bg = {cx, cy};
+            dp.radius_m = r_fit;
+            dp.height_m = h_p95;
+            dp.arc_span_deg = arc_deg;
+            dp.circle_rms_m = rms;
+            dp.point_count = static_cast<int32_t>(comp_pts.size());
+            candidates.push_back(dp);
+        }
+    }
+
+    // Sort candidates nearest first
+    std::sort(candidates.begin(), candidates.end(), [](const DetectedPole& a, const DetectedPole& b) {
+        return std::hypot(a.center_bg[0], a.center_bg[1]) < std::hypot(b.center_bg[0], b.center_bg[1]);
+    });
+
+    const int32_t n_keep = static_cast<int32_t>(std::min(candidates.size(), kMaxDetectedPoles));
+    out.num_poles = n_keep;
+    for (int32_t i = 0; i < n_keep; ++i) {
+        out.poles[static_cast<std::size_t>(i)] = candidates[static_cast<std::size_t>(i)];
+    }
+
+    if (n_keep < cfg_.min_poles_for_pass) {
+        out.verdict = EvidenceStatus::kReject;
+        return Status::kOk;
+    }
+
+    // Build pitch adjacency graph (edge if distance in [pitch_min, pitch_max])
+    std::vector<std::vector<int32_t>> adj(static_cast<std::size_t>(n_keep));
+    double pitch_sum = 0.0;
+    int32_t edge_cnt = 0;
+    for (int32_t i = 0; i < n_keep; ++i) {
+        for (int32_t j = i + 1; j < n_keep; ++j) {
+            const double d = std::hypot(
+                out.poles[i].center_bg[0] - out.poles[j].center_bg[0],
+                out.poles[i].center_bg[1] - out.poles[j].center_bg[1]);
+            if (d >= cfg_.pitch_min_m && d <= cfg_.pitch_max_m) {
+                adj[i].push_back(j);
+                adj[j].push_back(i);
+                pitch_sum += d;
+                ++edge_cnt;
+            }
+        }
+    }
+
+    if (edge_cnt == 0) {
+        out.verdict = EvidenceStatus::kReject;
+        return Status::kOk;
+    }
+    out.measured_pitch_m = pitch_sum / static_cast<double>(edge_cnt);
+
+    // Search for an L-corner (pole c with two neighbors at ~90 deg)
+    int32_t best_corner = -1;
+    int32_t best_arm1_nb = -1;
+    int32_t best_arm2_nb = -1;
+    double best_ortho_err = 1e9;
+    for (int32_t c = 0; c < n_keep; ++c) {
+        const auto& nbs = adj[c];
+        if (nbs.size() < 2) {
+            continue;
+        }
+        const Eigen::Vector2d pc(out.poles[c].center_bg[0], out.poles[c].center_bg[1]);
+        for (std::size_t a = 0; a < nbs.size(); ++a) {
+            for (std::size_t b = a + 1; b < nbs.size(); ++b) {
+                const Eigen::Vector2d va = (Eigen::Vector2d(
+                    out.poles[nbs[a]].center_bg[0], out.poles[nbs[a]].center_bg[1]) - pc).normalized();
+                const Eigen::Vector2d vb = (Eigen::Vector2d(
+                    out.poles[nbs[b]].center_bg[0], out.poles[nbs[b]].center_bg[1]) - pc).normalized();
+                const double ang_deg = std::acos(std::clamp(va.dot(vb), -1.0, 1.0)) * kRadToDeg;
+                const double err = std::abs(ang_deg - 90.0);
+                if (err <= cfg_.corner_angle_tol_deg && err < best_ortho_err) {
+                    best_ortho_err = err;
+                    best_corner = c;
+                    best_arm1_nb = nbs[a];
+                    best_arm2_nb = nbs[b];
+                }
+            }
+        }
+    }
+
+    auto trace_arm_length = [&](int32_t start, int32_t next) -> int32_t {
+        int32_t count = 2;
+        int32_t prev = start;
+        int32_t cur = next;
+        const Eigen::Vector2d p_prev(out.poles[prev].center_bg[0], out.poles[prev].center_bg[1]);
+        const Eigen::Vector2d p_cur(out.poles[cur].center_bg[0], out.poles[cur].center_bg[1]);
+        Eigen::Vector2d dir = (p_cur - p_prev).normalized();
+        while (count < n_keep) {
+            int32_t best_n = -1;
+            double best_ang = cfg_.collinear_angle_tol_deg;
+            const Eigen::Vector2d pc(out.poles[cur].center_bg[0], out.poles[cur].center_bg[1]);
+            for (int32_t nb : adj[cur]) {
+                if (nb == prev) {
+                    continue;
+                }
+                const Eigen::Vector2d v = (Eigen::Vector2d(
+                    out.poles[nb].center_bg[0], out.poles[nb].center_bg[1]) - pc).normalized();
+                const double ang = std::acos(std::clamp(dir.dot(v), -1.0, 1.0)) * kRadToDeg;
+                if (ang <= best_ang) {
+                    best_ang = ang;
+                    best_n = nb;
+                }
+            }
+            if (best_n < 0) {
+                break;
+            }
+            prev = cur;
+            cur = best_n;
+            ++count;
+        }
+        return count;
+    };
+
+    if (best_corner >= 0) {
+        out.l_graph_valid = true;
+        out.corner_detected = true;
+        out.corner_pole_index = best_corner;
+        out.l_origin_bg = out.poles[best_corner].center_bg;
+
+        const int32_t len1 = trace_arm_length(best_corner, best_arm1_nb);
+        const int32_t len2 = trace_arm_length(best_corner, best_arm2_nb);
+        const int32_t long_nb = (len1 >= len2) ? best_arm1_nb : best_arm2_nb;
+        const int32_t short_nb = (len1 >= len2) ? best_arm2_nb : best_arm1_nb;
+
+        const Eigen::Vector2d pc(out.poles[best_corner].center_bg[0], out.poles[best_corner].center_bg[1]);
+        const Eigen::Vector2d u_long = (Eigen::Vector2d(
+            out.poles[long_nb].center_bg[0], out.poles[long_nb].center_bg[1]) - pc).normalized();
+        const Eigen::Vector2d u_short = (Eigen::Vector2d(
+            out.poles[short_nb].center_bg[0], out.poles[short_nb].center_bg[1]) - pc).normalized();
+
+        out.long_arm_yaw_bg = std::atan2(u_long.y(), u_long.x());
+        out.short_arm_yaw_bg = std::atan2(u_short.y(), u_short.x());
+
+        // Derive required circles A, B, C from locked L-array local geometry (source = prior)
+        const double pitch = cfg_.nominal_pitch_m;
+        const double off = cfg_.required_circle_offset_m;
+        const Eigen::Vector2d c_a = pc + ((cfg_.long_arm_pole_count - 1) * pitch + off) * u_long;
+        const Eigen::Vector2d c_b = pc + ((cfg_.short_arm_pole_count - 1) * pitch + off) * u_short;
+        const Eigen::Vector2d diag_out = -(u_long + u_short).normalized();
+        const Eigen::Vector2d c_c = pc + off * diag_out;
+
+        out.circles_source = RequiredCircleSource::kPrior;
+        out.circle_a_valid = true;
+        out.circle_a_bg = {c_a.x(), c_a.y()};
+        out.circle_b_valid = true;
+        out.circle_b_bg = {c_b.x(), c_b.y()};
+        out.circle_c_valid = true;
+        out.circle_c_bg = {c_c.x(), c_c.y()};
+    } else {
+        // Collinear arm (partial view when approaching from end of long arm before corner is in 3.5m range)
+        int32_t best_start = 0;
+        int32_t best_next = -1;
+        int32_t best_len = 0;
+        for (int32_t i = 0; i < n_keep; ++i) {
+            for (int32_t nb : adj[i]) {
+                const int32_t len = trace_arm_length(i, nb);
+                if (len > best_len) {
+                    best_len = len;
+                    best_start = i;
+                    best_next = nb;
+                }
+            }
+        }
+        if (best_next >= 0 && best_len >= 2) {
+            out.l_graph_valid = (best_len >= 3);
+            const Eigen::Vector2d p0(out.poles[best_start].center_bg[0], out.poles[best_start].center_bg[1]);
+            const Eigen::Vector2d p1(out.poles[best_next].center_bg[0], out.poles[best_next].center_bg[1]);
+            Eigen::Vector2d dir = (p1 - p0).normalized();
+            // Orient arm direction away from robot (positive dot with +X)
+            if (dir.x() < 0.0) {
+                dir = -dir;
+                // Find the nearest pole along this collinear arm
+                double min_s = 1e9;
+                int32_t nearest = best_start;
+                for (int32_t i = 0; i < n_keep; ++i) {
+                    const double s = Eigen::Vector2d(out.poles[i].center_bg[0], out.poles[i].center_bg[1]).dot(dir);
+                    if (s < min_s) {
+                        min_s = s;
+                        nearest = i;
+                    }
+                }
+                out.l_origin_bg = out.poles[nearest].center_bg;
+            } else {
+                out.l_origin_bg = out.poles[best_start].center_bg;
+            }
+            out.long_arm_yaw_bg = std::atan2(dir.y(), dir.x());
+            out.short_arm_yaw_bg = wrap_angle(out.long_arm_yaw_bg + 0.5 * kPi);
+            // Circle A prior is 0.45 m in front of the nearest end pole along -dir
+            const Eigen::Vector2d p_near(out.l_origin_bg[0], out.l_origin_bg[1]);
+            const Eigen::Vector2d c_a = p_near - cfg_.required_circle_offset_m * dir;
+            out.circles_source = RequiredCircleSource::kPrior;
+            out.circle_a_valid = true;
+            out.circle_a_bg = {c_a.x(), c_a.y()};
+
+            // Negative-evidence upstream check at P0 - pitch * dir (radius 0.20m):
+            // verify real measured ground rays exist and zero pole points exist!
+            const Eigen::Vector2d p_up = p_near - cfg_.nominal_pitch_m * dir;
+            int32_t up_gnd_rays = 0;
+            int32_t up_elev_pts = 0;
+            for (int32_t dy = -2; dy <= 2; ++dy) {
+                for (int32_t dx = -2; dx <= 2; ++dx) {
+                    const Eigen::Vector2d q2 = p_up + Eigen::Vector2d(dx * 0.08, dy * 0.08);
+                    if ((q2 - p_up).norm() > 0.20) continue;
+                    double uf = 0.0, vf = 0.0, zo = 0.0;
+                    if (!grid.project_bg_to_pixel(Eigen::Vector3d(q2.x(), q2.y(), seg.reference_z_bg), uf, vf, zo)) {
+                        continue;
+                    }
+                    const int32_t u = static_cast<int32_t>(std::llround(uf));
+                    const int32_t v = static_cast<int32_t>(std::llround(vf));
+                    if (u < 0 || u >= grid.width || v < 0 || v >= grid.height) continue;
+                    const std::size_t idx = static_cast<std::size_t>(v) * static_cast<std::size_t>(grid.width) +
+                                            static_cast<std::size_t>(u);
+                    if (grid.valid[idx] == 0U) continue;
+                    const double hm = static_cast<double>(grid.h_rel[idx]);
+                    if (std::abs(hm) <= 0.03) ++up_gnd_rays;
+                    else if (hm >= 0.04 && hm <= cfg_.height_max_m + 0.05) ++up_elev_pts;
+                }
+            }
+            out.upstream_clear_verified = (up_gnd_rays >= 4 && up_elev_pts == 0);
+        }
+    }
+
+    out.verdict = EvidenceStatus::kPass;
+    const double base_conf = out.corner_detected ? 0.95 : (out.l_graph_valid ? 0.88 : 0.78);
+    out.confidence = std::clamp(base_conf, 0.0, 1.0);
+    return Status::kOk;
+}
+
+}  // namespace quad_nav_core

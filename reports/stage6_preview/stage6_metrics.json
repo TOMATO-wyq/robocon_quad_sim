@@ -1,0 +1,1055 @@
+{
+  "seed": 202706,
+  "mode": "full_acceptance",
+  "overall_label": "ALL GATES PASSED",
+  "all_gates_passed": true,
+  "non_ros2_gates_passed": true,
+  "gates": {
+    "all_10_obstacles_tp_pass": true,
+    "all_4_cross_confusion_negatives_rejected": true,
+    "narrow_bridge_ge_95pct": true,
+    "l_piles_slalom_ge_95pct": true,
+    "ramp_ge_95pct": true,
+    "random_100_courses_ge_90pct": true,
+    "truth_isolation_bit_exact": true,
+    "course_video_completed": true,
+    "ros2_stage6_passed": true
+  },
+  "elapsed_s": 593.23,
+  "tp_inspection": {
+    "obstacles": [
+      {
+        "name": "narrow_bridge",
+        "title": "1. Narrow Bridge (0.40x0.10x3.00m)",
+        "verdict": "PASS",
+        "action_gate": "PASSABLE_WALK",
+        "passed": true,
+        "summary": "W=0.386m H=0.100m yaw=+0.2deg"
+      },
+      {
+        "name": "l_piles_slalom",
+        "title": "2. 6x L-Piles Slalom (d=0.10m, p=0.90m)",
+        "verdict": "PASS",
+        "action_gate": "PASSABLE_WALK",
+        "passed": true,
+        "summary": "poles=4 pitch=0.900m up_clr=0 A/C=1/0"
+      },
+      {
+        "name": "ramp",
+        "title": "3. 20 deg Ramp DOWN (from platform_09, H=0.36m)",
+        "verdict": "PASS",
+        "detected_type": "RAMP",
+        "action_gate": "PASSABLE_WALK",
+        "passed": true,
+        "summary": "RAMP_DOWN slope=20.0deg W=0.77m ent_x=0.35m e_r/e_s=0.00"
+      },
+      {
+        "name": "stairs",
+        "title": "4. Stairs (rise=0.12, tread=0.32, W=0.80m)",
+        "verdict": "PASS",
+        "detected_type": "STAIRS",
+        "action_gate": "PASSABLE_WALK",
+        "passed": true,
+        "summary": "STAIRS n=3 rise=0.120m tread=0.315m ratio=0.07"
+      },
+      {
+        "name": "rough_pit",
+        "title": "5. L-Rough Pit (Gravel/Wood + 0.15m Walls)",
+        "verdict": "PASS",
+        "action_gate": "PASSABLE_WALK",
+        "passed": true,
+        "summary": "P90-P10=1.8cm area=1.03m2 W=1.40m walls=1"
+      },
+      {
+        "name": "high_wall",
+        "title": "6. High Wall (W=0.80, H=0.30, t=0.08m)",
+        "verdict": "PASS",
+        "action_gate": "ACTION_JUMP",
+        "passable_now": false,
+        "passed": true,
+        "summary": "W=0.77m H=0.29m gp=0.00m rays=0 sub=0"
+      },
+      {
+        "name": "limit_frame",
+        "title": "7. Limit Frame (Clear 0.80x0.29m < 0.408m)",
+        "verdict": "PASS",
+        "action_gate": "ACTION_CROUCH",
+        "passable_now": false,
+        "passed": true,
+        "summary": "W=0.80m H=0.27m gp=0.00m rays=14 sub=0"
+      },
+      {
+        "name": "platform_gap",
+        "title": "8. Platform Gap (H=0.36m, Net Gap=0.36m)",
+        "verdict": "PASS",
+        "action_gate": "ACTION_JUMP",
+        "passable_now": false,
+        "passed": true,
+        "summary": "W=0.84m H=0.36m gp=0.38m rays=7 sub=0"
+      },
+      {
+        "name": "stepping_stones",
+        "title": "9. Stepping Stones (2x3 0.20x0.20x0.10m)",
+        "verdict": "PASS",
+        "action_gate": "ACTION_FOOTHOLD",
+        "passable_now": false,
+        "passed": true,
+        "summary": "W=0.20m H=0.10m gp=0.50m rays=3 sub=3"
+      },
+      {
+        "name": "tire_array",
+        "title": "10. Tire Array (2x4 D=0.55, H=0.165m)",
+        "verdict": "PASS",
+        "action_gate": "ACTION_FOOTHOLD",
+        "passable_now": false,
+        "passed": true,
+        "summary": "W=0.55m H=0.17m gp=0.57m rays=22 sub=4"
+      }
+    ],
+    "negatives": {
+      "platform_vs_bridge": {
+        "verdict": "REJECT",
+        "rejected": true
+      },
+      "stairs_vs_ramp": {
+        "verdict": "PASS",
+        "detected_type": "STAIRS",
+        "holdout_ratio": 0.07366476051994432,
+        "rejected_as_ramp": true
+      },
+      "side_holes_and_wall_vs_limit_frame": {
+        "side_verdict": "REJECT",
+        "wall_as_frame_verdict": "REJECT",
+        "rejected": true
+      },
+      "nan_vs_gap_and_tires_vs_stones": {
+        "nan_gap_verdict": "REJECT",
+        "nan_gap_rays": 0,
+        "tires_as_stones_verdict": "REJECT",
+        "rejected": true
+      }
+    },
+    "all_obstacles_passed": true,
+    "all_negatives_rejected": true,
+    "preview_png": "/home/tomato/code/robocon_quad_sim/reports/stage6_preview/stage6_all_obstacles_tp.png"
+  },
+  "single_stage_stress": {
+    "narrow_bridge": {
+      "trials": 100,
+      "passed": 100,
+      "pass_rate": 1.0,
+      "falls": 0,
+      "attributions": {
+        "none": 100,
+        "vision_fail": 0,
+        "odom_drift": 0,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 0,
+        "timeout": 0
+      },
+      "elapsed_s": 63.2,
+      "failed_trials": []
+    },
+    "l_piles_slalom": {
+      "trials": 100,
+      "passed": 100,
+      "pass_rate": 1.0,
+      "falls": 0,
+      "attributions": {
+        "none": 100,
+        "vision_fail": 0,
+        "odom_drift": 0,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 0,
+        "timeout": 0
+      },
+      "elapsed_s": 114.2,
+      "failed_trials": []
+    },
+    "ramp": {
+      "trials": 100,
+      "passed": 100,
+      "pass_rate": 1.0,
+      "falls": 0,
+      "attributions": {
+        "none": 100,
+        "vision_fail": 0,
+        "odom_drift": 0,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 0,
+        "timeout": 0
+      },
+      "elapsed_s": 36.5,
+      "failed_trials": []
+    },
+    "stairs": {
+      "trials": 100,
+      "passed": 95,
+      "pass_rate": 0.95,
+      "falls": 0,
+      "attributions": {
+        "none": 95,
+        "vision_fail": 0,
+        "odom_drift": 5,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 0,
+        "timeout": 0
+      },
+      "elapsed_s": 21.8,
+      "failed_trials": [
+        {
+          "trial": 21,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "odom_drift",
+          "steps": 289,
+          "lock_dist_m": 0.611,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 25,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "odom_drift",
+          "steps": 244,
+          "lock_dist_m": 0.538,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 35,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "odom_drift",
+          "steps": 290,
+          "lock_dist_m": 0.549,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 78,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "odom_drift",
+          "steps": 194,
+          "lock_dist_m": 0.564,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 99,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "odom_drift",
+          "steps": 292,
+          "lock_dist_m": 0.533,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        }
+      ]
+    },
+    "rough_pit": {
+      "trials": 100,
+      "passed": 25,
+      "pass_rate": 0.25,
+      "falls": 0,
+      "attributions": {
+        "none": 25,
+        "vision_fail": 0,
+        "odom_drift": 0,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 2,
+        "timeout": 73
+      },
+      "elapsed_s": 110.4,
+      "failed_trials": [
+        {
+          "trial": 0,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "timeout",
+          "steps": 1250,
+          "lock_dist_m": 1.132,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 1,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "timeout",
+          "steps": 1250,
+          "lock_dist_m": 0.826,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 2,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "timeout",
+          "steps": 1250,
+          "lock_dist_m": 1.151,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 3,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "timeout",
+          "steps": 1250,
+          "lock_dist_m": 0.806,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 4,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "timeout",
+          "steps": 1250,
+          "lock_dist_m": 0.963,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 7,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "timeout",
+          "steps": 1250,
+          "lock_dist_m": 1.069,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 8,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "timeout",
+          "steps": 1250,
+          "lock_dist_m": 0.945,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 9,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "timeout",
+          "steps": 1250,
+          "lock_dist_m": 0.747,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 10,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "timeout",
+          "steps": 1250,
+          "lock_dist_m": 0.963,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        },
+        {
+          "trial": 11,
+          "passed": false,
+          "fell": false,
+          "completed": false,
+          "attribution": "timeout",
+          "steps": 1250,
+          "lock_dist_m": 0.771,
+          "min_pole_dist_m": null,
+          "circle_dists_m": null
+        }
+      ]
+    }
+  },
+  "random_course_permutations": {
+    "trials": 100,
+    "passed": 96,
+    "pass_rate": 0.96,
+    "falls": 0,
+    "wrong_order_count": 0,
+    "missed_stage_count": 0,
+    "attributions": {
+      "none": 96,
+      "vision_fail": 0,
+      "odom_drift": 1,
+      "tracker_sat": 3,
+      "gait_capability_gap": 0,
+      "gait_fail": 0,
+      "timeout": 0
+    },
+    "elapsed_s": 131.7,
+    "sample_logs": [
+      {
+        "trial": 0,
+        "order": [
+          "stairs",
+          "narrow_bridge",
+          "ramp"
+        ],
+        "passed": true,
+        "fell": false,
+        "wrong_order": false,
+        "missed_stage": false,
+        "completed_stages": 3,
+        "num_stages": 3,
+        "attribution": "none",
+        "failed_stage_type": null,
+        "steps": 1467,
+        "stage_logs": [
+          {
+            "idx": 0,
+            "type": "STAIRS",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 0.42,
+            "lock_s": 0.72,
+            "lock_dist_m": 1.33,
+            "clear_s": 7.3,
+            "attr": "none"
+          },
+          {
+            "idx": 1,
+            "type": "NARROW_BRIDGE",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 7.3,
+            "lock_s": 7.44,
+            "lock_dist_m": 1.45,
+            "clear_s": 21.46,
+            "attr": "none"
+          },
+          {
+            "idx": 2,
+            "type": "RAMP",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 21.46,
+            "lock_s": 21.56,
+            "lock_dist_m": 0.72,
+            "clear_s": 29.34,
+            "attr": "none"
+          }
+        ]
+      },
+      {
+        "trial": 1,
+        "order": [
+          "l_piles_slalom",
+          "stairs",
+          "ramp"
+        ],
+        "passed": true,
+        "fell": false,
+        "wrong_order": false,
+        "missed_stage": false,
+        "completed_stages": 3,
+        "num_stages": 3,
+        "attribution": "none",
+        "failed_stage_type": null,
+        "steps": 2233,
+        "stage_logs": [
+          {
+            "idx": 0,
+            "type": "POLE_SLALOM",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 0.42,
+            "lock_s": 0.48,
+            "lock_dist_m": 1.7,
+            "clear_s": 28.86,
+            "attr": "none"
+          },
+          {
+            "idx": 1,
+            "type": "STAIRS",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 28.86,
+            "lock_s": 28.96,
+            "lock_dist_m": 1.33,
+            "clear_s": 35.5,
+            "attr": "none"
+          },
+          {
+            "idx": 2,
+            "type": "RAMP",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 35.5,
+            "lock_s": 35.6,
+            "lock_dist_m": 1.1,
+            "clear_s": 44.66,
+            "attr": "none"
+          }
+        ]
+      },
+      {
+        "trial": 2,
+        "order": [
+          "l_piles_slalom",
+          "ramp",
+          "stairs"
+        ],
+        "passed": true,
+        "fell": false,
+        "wrong_order": false,
+        "missed_stage": false,
+        "completed_stages": 3,
+        "num_stages": 3,
+        "attribution": "none",
+        "failed_stage_type": null,
+        "steps": 2300,
+        "stage_logs": [
+          {
+            "idx": 0,
+            "type": "POLE_SLALOM",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 0.42,
+            "lock_s": 3.0,
+            "lock_dist_m": 0.88,
+            "clear_s": 29.5,
+            "attr": "none"
+          },
+          {
+            "idx": 1,
+            "type": "RAMP",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 29.5,
+            "lock_s": 29.6,
+            "lock_dist_m": 1.42,
+            "clear_s": 36.42,
+            "attr": "none"
+          },
+          {
+            "idx": 2,
+            "type": "STAIRS",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 36.42,
+            "lock_s": 36.64,
+            "lock_dist_m": 1.94,
+            "clear_s": 46.0,
+            "attr": "none"
+          }
+        ]
+      },
+      {
+        "trial": 3,
+        "order": [
+          "stairs",
+          "narrow_bridge",
+          "rough_pit"
+        ],
+        "passed": true,
+        "fell": false,
+        "wrong_order": false,
+        "missed_stage": false,
+        "completed_stages": 3,
+        "num_stages": 3,
+        "attribution": "none",
+        "failed_stage_type": null,
+        "steps": 1543,
+        "stage_logs": [
+          {
+            "idx": 0,
+            "type": "STAIRS",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 0.42,
+            "lock_s": 0.52,
+            "lock_dist_m": 1.25,
+            "clear_s": 6.88,
+            "attr": "none"
+          },
+          {
+            "idx": 1,
+            "type": "NARROW_BRIDGE",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 6.88,
+            "lock_s": 7.04,
+            "lock_dist_m": 1.25,
+            "clear_s": 20.86,
+            "attr": "none"
+          },
+          {
+            "idx": 2,
+            "type": "ROUGH_PIT",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 20.86,
+            "lock_s": 20.96,
+            "lock_dist_m": 1.3,
+            "clear_s": 30.86,
+            "attr": "none"
+          }
+        ]
+      },
+      {
+        "trial": 4,
+        "order": [
+          "narrow_bridge",
+          "l_piles_slalom",
+          "stairs"
+        ],
+        "passed": true,
+        "fell": false,
+        "wrong_order": false,
+        "missed_stage": false,
+        "completed_stages": 3,
+        "num_stages": 3,
+        "attribution": "none",
+        "failed_stage_type": null,
+        "steps": 2476,
+        "stage_logs": [
+          {
+            "idx": 0,
+            "type": "NARROW_BRIDGE",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 0.42,
+            "lock_s": 0.56,
+            "lock_dist_m": 1.15,
+            "clear_s": 13.98,
+            "attr": "none"
+          },
+          {
+            "idx": 1,
+            "type": "POLE_SLALOM",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 13.98,
+            "lock_s": 14.04,
+            "lock_dist_m": 1.6,
+            "clear_s": 42.34,
+            "attr": "none"
+          },
+          {
+            "idx": 2,
+            "type": "STAIRS",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 42.34,
+            "lock_s": 42.44,
+            "lock_dist_m": 1.38,
+            "clear_s": 49.52,
+            "attr": "none"
+          }
+        ]
+      }
+    ],
+    "failed_trials": [
+      {
+        "trial": 31,
+        "order": [
+          "stairs",
+          "rough_pit",
+          "l_piles_slalom"
+        ],
+        "passed": false,
+        "fell": false,
+        "wrong_order": false,
+        "missed_stage": false,
+        "completed_stages": 0,
+        "num_stages": 3,
+        "attribution": "odom_drift",
+        "failed_stage_type": "stairs",
+        "steps": 257,
+        "stage_logs": [
+          {
+            "idx": 0,
+            "type": "STAIRS",
+            "entered": true,
+            "locked": true,
+            "completed": false,
+            "enter_s": 0.42,
+            "lock_s": 1.28,
+            "lock_dist_m": 0.98,
+            "clear_s": -1.0,
+            "attr": "odom_drift"
+          },
+          {
+            "idx": 1,
+            "type": "ROUGH_PIT",
+            "entered": false,
+            "locked": false,
+            "completed": false,
+            "enter_s": 0.0,
+            "lock_s": -1.0,
+            "lock_dist_m": -1.0,
+            "clear_s": -1.0,
+            "attr": "none"
+          },
+          {
+            "idx": 2,
+            "type": "POLE_SLALOM",
+            "entered": false,
+            "locked": false,
+            "completed": false,
+            "enter_s": 0.0,
+            "lock_s": -1.0,
+            "lock_dist_m": -1.0,
+            "clear_s": -1.0,
+            "attr": "none"
+          }
+        ]
+      },
+      {
+        "trial": 32,
+        "order": [
+          "ramp",
+          "narrow_bridge",
+          "stairs"
+        ],
+        "passed": false,
+        "fell": false,
+        "wrong_order": false,
+        "missed_stage": false,
+        "completed_stages": 1,
+        "num_stages": 3,
+        "attribution": "tracker_sat",
+        "failed_stage_type": "narrow_bridge",
+        "steps": 775,
+        "stage_logs": [
+          {
+            "idx": 0,
+            "type": "RAMP",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 0.42,
+            "lock_s": 0.52,
+            "lock_dist_m": 1.41,
+            "clear_s": 7.24,
+            "attr": "none"
+          },
+          {
+            "idx": 1,
+            "type": "NARROW_BRIDGE",
+            "entered": true,
+            "locked": true,
+            "completed": false,
+            "enter_s": 7.24,
+            "lock_s": 7.48,
+            "lock_dist_m": 1.9,
+            "clear_s": -1.0,
+            "attr": "tracker_sat"
+          },
+          {
+            "idx": 2,
+            "type": "STAIRS",
+            "entered": false,
+            "locked": false,
+            "completed": false,
+            "enter_s": 0.0,
+            "lock_s": -1.0,
+            "lock_dist_m": -1.0,
+            "clear_s": -1.0,
+            "attr": "none"
+          }
+        ]
+      },
+      {
+        "trial": 65,
+        "order": [
+          "l_piles_slalom",
+          "ramp",
+          "narrow_bridge"
+        ],
+        "passed": false,
+        "fell": false,
+        "wrong_order": false,
+        "missed_stage": false,
+        "completed_stages": 2,
+        "num_stages": 3,
+        "attribution": "tracker_sat",
+        "failed_stage_type": "narrow_bridge",
+        "steps": 2199,
+        "stage_logs": [
+          {
+            "idx": 0,
+            "type": "POLE_SLALOM",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 0.42,
+            "lock_s": 0.48,
+            "lock_dist_m": 1.74,
+            "clear_s": 28.92,
+            "attr": "none"
+          },
+          {
+            "idx": 1,
+            "type": "RAMP",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 28.92,
+            "lock_s": 29.04,
+            "lock_dist_m": 1.38,
+            "clear_s": 35.78,
+            "attr": "none"
+          },
+          {
+            "idx": 2,
+            "type": "NARROW_BRIDGE",
+            "entered": true,
+            "locked": true,
+            "completed": false,
+            "enter_s": 35.78,
+            "lock_s": 35.96,
+            "lock_dist_m": 1.66,
+            "clear_s": -1.0,
+            "attr": "tracker_sat"
+          }
+        ]
+      },
+      {
+        "trial": 97,
+        "order": [
+          "ramp",
+          "narrow_bridge",
+          "stairs"
+        ],
+        "passed": false,
+        "fell": false,
+        "wrong_order": false,
+        "missed_stage": false,
+        "completed_stages": 1,
+        "num_stages": 3,
+        "attribution": "tracker_sat",
+        "failed_stage_type": "narrow_bridge",
+        "steps": 757,
+        "stage_logs": [
+          {
+            "idx": 0,
+            "type": "RAMP",
+            "entered": true,
+            "locked": true,
+            "completed": true,
+            "enter_s": 0.42,
+            "lock_s": 0.52,
+            "lock_dist_m": 1.37,
+            "clear_s": 6.98,
+            "attr": "none"
+          },
+          {
+            "idx": 1,
+            "type": "NARROW_BRIDGE",
+            "entered": true,
+            "locked": true,
+            "completed": false,
+            "enter_s": 6.98,
+            "lock_s": 7.12,
+            "lock_dist_m": 1.69,
+            "clear_s": -1.0,
+            "attr": "tracker_sat"
+          },
+          {
+            "idx": 2,
+            "type": "STAIRS",
+            "entered": false,
+            "locked": false,
+            "completed": false,
+            "enter_s": 0.0,
+            "lock_s": -1.0,
+            "lock_dist_m": -1.0,
+            "clear_s": -1.0,
+            "attr": "none"
+          }
+        ]
+      }
+    ]
+  },
+  "layered_perturbations": {
+    "baseline": {
+      "trials": 20,
+      "passed": 20,
+      "pass_rate": 1.0,
+      "falls": 0,
+      "safe_holds": 0,
+      "attributions": {
+        "none": 20,
+        "vision_fail": 0,
+        "odom_drift": 0,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 0,
+        "timeout": 0
+      }
+    },
+    "vision_delay_80ms": {
+      "trials": 20,
+      "passed": 20,
+      "pass_rate": 1.0,
+      "falls": 0,
+      "safe_holds": 0,
+      "attributions": {
+        "none": 20,
+        "vision_fail": 0,
+        "odom_drift": 0,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 0,
+        "timeout": 0
+      }
+    },
+    "burst_drop_3f": {
+      "trials": 20,
+      "passed": 17,
+      "pass_rate": 0.85,
+      "falls": 0,
+      "safe_holds": 3,
+      "attributions": {
+        "none": 17,
+        "vision_fail": 3,
+        "odom_drift": 0,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 0,
+        "timeout": 0
+      }
+    },
+    "depth_holes_edge": {
+      "trials": 20,
+      "passed": 20,
+      "pass_rate": 1.0,
+      "falls": 0,
+      "safe_holds": 0,
+      "attributions": {
+        "none": 20,
+        "vision_fail": 0,
+        "odom_drift": 0,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 0,
+        "timeout": 0
+      }
+    },
+    "imu_bias_cmd_lag": {
+      "trials": 20,
+      "passed": 20,
+      "pass_rate": 1.0,
+      "falls": 0,
+      "safe_holds": 0,
+      "attributions": {
+        "none": 20,
+        "vision_fail": 0,
+        "odom_drift": 0,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 0,
+        "timeout": 0
+      }
+    },
+    "friction_low_045": {
+      "trials": 20,
+      "passed": 20,
+      "pass_rate": 1.0,
+      "falls": 0,
+      "safe_holds": 0,
+      "attributions": {
+        "none": 20,
+        "vision_fail": 0,
+        "odom_drift": 0,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 0,
+        "timeout": 0
+      }
+    },
+    "friction_high_105": {
+      "trials": 20,
+      "passed": 20,
+      "pass_rate": 1.0,
+      "falls": 0,
+      "safe_holds": 0,
+      "attributions": {
+        "none": 20,
+        "vision_fail": 0,
+        "odom_drift": 0,
+        "tracker_sat": 0,
+        "gait_capability_gap": 0,
+        "gait_fail": 0,
+        "timeout": 0
+      }
+    }
+  },
+  "truth_isolation": {
+    "bit_exact": true,
+    "steps_compared": 230
+  },
+  "cpp_latency": {
+    "samples": 230,
+    "mean_ms": 1.312,
+    "p95_ms": 5.262,
+    "max_ms": 5.734
+  },
+  "course_video": {
+    "completed": true,
+    "fell": false,
+    "frames": 944,
+    "size_mb": 8.65
+  },
+  "ros2_stage6": {
+    "status": "passed",
+    "skipped": false,
+    "passed": true,
+    "returncode": 0,
+    "stdout_tail": [
+      "[PASS] Stage 6 ROS 2 mission_manager_node loopback & 3-node TF verified!",
+      "  multistage_gate: {\"seen_stages\": [0, 1], \"seen_states\": [\"CAPABILITY_HOLD\", \"MISSION_COMPLETE\", \"PRE_STAGE_ALIGN\", \"RUNNING_STAGE\"], \"action_gate\": \"ACTION_CROUCH\", \"action_req_count\": 178, \"mission_complete_after_fb\": true, \"marker_ns\": [\"mission_anchor\", \"mission_hud\", \"mission_path\"]}",
+      "  airborne_3node_tf: {\"tf_parents\": {\"base_link\": [\"odom\"], \"base_gravity\": [\"base_link\"]}, \"airborne_hold_triggered\": true}"
+    ],
+    "stderr_tail": []
+  },
+  "outputs": {
+    "tp_png": "/home/tomato/code/robocon_quad_sim/reports/stage6_preview/stage6_all_obstacles_tp.png",
+    "overview_png": "/home/tomato/code/robocon_quad_sim/reports/stage6_preview/stage6_mission_overview.png",
+    "course_mp4": "/home/tomato/code/robocon_quad_sim/reports/stage6_preview/stage6_course_run.mp4",
+    "metrics_json": "/home/tomato/code/robocon_quad_sim/reports/stage6_preview/stage6_metrics.json"
+  }
+}

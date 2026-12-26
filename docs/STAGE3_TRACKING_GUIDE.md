@@ -1,6 +1,6 @@
 # 阶段 3：纯 C++17 路径生成、50 Hz 全向解耦路径跟踪控制器与 ROS 2 Humble 节点指南
 
-本阶段在 `cpp/quad_nav_core/` 单一源码库中实现了通用几何路径生成器（直线、五次多项式 S 曲线、向心 Catmull-Rom 样条）与 50 Hz 全向解耦路径跟踪控制器，通过 C ABI v4 暴露给 Python 锁步适配层 `quad_nav`，并由 ROS 2 Humble C++ 节点 `quad_nav_ros2/path_tracker_node` 直接链接复用。
+本阶段在 `cpp/quad_nav_core/` 单一源码库中实现了通用几何路径生成器（直线、五次多项式 S 曲线、向心 Catmull-Rom 样条）与 50 Hz 全向解耦路径跟踪控制器，通过稳定 C ABI（引入于 v4，当前统一核心库已演进至 **C ABI v8**）暴露给 Python 锁步适配层 `quad_nav`，并由 ROS 2 Humble C++ 节点 `quad_nav_ros2/path_tracker_node` 直接链接复用。
 
 ---
 
@@ -35,9 +35,9 @@
 
 ---
 
-## 3. C ABI v4 升级
+## 3. C ABI 版本演进（v4 → 当前 C ABI v8）
 
-- `QUAD_NAV_CORE_ABI_VERSION` 升级至 **`4U`**；
+- 阶段 3 引入路径与跟踪器 C ABI（v4），当前统一单源码核心库 `QUAD_NAV_CORE_ABI_VERSION` 已演进至 **`8U` (`C ABI v8`)**，所有输入/输出结构体（含 `qnc_path_point_2d_t` 数组）均严格校验 `struct_size == sizeof(*ptr)`；
 - 新增 `quad_nav_path_point_2d_size()`、`quad_nav_quintic_scurve_config_size()`、`quad_nav_path_tracker_config_size()`、`quad_nav_tracker_output_size()` 与全部结构体 `struct_size` 运行时严格校验。
 
 ---

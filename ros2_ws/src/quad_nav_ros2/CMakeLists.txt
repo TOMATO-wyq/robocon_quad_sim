@@ -139,7 +139,30 @@ ament_target_dependencies(bridge_fsm_node
   visualization_msgs
 )
 
-install(TARGETS depth_pointcloud_node leg_odom_node path_tracker_node bridge_detector_node bridge_fsm_node
+add_executable(mission_manager_node
+  src/mission_manager_node.cpp
+  src/mission_manager_main.cpp
+)
+
+target_include_directories(mission_manager_node PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+
+target_link_libraries(mission_manager_node
+  quad_nav_core
+)
+
+ament_target_dependencies(mission_manager_node
+  rclcpp
+  sensor_msgs
+  geometry_msgs
+  nav_msgs
+  std_msgs
+  visualization_msgs
+)
+
+install(TARGETS depth_pointcloud_node leg_odom_node path_tracker_node bridge_detector_node bridge_fsm_node mission_manager_node
   DESTINATION lib/${PROJECT_NAME}
 )
 

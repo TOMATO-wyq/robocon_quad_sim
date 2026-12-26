@@ -241,17 +241,19 @@ def main() -> int:
             assert -0.56 <= c.twist.angular.z <= 0.56
             assert c.header.frame_id == "base_link"
 
-        # 4. Codex 6-case Stage 3 regression suite (AIRBORNE / empty path / NaN path / dup stamp / zero stamp / map frame)
-        # 4a. AIRBORNE health=2 + low confidence=0.05 via same-stamp /quad_nav/odom_status -> IMMEDIATE ZERO velocity!
+        # 4. Codex Stage 3 regression suite (AIRBORNE=3 + status watermark + missing status + fault watermarks)
+        # 4a. AIRBORNE health=3 + low confidence=0.05 via same-stamp /quad_nav/odom_status -> IMMEDIATE ZERO velocity!
+        #     Also verify a duplicate same-stamp healthy odom_status(health=1) CANNOT overwrite the AIRBORNE stop!
         verifier.cmds.clear()
         for step in range(6):
             t_sim += 0.02
             sec, nsec = _sec_to_stamp(t_sim)
-            verifier.publish_odom_status(sec, nsec, health=2, confidence=0.05, stance_legs=0)
+            verifier.publish_odom_status(sec, nsec, health=3, confidence=0.05, stance_legs=0)
             verifier.publish_odom(sec, nsec, 1.15, 0.12, 0.0, vx_body=0.25)
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)  # dup stamp -> reject!
             verifier.spin_wait(0.02)
         assert len(verifier.cmds) >= 3 and all(_is_zero_cmd(c) for c in verifier.cmds[-3:]), (
-            f"悬空 AIRBORNE 状态未立即输出精确零速！最后指令: {verifier.cmds[-1].twist}"
+            f"悬空 AIRBORNE=3 状态（或同戳重复健康状态注入）未保持精确零速！最后指令: {verifier.cmds[-1].twist}"
         )
 
         # Recover healthy odom status and verify motion resumes
@@ -263,7 +265,27 @@ def main() -> int:
             verifier.spin_wait(0.02)
         assert max(c.twist.linear.x for c in verifier.cmds[-3:]) > 0.05, "从悬空恢复健康后未恢复跟踪"
 
-        # 4b. Empty path while moving -> MUST immediately clear active path & lock ZERO velocity!
+        # Missing /quad_nav/odom_status protection: 0.24s (12 ticks) of /quad_nav/odom without odom_status -> MUST lock ZERO!
+        for step in range(12):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom(sec, nsec, 1.16, 0.12, 0.0, vx_body=0.20)
+            verifier.spin_wait(0.02)
+        verifier.cmds.clear()
+        verifier.spin_wait(0.06)
+        assert len(verifier.cmds) >= 2 and all(_is_zero_cmd(c) for c in verifier.cmds), (
+            f"缺失 /quad_nav/odom_status 时违规裸跑非零速度！最后指令: {verifier.cmds[-1].twist}"
+        )
+        # Resume paired odom_status + odom before path fault tests
+        for step in range(4):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
+            verifier.publish_odom(sec, nsec, 1.15, 0.12, 0.0, vx_body=0.20)
+            verifier.spin_wait(0.02)
+        assert max(c.twist.linear.x for c in verifier.cmds[-3:]) > 0.05, "恢复同戳 odom_status 后未恢复跟踪"
+
+        # 4b. Empty path(sec=2) while moving -> MUST immediately clear active path, advance path watermark, & lock ZERO!
         empty_path = NavPath()
         empty_path.header.stamp.sec = 2
         empty_path.header.frame_id = "odom"
@@ -278,6 +300,26 @@ def main() -> int:
             verifier.spin_wait(0.02)
         assert len(verifier.cmds) >= 2 and all(_is_zero_cmd(c) for c in verifier.cmds), (
             f"行进中收到空路径未立即停车！最后指令: {verifier.cmds[-1].twist}"
+        )
+
+        # Same-stamp reversed path(sec=2) right after empty_path(sec=2) -> MUST be rejected by watermark (stay ZERO!)
+        rev_same = NavPath()
+        rev_same.header.stamp.sec = 2
+        rev_same.header.frame_id = "odom"
+        rs_a = PoseStamped(); rs_a.header = rev_same.header; rs_a.pose.position.x = 1.15; rs_a.pose.orientation.w = 1.0
+        rs_b = PoseStamped(); rs_b.header = rev_same.header; rs_b.pose.position.x = 0.0; rs_b.pose.orientation.w = 1.0
+        rev_same.poses = [rs_a, rs_b]
+        verifier.path_pub.publish(rev_same)
+        verifier.spin_wait(0.03)
+        verifier.cmds.clear()
+        for step in range(3):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
+            verifier.publish_odom(sec, nsec, 1.15, 0.12, 0.0, vx_body=0.20)
+            verifier.spin_wait(0.02)
+        assert len(verifier.cmds) >= 2 and all(_is_zero_cmd(c) for c in verifier.cmds), (
+            f"空路径(t2)后同戳反向路径(t2)违规解除了停车锁！最后指令: {verifier.cmds[-1].twist}"
         )
 
         # 4c. Zero stamp path (0,0) & wrong frame_id ("map") path -> MUST be rejected (stay ZERO, NOT installed!)
@@ -295,7 +337,8 @@ def main() -> int:
             "零时间戳路径或 map 坐标系路径被非法接收！"
         )
 
-        # 4d. Install valid path (sec=3), verify motion, then reject duplicate stamp (sec=3) and stop on NaN path (sec=4)
+        # 4d. Install valid path (sec=3), verify motion, reject duplicate stamp (sec=3), stop on NaN path (sec=20),
+        #     and reject older reversed path (sec=18)!
         verifier.publish_scurve_path(3, 0, length=2.0, dy=0.20, frame_id="odom")
         verifier.spin_wait(0.03)
         verifier.cmds.clear()
@@ -324,9 +367,9 @@ def main() -> int:
         verifier.spin_wait(0.04)
         assert max(c.twist.linear.x for c in verifier.cmds) > 0.05, "重复时间戳路径覆盖了当前有效路径！"
 
-        # NaN path while moving (sec=4) -> MUST immediately clear active path & lock ZERO velocity!
+        # NaN path while moving (sec=20) -> MUST immediately clear active path, advance watermark to 20, & lock ZERO!
         nan_path = NavPath()
-        nan_path.header.stamp.sec = 4
+        nan_path.header.stamp.sec = 20
         nan_path.header.frame_id = "odom"
         p1 = PoseStamped(); p1.header = nan_path.header; p1.pose.orientation.w = 1.0
         p2 = PoseStamped(); p2.header = nan_path.header; p2.pose.position.x = float("nan"); p2.pose.orientation.w = 1.0
@@ -344,20 +387,57 @@ def main() -> int:
             f"行进中收到 NaN 路径未立即停车！最后指令: {verifier.cmds[-1].twist}"
         )
 
-        # Re-install valid path (sec=5) and verify NaN odom while moving locks ZERO velocity
-        verifier.publish_scurve_path(5, 0, length=2.0, dy=0.20, frame_id="odom")
+        # Older reversed path (sec=18 < 20) after NaN path (sec=20) -> MUST be rejected (stay ZERO!)
+        rev_old = NavPath()
+        rev_old.header.stamp.sec = 18
+        rev_old.header.frame_id = "odom"
+        ro_a = PoseStamped(); ro_a.header = rev_old.header; ro_a.pose.position.x = 1.15; ro_a.pose.orientation.w = 1.0
+        ro_b = PoseStamped(); ro_b.header = rev_old.header; ro_b.pose.position.x = 0.0; ro_b.pose.orientation.w = 1.0
+        rev_old.poses = [ro_a, ro_b]
+        verifier.path_pub.publish(rev_old)
         verifier.spin_wait(0.03)
-        sec_cur, nsec_cur = _sec_to_stamp(t_sim)
+        verifier.cmds.clear()
+        for step in range(3):
+            t_sim += 0.02
+            sec, nsec = _sec_to_stamp(t_sim)
+            verifier.publish_odom_status(sec, nsec, health=1, confidence=0.95, stance_legs=4)
+            verifier.publish_odom(sec, nsec, 1.15, 0.12, 0.0, vx_body=0.20)
+            verifier.spin_wait(0.02)
+        assert len(verifier.cmds) >= 2 and all(_is_zero_cmd(c) for c in verifier.cmds), (
+            f"NaN路径(t20)后旧时间戳路径(t18)违规解除了停车锁！最后指令: {verifier.cmds[-1].twist}"
+        )
+
+        # Re-install strictly newer valid path (sec=21), drive valid odom(t1), inject NaN odom(t2),
+        # and verify replaying valid odom(t1) CANNOT clear the NaN fault stop!
+        verifier.publish_scurve_path(21, 0, length=2.0, dy=0.20, frame_id="odom")
+        verifier.spin_wait(0.03)
+        t_sim += 0.02
+        sec_t1, nsec_t1 = _sec_to_stamp(t_sim)
+        verifier.publish_odom_status(sec_t1, nsec_t1, health=1, confidence=0.95, stance_legs=4)
+        verifier.publish_odom(sec_t1, nsec_t1, 1.15, 0.12, 0.0, vx_body=0.20)
+        verifier.spin_wait(0.03)
+        sec_cur, nsec_cur = sec_t1, nsec_t1
         verifier.publish_odom(sec_cur, nsec_cur, 0.0, 0.0, 0.0)            # duplicate stamp
         verifier.publish_odom(sec_cur - 1, 0, 0.0, 0.0, 0.0)               # regressing stamp
         verifier.publish_odom(0, 0, 0.0, 0.0, 0.0)                         # zero stamp
         verifier.publish_odom(-2, 0, 0.0, 0.0, 0.0)                        # negative sec
-        verifier.publish_odom(sec_cur + 1, 0, float("nan"), 0.0, 0.0)      # NaN pose -> lock ZERO
+        verifier.publish_odom_status(sec_cur + 1, 0, health=1, confidence=0.95, stance_legs=4)
+        verifier.publish_odom(sec_cur + 1, 0, float("nan"), 0.0, 0.0)      # NaN pose at t2 -> lock ZERO & advance watermark
         verifier.spin_wait(0.04)
         verifier.cmds.clear()
-        verifier.spin_wait(0.06)
+        verifier.spin_wait(0.05)
         assert len(verifier.cmds) >= 2 and all(_is_zero_cmd(c) for c in verifier.cmds), (
             "收到 NaN Odometry 后未立即锁零停车！"
+        )
+
+        # Replay pre-fault valid odom(t1) + odom_status(t1) -> MUST be rejected by watermark and stay ZERO!
+        verifier.publish_odom_status(sec_t1, nsec_t1, health=1, confidence=0.95, stance_legs=4)
+        verifier.publish_odom(sec_t1, nsec_t1, 1.15, 0.12, 0.0, vx_body=0.20)
+        verifier.spin_wait(0.03)
+        verifier.cmds.clear()
+        verifier.spin_wait(0.05)
+        assert len(verifier.cmds) >= 2 and all(_is_zero_cmd(c) for c in verifier.cmds), (
+            f"NaN odom(t2) 后重放旧正常 odom(t1) 违规解除了停车锁！最后指令: {verifier.cmds[-1].twist}"
         )
 
         # Negative-sec path & bad quat/cov odom -> node stays alive

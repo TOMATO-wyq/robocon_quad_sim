@@ -16,7 +16,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument("launch_rviz", default_value="false"),
-        DeclareLaunchArgument("max_sync_diff_sec", default_value="0.025"),
+        DeclareLaunchArgument("max_sync_diff_sec", default_value="0.005"),
         DeclareLaunchArgument("publish_tf", default_value="true"),
         DeclareLaunchArgument("publish_path", default_value="true"),
         Node(

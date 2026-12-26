@@ -17,6 +17,14 @@ add_library(quad_nav_core STATIC
     src/bridge_detector.cpp
     src/obstacle_track.cpp
     src/bridge_fsm.cpp
+    src/pole_slalom_detector.cpp
+    src/pole_slalom_fsm.cpp
+    src/ramp_stairs_detector.cpp
+    src/ramp_stairs_fsm.cpp
+    src/rough_pit_detector.cpp
+    src/rough_pit_fsm.cpp
+    src/obstacle_detectors_ext.cpp
+    src/mission_fsm.cpp
 )
 
 target_link_libraries(quad_nav_core

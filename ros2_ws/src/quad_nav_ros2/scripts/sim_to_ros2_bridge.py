@@ -57,7 +57,7 @@ def _sec_to_stamp(t_s: float) -> tuple[int, int]:
 
 
 class SimToRos2BridgeNode(Node):
-    def __init__(self, npz_path: Path, rate_hz: float, loop: bool, wait_sub_timeout_s: float = 5.0) -> None:
+    def __init__(self, npz_path: Path, rate_hz: float, loop: bool, wait_sub_timeout_s: float = 3.0) -> None:
         super().__init__("sim_to_ros2_bridge")
         data = np.load(npz_path, allow_pickle=False)
         self.timestamps = np.asarray(data["timestamps"], dtype=np.float64)
@@ -139,7 +139,7 @@ class SimToRos2BridgeNode(Node):
             pubs.append(self.depth_pub)
         if self.info_pub is not None:
             pubs.append(self.info_pub)
-        return any(p.get_subscription_count() >= 1 for p in pubs)
+        return all(p.get_subscription_count() >= 1 for p in pubs)
 
     def _on_timer(self) -> None:
         if not self._subs_ready:
@@ -264,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--npz", type=Path, required=True, help="Path to exported whitelist .npz file")
     parser.add_argument("--rate", type=float, default=25.0, help="Publish rate in Hz")
     parser.add_argument("--loop", action="store_true", help="Loop playback for RViz2 inspection")
-    parser.add_argument("--wait-sub-timeout", type=float, default=5.0, help="Wait up to N seconds for subscriber discovery before frame 0")
+    parser.add_argument("--wait-sub-timeout", type=float, default=3.0, help="Wait up to N seconds for all enabled topic subscribers before frame 0")
     args, ros_args = parser.parse_known_args(argv)
 
     rclpy.init(args=ros_args)

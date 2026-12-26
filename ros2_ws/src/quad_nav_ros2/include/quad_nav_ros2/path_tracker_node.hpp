@@ -23,8 +23,13 @@ public:
     explicit PathTrackerNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions());
 
 private:
-    struct StampedOdomStatus {
+    struct PendingOdomSample {
         int64_t stamp_ns = 0;
+        bool has_odom = false;
+        bool odom_valid = false;
+        quad_nav_core::LegOdomState odom{};
+        bool has_status = false;
+        bool status_valid = false;
         quad_nav_core::LegOdomHealth health = quad_nav_core::LegOdomHealth::kUninitialized;
         double confidence = 0.0;
         int32_t stance_legs = 0;
@@ -34,6 +39,8 @@ private:
     void on_odom_status(const geometry_msgs::msg::Vector3Stamped::SharedPtr msg);
     void on_path(const nav_msgs::msg::Path::SharedPtr msg);
     void on_timer();
+    PendingOdomSample& get_or_create_pending_odom(int64_t stamp_ns);
+    void try_commit_paired_odom(int64_t stamp_ns);
     void stop_and_clear_path();
     void stop_and_clear_odom();
     void publish_cmd(double vx, double vy, double wz);
@@ -45,14 +52,19 @@ private:
     double odom_timeout_sec_ = 0.15;
     double max_pos_var_m2_ = 1.0;
 
+    bool has_seen_odom_stamp_ = false;
+    int64_t last_seen_odom_stamp_ns_ = 0;
+    bool has_seen_status_stamp_ = false;
+    int64_t last_seen_status_stamp_ns_ = 0;
+
     bool has_valid_odom_ = false;
-    int64_t last_odom_stamp_ns_ = 0;
+    bool has_committed_odom_ = false;
+    int64_t last_committed_odom_stamp_ns_ = 0;
     std::chrono::steady_clock::time_point last_odom_rx_steady_{};
     quad_nav_core::LegOdomState last_odom_state_{};
 
-    bool has_odom_status_ = false;
-    std::deque<StampedOdomStatus> odom_status_buf_;
-    static constexpr std::size_t kMaxStatusBuf = 32;
+    std::deque<PendingOdomSample> pending_odom_buf_;
+    static constexpr std::size_t kMaxPendingBuf = 32;
 
     bool has_valid_path_ = false;
     bool has_last_path_stamp_ = false;

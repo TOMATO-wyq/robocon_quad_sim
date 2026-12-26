@@ -1,0 +1,418 @@
+#include "quad_nav_core/ramp_stairs_fsm.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include <Eigen/Core>
+#include <Eigen/Geometry>
+
+namespace quad_nav_core {
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+double wrap_angle(double a) noexcept {
+    while (a > kPi) a -= 2.0 * kPi;
+    while (a <= -kPi) a += 2.0 * kPi;
+    return a;
+}
+
+double quat_to_yaw(const std::array<double, 4>& q) noexcept {
+    const double w = q[0], x = q[1], y = q[2], z = q[3];
+    return std::atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
+}
+
+double quat_to_tilt(const std::array<double, 4>& q) noexcept {
+    const double w = q[0], x = q[1], y = q[2], z = q[3];
+    const double n = std::sqrt(w * w + x * x + y * y + z * z);
+    if (n < 1e-9) return kPi;
+    const double gz = 1.0 - 2.0 * ((x / n) * (x / n) + (y / n) * (y / n));
+    return std::acos(std::clamp(gz, -1.0, 1.0));
+}
+
+}  // namespace
+
+Status validate_ramp_stairs_fsm_config(const RampStairsFsmConfig& cfg) noexcept {
+    const Status tr_st = validate_path_tracker_config(cfg.tracker);
+    if (tr_st != Status::kOk) {
+        return tr_st;
+    }
+    if (cfg.target_type != ObstacleType::kRamp && cfg.target_type != ObstacleType::kStairs) {
+        return Status::kInvalidArgument;
+    }
+    if (!std::isfinite(cfg.search_speed_m_s) || !std::isfinite(cfg.align_speed_m_s) ||
+        !std::isfinite(cfg.cross_speed_ascend_m_s) || !std::isfinite(cfg.cross_speed_descend_m_s) ||
+        !std::isfinite(cfg.nominal_length_m) || !std::isfinite(cfg.exit_clear_extra_m) ||
+        !std::isfinite(cfg.odom_timeout_s) || !std::isfinite(cfg.max_tilt_stop_rad)) {
+        return Status::kNonFiniteValue;
+    }
+    if (!(cfg.search_speed_m_s > 0.0 && cfg.cross_speed_ascend_m_s > 0.0 &&
+          cfg.cross_speed_descend_m_s > 0.0 && cfg.nominal_length_m > 0.2 &&
+          cfg.min_lock_votes >= 1 && cfg.path_ds_m > 0.005)) {
+        return Status::kInvalidArgument;
+    }
+    return Status::kOk;
+}
+
+RampStairsSkillFSM::RampStairsSkillFSM() noexcept {
+    configure(RampStairsFsmConfig{});
+}
+
+RampStairsSkillFSM::RampStairsSkillFSM(const RampStairsFsmConfig& cfg) noexcept {
+    configure(cfg);
+}
+
+Status RampStairsSkillFSM::configure(const RampStairsFsmConfig& cfg) noexcept {
+    const Status st = validate_ramp_stairs_fsm_config(cfg);
+    if (st != Status::kOk) {
+        return st;
+    }
+    cfg_ = cfg;
+    tracker_.configure(cfg_.tracker);
+    reset();
+    return Status::kOk;
+}
+
+void RampStairsSkillFSM::reset() noexcept {
+    state_ = BridgeFsmState::kSearch;
+    hold_reason_ = BridgeHoldReason::kNone;
+    has_last_time_ = false;
+    last_time_s_ = 0.0;
+    has_search_origin_ = false;
+    search_origin_x_ = 0.0;
+    search_origin_y_ = 0.0;
+    lock_votes_ = 0;
+    locked_type_ = ObstacleType::kUnknown;
+    locked_descending_ = cfg_.expect_descending;
+    locked_slope_deg_ = 0.0;
+    entrance_odom_ = {0.0, 0.0, 0.0};
+    exit_odom_ = {0.0, 0.0, 0.0};
+    axis_yaw_odom_ = 0.0;
+    obstacle_length_m_ = cfg_.nominal_length_m;
+    has_active_path_ = false;
+    active_path_.points.clear();
+    active_path_.total_length = 0.0;
+    low_conf_ticks_ = 0;
+    verify_settled_ticks_ = 0;
+    last_rear_foot_past_exit_ = -10.0;
+    tracker_.reset();
+}
+
+void RampStairsSkillFSM::enter_hold(BridgeHoldReason reason, RampStairsFsmOutput& out) noexcept {
+    state_ = BridgeFsmState::kHold;
+    hold_reason_ = reason;
+    out.vx_cmd = 0.0;
+    out.vy_cmd = 0.0;
+    out.wz_cmd = 0.0;
+    out.state = state_;
+    out.hold_reason = hold_reason_;
+    out.locked_type = locked_type_;
+    out.lock_votes = lock_votes_;
+}
+
+void RampStairsSkillFSM::project_into_h(double rx, double ry, double& x_h, double& y_h) const noexcept {
+    const double dx = rx - entrance_odom_[0];
+    const double dy = ry - entrance_odom_[1];
+    const double ca = std::cos(axis_yaw_odom_);
+    const double sa = std::sin(axis_yaw_odom_);
+    x_h = ca * dx + sa * dy;
+    y_h = -sa * dx + ca * dy;
+}
+
+double RampStairsSkillFSM::compute_rear_foot_past_exit(
+    const LegOdomState& odom,
+    const std::array<double, kNumJoints>& q_joints) const noexcept {
+    const Eigen::Quaterniond q_ob(
+        odom.quat_odom_body_wxyz[0], odom.quat_odom_body_wxyz[1],
+        odom.quat_odom_body_wxyz[2], odom.quat_odom_body_wxyz[3]);
+    const Eigen::Matrix3d R_ob = q_ob.normalized().toRotationMatrix();
+    const Eigen::Vector3d p_base(odom.pos_odom[0], odom.pos_odom[1], odom.pos_odom[2]);
+    const double ca = std::cos(axis_yaw_odom_);
+    const double sa = std::sin(axis_yaw_odom_);
+
+    double min_past = 1e9;
+    for (std::size_t leg = 0; leg < kNumLegs; ++leg) {
+        const Eigen::Vector3d q_leg(
+            q_joints[leg * 3 + 0], q_joints[leg * 3 + 1], q_joints[leg * 3 + 2]);
+        Eigen::Vector3d pf_b = Eigen::Vector3d::Zero();
+        if (compute_foot_position_body(static_cast<LegId>(leg), q_leg, pf_b) != Status::kOk) {
+            return -10.0;
+        }
+        const Eigen::Vector3d pf_o = p_base + R_ob * pf_b;
+        const double dx = pf_o.x() - exit_odom_[0];
+        const double dy = pf_o.y() - exit_odom_[1];
+        const double s_past = ca * dx + sa * dy - kXz2FootRadiusM;
+        min_past = std::min(min_past, s_past);
+    }
+    return min_past;
+}
+
+bool RampStairsSkillFSM::build_straight_segment(
+    double x0, double y0, double x1, double y1, double heading, double speed) noexcept {
+    Path2D p{};
+    if (generate_straight_path(
+            Eigen::Vector2d(x0, y0), Eigen::Vector2d(x1, y1), cfg_.path_ds_m, p, true, heading, heading) != Status::kOk) {
+        return false;
+    }
+    active_path_ = std::move(p);
+    has_active_path_ = true;
+    PathTrackerConfig tcfg = cfg_.tracker;
+    tcfg.cruise_speed_m_s = speed;
+    tcfg.min_confidence = cfg_.min_odom_confidence;
+    tcfg.max_tilt_stop_rad = cfg_.max_tilt_stop_rad;
+    tcfg.max_tilt_slow_rad = std::max(0.42, cfg_.max_tilt_stop_rad - 0.14);
+    tracker_.configure(tcfg);
+    tracker_.set_path(active_path_);
+    return true;
+}
+
+void RampStairsSkillFSM::populate_output(const LegOdomState& odom, RampStairsFsmOutput& out) const noexcept {
+    out.state = state_;
+    out.hold_reason = hold_reason_;
+    out.locked_type = locked_type_;
+    out.lock_votes = lock_votes_;
+    out.slope_deg = locked_slope_deg_;
+    out.entrance_odom = entrance_odom_;
+    out.exit_odom = exit_odom_;
+    out.axis_yaw_odom = axis_yaw_odom_;
+    double xh = 0.0, yh = 0.0;
+    project_into_h(odom.pos_odom[0], odom.pos_odom[1], xh, yh);
+    out.robot_x_in_h_m = xh;
+    out.robot_y_in_h_m = yh;
+    out.rear_foot_min_s_past_exit_m = last_rear_foot_past_exit_;
+    out.all_feet_cleared_exit = (last_rear_foot_past_exit_ >= cfg_.rear_foot_clear_margin_m);
+    out.skill_completed = (state_ == BridgeFsmState::kNext);
+}
+
+Status RampStairsSkillFSM::step(
+    double sim_time_s,
+    const LegOdomState& odom_state,
+    double odom_age_s,
+    const std::array<double, kNumJoints>& q_joints,
+    const RampStairsDetectionResult* det_opt,
+    RampStairsFsmOutput& out) noexcept {
+    out = RampStairsFsmOutput{};
+    if (!std::isfinite(sim_time_s) || !std::isfinite(odom_age_s)) {
+        enter_hold(BridgeHoldReason::kInvalidInput, out);
+        return Status::kNonFiniteValue;
+    }
+    for (double q : q_joints) {
+        if (!std::isfinite(q)) {
+            enter_hold(BridgeHoldReason::kInvalidInput, out);
+            return Status::kNonFiniteValue;
+        }
+    }
+    if (!odom_state.initialized || odom_state.health == LegOdomHealth::kFault) {
+        enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+        return Status::kOk;
+    }
+    if (odom_state.health == LegOdomHealth::kAirborne ||
+        odom_state.confidence < cfg_.min_odom_confidence) {
+        ++low_conf_ticks_;
+        if (low_conf_ticks_ > cfg_.max_low_conf_ticks) {
+            enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+            return Status::kOk;
+        }
+    } else {
+        low_conf_ticks_ = 0;
+    }
+    if (odom_age_s > cfg_.odom_timeout_s) {
+        enter_hold(BridgeHoldReason::kOdomTimeout, out);
+        return Status::kOk;
+    }
+
+    const double tilt = quat_to_tilt(odom_state.quat_odom_body_wxyz);
+    if (tilt > cfg_.max_tilt_stop_rad) {
+        enter_hold(BridgeHoldReason::kTiltExceeded, out);
+        return Status::kOk;
+    }
+
+    double dt = 0.02;
+    if (has_last_time_) {
+        dt = sim_time_s - last_time_s_;
+        if (dt <= 0.0 || dt > 0.25) {
+            enter_hold(BridgeHoldReason::kInvalidInput, out);
+            return Status::kInvalidArgument;
+        }
+    }
+    has_last_time_ = true;
+    last_time_s_ = sim_time_s;
+
+    if (state_ == BridgeFsmState::kHold || state_ == BridgeFsmState::kNext) {
+        populate_output(odom_state, out);
+        return Status::kOk;
+    }
+
+    const double rx = odom_state.pos_odom[0];
+    const double ry = odom_state.pos_odom[1];
+    const double ryaw = quat_to_yaw(odom_state.quat_odom_body_wxyz);
+
+    // Process detection during SEARCH / ALIGN (strictly requiring detected_type == cfg_.target_type!)
+    if ((state_ == BridgeFsmState::kSearch || state_ == BridgeFsmState::kAlign) &&
+        det_opt != nullptr && !det_opt->is_duplicate_frame &&
+        det_opt->verdict == EvidenceStatus::kPass &&
+        det_opt->detected_type == cfg_.target_type) {
+        const double cy = std::cos(ryaw);
+        const double sy = std::sin(ryaw);
+        const double ex_o = rx + cy * det_opt->entrance_bg[0] - sy * det_opt->entrance_bg[1];
+        const double ey_o = ry + sy * det_opt->entrance_bg[0] + cy * det_opt->entrance_bg[1];
+        const double ez_o = odom_state.pos_odom[2] + det_opt->entrance_bg[2];
+        const double yaw_o = wrap_angle(ryaw + det_opt->axis_yaw_bg);
+
+        if (lock_votes_ == 0) {
+            entrance_odom_ = {ex_o, ey_o, ez_o};
+            axis_yaw_odom_ = yaw_o;
+            locked_type_ = det_opt->detected_type;
+            locked_descending_ = det_opt->is_descending;
+            locked_slope_deg_ = det_opt->slope_deg;
+            lock_votes_ = 1;
+        } else {
+            const double dpos = std::hypot(ex_o - entrance_odom_[0], ey_o - entrance_odom_[1]);
+            const double dyaw = std::abs(wrap_angle(yaw_o - axis_yaw_odom_)) * (180.0 / kPi);
+            if (dpos <= cfg_.lock_pos_tol_m && dyaw <= cfg_.lock_yaw_tol_deg) {
+                const double a = 0.25;
+                entrance_odom_[0] = (1.0 - a) * entrance_odom_[0] + a * ex_o;
+                entrance_odom_[1] = (1.0 - a) * entrance_odom_[1] + a * ey_o;
+                axis_yaw_odom_ = wrap_angle(axis_yaw_odom_ + a * wrap_angle(yaw_o - axis_yaw_odom_));
+                locked_slope_deg_ = (1.0 - a) * locked_slope_deg_ + a * det_opt->slope_deg;
+                ++lock_votes_;
+            } else if (state_ == BridgeFsmState::kSearch) {
+                entrance_odom_ = {ex_o, ey_o, ez_o};
+                axis_yaw_odom_ = yaw_o;
+                locked_descending_ = det_opt->is_descending;
+                locked_slope_deg_ = det_opt->slope_deg;
+                lock_votes_ = 1;
+            }
+        }
+        obstacle_length_m_ = cfg_.nominal_length_m;
+        exit_odom_ = {
+            entrance_odom_[0] + obstacle_length_m_ * std::cos(axis_yaw_odom_),
+            entrance_odom_[1] + obstacle_length_m_ * std::sin(axis_yaw_odom_),
+            entrance_odom_[2],
+        };
+    }
+
+    if (state_ == BridgeFsmState::kSearch) {
+        if (!has_search_origin_) {
+            has_search_origin_ = true;
+            search_origin_x_ = rx;
+            search_origin_y_ = ry;
+            build_straight_segment(
+                rx, ry,
+                rx + cfg_.search_step_m * std::cos(ryaw),
+                ry + cfg_.search_step_m * std::sin(ryaw),
+                ryaw, cfg_.search_speed_m_s);
+        }
+        if (lock_votes_ >= cfg_.min_lock_votes) {
+            state_ = BridgeFsmState::kAlign;
+            const double ca = std::cos(axis_yaw_odom_);
+            const double sa = std::sin(axis_yaw_odom_);
+            const double tx = entrance_odom_[0] - cfg_.approach_offset_m * ca;
+            const double ty = entrance_odom_[1] - cfg_.approach_offset_m * sa;
+            if (std::hypot(tx - rx, ty - ry) > 0.08) {
+                build_straight_segment(rx, ry, tx, ty, axis_yaw_odom_, cfg_.align_speed_m_s);
+            } else {
+                const double gx = exit_odom_[0] + cfg_.exit_clear_extra_m * ca;
+                const double gy = exit_odom_[1] + cfg_.exit_clear_extra_m * sa;
+                const double spd = locked_descending_ ? cfg_.cross_speed_descend_m_s : cfg_.cross_speed_ascend_m_s;
+                build_straight_segment(rx, ry, gx, gy, axis_yaw_odom_, spd);
+                state_ = BridgeFsmState::kCross;
+            }
+        } else {
+            if (std::hypot(rx - search_origin_x_, ry - search_origin_y_) > cfg_.search_max_dist_m) {
+                enter_hold(BridgeHoldReason::kUnexpectedEarlyVisionLoss, out);
+                return Status::kOk;
+            }
+            TrackerOutput tout{};
+            tracker_.track(odom_state, dt, tout, odom_age_s);
+            out.tracker_out = tout;
+            out.vx_cmd = tout.vx_cmd;
+            out.vy_cmd = tout.vy_cmd;
+            out.wz_cmd = tout.wz_cmd;
+            if (tout.reached) {
+                build_straight_segment(
+                    rx, ry,
+                    rx + cfg_.search_step_m * std::cos(ryaw),
+                    ry + cfg_.search_step_m * std::sin(ryaw),
+                    ryaw, cfg_.search_speed_m_s);
+            }
+            populate_output(odom_state, out);
+            return Status::kOk;
+        }
+    }
+
+    if (state_ == BridgeFsmState::kAlign) {
+        double xh = 0.0, yh = 0.0;
+        project_into_h(rx, ry, xh, yh);
+        const double yaw_err = std::abs(wrap_angle(ryaw - axis_yaw_odom_));
+
+        TrackerOutput tout{};
+        tracker_.track(odom_state, dt, tout, odom_age_s);
+        out.tracker_out = tout;
+        out.vx_cmd = tout.vx_cmd;
+        out.vy_cmd = tout.vy_cmd;
+        out.wz_cmd = tout.wz_cmd;
+
+        if ((std::abs(yh) <= cfg_.align_lat_tol_m && yaw_err <= cfg_.align_yaw_tol_rad &&
+             xh >= -cfg_.approach_offset_m - 0.15) || tout.reached) {
+            state_ = BridgeFsmState::kCross;
+            const double ca = std::cos(axis_yaw_odom_);
+            const double sa = std::sin(axis_yaw_odom_);
+            const double gx = exit_odom_[0] + cfg_.exit_clear_extra_m * ca;
+            const double gy = exit_odom_[1] + cfg_.exit_clear_extra_m * sa;
+            const double spd = locked_descending_ ? cfg_.cross_speed_descend_m_s : cfg_.cross_speed_ascend_m_s;
+            build_straight_segment(rx, ry, gx, gy, axis_yaw_odom_, spd);
+        }
+        populate_output(odom_state, out);
+        return Status::kOk;
+    }
+
+    if (state_ == BridgeFsmState::kCross) {
+        last_rear_foot_past_exit_ = compute_rear_foot_past_exit(odom_state, q_joints);
+        TrackerOutput tout{};
+        tracker_.track(odom_state, dt, tout, odom_age_s);
+        out.tracker_out = tout;
+        out.vx_cmd = tout.vx_cmd;
+        out.vy_cmd = tout.vy_cmd;
+        out.wz_cmd = tout.wz_cmd;
+
+        if (last_rear_foot_past_exit_ >= cfg_.rear_foot_clear_margin_m || tout.reached) {
+            state_ = BridgeFsmState::kVerify;
+            verify_settled_ticks_ = 0;
+        }
+        populate_output(odom_state, out);
+        return Status::kOk;
+    }
+
+    if (state_ == BridgeFsmState::kVerify) {
+        last_rear_foot_past_exit_ = compute_rear_foot_past_exit(odom_state, q_joints);
+        if (last_rear_foot_past_exit_ < cfg_.rear_foot_clear_margin_m) {
+            // Gently advance until rear feet genuinely clear exit line
+            out.vx_cmd = 0.22;
+            out.vy_cmd = 0.0;
+            out.wz_cmd = 0.0;
+            verify_settled_ticks_ = 0;
+        } else {
+            out.vx_cmd = 0.0;
+            out.vy_cmd = 0.0;
+            out.wz_cmd = 0.0;
+            const double speed = std::hypot(odom_state.vel_body[0], odom_state.vel_body[1]);
+            if (tilt <= cfg_.verify_max_tilt_rad && speed <= cfg_.verify_max_speed_m_s) {
+                ++verify_settled_ticks_;
+            } else {
+                verify_settled_ticks_ = 0;
+            }
+            if (verify_settled_ticks_ >= cfg_.verify_settle_ticks) {
+                state_ = BridgeFsmState::kNext;
+            }
+        }
+        populate_output(odom_state, out);
+        return Status::kOk;
+    }
+
+    populate_output(odom_state, out);
+    return Status::kOk;
+}
+
+}  // namespace quad_nav_core

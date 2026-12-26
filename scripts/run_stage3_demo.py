@@ -443,11 +443,11 @@ def run_isolation_safety_and_latency(cfg: PathTrackerConfig) -> dict:
 
 def run_ros2_verification(skip_ros2: bool) -> dict:
     if skip_ros2:
-        return {"status": "SKIP", "pass": False, "detail": "Skipped via --skip-ros2"}
+        return {"status": "skipped", "pass": None, "detail": "Skipped via --skip-ros2"}
     script = REPO_ROOT / "scripts" / "verify_ros2_stage3.py"
     install_setup = REPO_ROOT / "ros2_ws" / "install" / "setup.bash"
     if not Path("/opt/ros/humble/setup.bash").is_file() or not install_setup.is_file():
-        return {"status": "SKIP", "pass": False, "detail": "ROS 2 Humble or quad_nav_ros2 install not found"}
+        return {"status": "NOT_BUILT", "pass": False, "detail": "ROS 2 Humble or quad_nav_ros2 install not found"}
     cmd = (
         'unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_PYTHON_EXE; '
         'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"; '
@@ -614,7 +614,7 @@ def render_overview_figure(
     ax6 = fig.add_subplot(gs[1, 2], facecolor=panel_bg)
     ax6.axis("off")
     lat_info = iso_safe["cpp_latency_1500_steps"]
-    ros2_skipped = (ros2.get("status", "").lower() == "skipped")
+    ros2_skipped = (ros2.get("status", "").lower() in ("skip", "skipped"))
     all_pass = (
         straight_res["pass"]
         and scurve_res["pass"]
@@ -716,7 +716,7 @@ def main() -> int:
     ros2_skipped = bool(args.skip_ros2)
     if ros2_skipped:
         ros2["status"] = "skipped"
-        ros2["pass"] = False
+        ros2["pass"] = None
 
     print("[5/5] Exporting Stage 3 overview PNG and metrics JSON...")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -765,8 +765,24 @@ def main() -> int:
             "tracker_config_yaml": str(TRACKER_YAML),
         },
     }
+    def _sanitize_json(obj):
+        if isinstance(obj, float):
+            return obj if math.isfinite(obj) else None
+        if isinstance(obj, np.floating):
+            v = float(obj)
+            return v if math.isfinite(v) else None
+        if isinstance(obj, np.integer):
+            return int(obj)
+        if isinstance(obj, dict):
+            return {k: _sanitize_json(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [_sanitize_json(v) for v in obj]
+        return obj
+
     metrics_path = OUT_DIR / "stage3_metrics.json"
-    metrics_path.write_text(json.dumps(metrics, indent=2, ensure_ascii=False), encoding="utf-8")
+    metrics_path.write_text(
+        json.dumps(_sanitize_json(metrics), indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8"
+    )
     print(f"[DONE] Saved overview: {overview_path}")
     print(f"[DONE] Saved metrics : {metrics_path}")
 

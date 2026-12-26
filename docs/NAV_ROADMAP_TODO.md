@@ -60,6 +60,12 @@
 ---
 
 ## 阶段 6：逐关拓展与 Robocon2027 全赛道压测
-- [ ] 逐关扩展几何检测与策略调度：斜坡 (`ramp`)、楼梯 (`stairs`)、梅花桩 (`stepping_stones`)、跨栏 (`hurdles`)
-- [ ] 构建任务级状态机与失败恢复机制，完成 `Robocon2027` 全赛道长程多工况压测与离线真值指标报告
-- [ ] **硬验收门槛**：各单关与全赛道组合场景通过率、通关耗时、实时算力裕度及 ROS 2 全栈回放验收全部达标
+- [x] **纯 C++17 全赛道多障碍几何校验与单关技能核心 (`cpp/quad_nav_core/`)**：C ABI 升级至 v8（全部输入/输出结构体严格校验 `struct_size == sizeof(*ptr)`、9 项标准针孔 `K` 校验、`NaN` 绝不当断口/胎孔、全字段配置透传零静默丢参）；实现帧级共享 25 Hz 反投影+多层支承面分割；落地核心可通行单关检测器与 FSM——**6 根 L 形桩绕行**（`pole_slalom_detector/fsm`，远桩固定半径 2-DoF Huber 圆心拟合、上游负证据闭环动态槽位、A/C/B 必达圆防裁剪、阻尼前导偏航+拐角预偏航）、**斜坡与台阶联合互斥检测与技能**（`ramp_stairs_detector/fsm`，严格留出误差低 `≥30%` 互斥、下斜坡 `h=0` 交线求入口与动态底层地面剔除）、**L 坑围壁与碎石/木块粗糙区检测与技能**（`rough_pit_detector/fsm`，`P90-P10` 去趋势粗糙度与过坑视觉中心线微调）；落地其余 5 类超速度策略包络障碍（**高墙 `high_wall`**、**限高框 `limit_frame`**、**高台断口 `platform_gap`**、**梅花桩 `stepping_stones`**、**轮胎阵 `tire_array`**）的完整几何检测器（`obstacle_detectors_ext`）+ `PRE_STAGE_ALIGN` 触发线精准停靠 + 诚实物理/能力门控 `CAPABILITY_HOLD` / 双向 `ActionRequest` (`ACTION_JUMP` / `ACTION_CROUCH` / `ACTION_FOOTHOLD`) & `ActionFeedback`（含 `suppress_airborne_estop`）；顶层 `MissionManager`（`mission_fsm` + `configs/course.yaml` + `configs/obstacles_robocon2027.yaml`）实现任意赛前顺序串跑、`T_OB(t_capture)` 历史插值、已通关空间墓碑+前景走廊门控、三段式防坠崖 `TRANSITION_SEARCH` 与 REP-105 连续 `odom` 相对协方差清零
+- [x] **ROS 2 Humble 顶层节点 (`ros2_ws/src/quad_nav_ros2/mission_manager_node`)**：直接链接 `cpp/quad_nav_core` 单源码，严格校验非空 `frame_id` / `child_frame_id`、同戳 `/quad_nav/odom_status` 悬空急停、乱序/去重/有限性 `/joint_states` 与 9 项 `K` 校验；发布 `/quad_nav/mission_cmd_vel`、`/quad_nav/mission_state`、`/quad_nav/mission_markers`、`/quad_nav/action_request` 并订阅 `/quad_nav/action_feedback`，配套 `stage6_mission.launch.py`、`stage6_mission.rviz`、`docs/STAGE6_MISSION_GUIDE.md` 与 `verify_ros2_stage6.py` 连续 5/5 全过且零残留进程
+- [x] **硬验收门槛（纯白名单零真值、全样本不剔除）**：
+  - 全场地 10 类障碍 TP 巡检（含主人确认的 `platform_09 → 20° 下斜坡 ramp_10` 真实方向）`10/10 PASS` + 4 组经典交叉混淆负例（方台 vs 桥、台阶 vs 斜坡、侧面窄洞/实墙 vs 限高框、全 NaN vs 断口/轮胎 vs 梅花桩）`4/4` 零误锁 -> `reports/stage6_preview/stage6_all_obstacles_tp.png`
+  - 核心可通行障碍单关 100 次随机位姿实测（零真值）：独木桥 **`100/100 (100.0%, falls=0)`**、6 根 L 形桩绕行含 A/C/B 必达圆 **`100/100 (100.0%, falls=0)`**、20° 下斜坡 `ramp_10` **`100/100 (100.0%, falls=0)`**、12 cm 台阶 `stairs` **`95/100 (95.0%, falls=0, odom_drift=5)`**、实景三道 `0.15 m` 垂直围壁 L 坑 **`25/100 (25.0%, falls=0, gait_fail=2, timeout=73)`**（诚实记录底层 `policy.onnx` 越 15 cm 垂直斜隔板上限，留好 `--policy <onnx>` 一键复测入口）；高墙/限高框/高台断口/梅花桩/轮胎阵全部单列 `gait_capability_gap` 诚实门控
+  - 100 个未调参随机顺序 3 关组合全赛道串跑：全程无干预完赛 **`96/100 (96.0% >= 90%)`**、零跌倒、零错序、零漏关（归因：`odom_drift=1, tracker_sat=3`）
+  - 7 层外包扰动压测（`PerturbedSensorAdapter` + `MjModel` 摩擦 `μ=0.45/1.05`，每层 20 次共 140 次）：`baseline / 80ms 延迟 / 深度空洞 / IMU偏置+指令滞后 / μ=0.45 / μ=1.05` 全部 **`20/20 (100%)`**，`3 帧突发丢帧` **`17/20 (85%, 3 次安全 HOLD, 0 跌倒)`**
+  - 真值隔离逐字节等价；C++17 共享预处理+`MissionManager` 单步均值 **`1.312 ms`**（P95 `5.262 ms`, max `5.734 ms`）；Release + UBSan `ctest` / 全量 `89/89` `pytest` / ROS 2 阶段 1–6 全过；产出总览图 `reports/stage6_preview/stage6_mission_overview.png`、全赛道 4 关连续实景短片 `reports/stage6_preview/stage6_course_run.mp4`（8.65 MB）与 `reports/stage6_preview/stage6_metrics.json`
+- [ ] **独立验收**：交由 Codex 独立复验全部阶段 6 硬门槛（当前：实现与自检完成，待 Codex 独立验收）

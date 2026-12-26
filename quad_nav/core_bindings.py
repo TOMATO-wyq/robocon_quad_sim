@@ -27,7 +27,7 @@ from .types import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB_PATH = REPO_ROOT / "cpp" / "quad_nav_core" / "build" / "libquad_nav_core_c.so"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_cpp_core.sh"
-EXPECTED_ABI_VERSION = 7
+EXPECTED_ABI_VERSION = 8
 
 
 class _QncPointCloudConfig(ctypes.Structure):
@@ -396,6 +396,7 @@ class _QncBridgeFsmConfig(ctypes.Structure):
         ("align_lat_tol_m", ctypes.c_double),
         ("align_yaw_tol_rad", ctypes.c_double),
         ("align_speed_m_s", ctypes.c_double),
+        ("max_align_time_s", ctypes.c_double),
         ("cross_speed_m_s", ctypes.c_double),
         ("verify_speed_m_s", ctypes.c_double),
         ("exit_clear_target_extra_m", ctypes.c_double),
@@ -510,6 +511,532 @@ class _QncBridgeFsmOutput(ctypes.Structure):
     ]
 
 
+class _QncPoleSlalomDetectorConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("min_depth_m", ctypes.c_float),
+        ("max_depth_m", ctypes.c_float),
+        ("roi_x_min_m", ctypes.c_double),
+        ("roi_x_max_m", ctypes.c_double),
+        ("roi_y_abs_max_m", ctypes.c_double),
+        ("nominal_radius_m", ctypes.c_double),
+        ("radius_min_m", ctypes.c_double),
+        ("radius_max_m", ctypes.c_double),
+        ("height_min_m", ctypes.c_double),
+        ("height_max_m", ctypes.c_double),
+        ("slice_h_min_m", ctypes.c_double),
+        ("max_cluster_span_m", ctypes.c_double),
+        ("max_circle_rms_m", ctypes.c_double),
+        ("min_arc_span_deg", ctypes.c_double),
+        ("min_pole_points", ctypes.c_int32),
+        ("far_pole_dist_m", ctypes.c_double),
+        ("min_pole_points_far", ctypes.c_int32),
+        ("min_arc_span_far_deg", ctypes.c_double),
+        ("far_chord_min_m", ctypes.c_double),
+        ("far_chord_max_m", ctypes.c_double),
+        ("isolation_inner_r_m", ctypes.c_double),
+        ("isolation_outer_r_m", ctypes.c_double),
+        ("max_isolation_elev_points", ctypes.c_int32),
+        ("nominal_pitch_m", ctypes.c_double),
+        ("pitch_min_m", ctypes.c_double),
+        ("pitch_max_m", ctypes.c_double),
+        ("corner_angle_tol_deg", ctypes.c_double),
+        ("collinear_angle_tol_deg", ctypes.c_double),
+        ("min_poles_for_pass", ctypes.c_int32),
+        ("required_circle_offset_m", ctypes.c_double),
+        ("required_circle_radius_m", ctypes.c_double),
+        ("long_arm_pole_count", ctypes.c_int32),
+        ("short_arm_pole_count", ctypes.c_int32),
+    ]
+
+
+class _QncPoleSlalomDetection(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("sim_time_s", ctypes.c_double),
+        ("is_duplicate_frame", ctypes.c_int32),
+        ("verdict", ctypes.c_int32),
+        ("action_gate", ctypes.c_int32),
+        ("num_poles", ctypes.c_int32),
+        ("pole_centers_bg", ctypes.c_double * 24),
+        ("pole_radii_m", ctypes.c_double * 12),
+        ("pole_heights_m", ctypes.c_double * 12),
+        ("pole_arc_deg", ctypes.c_double * 12),
+        ("l_graph_valid", ctypes.c_int32),
+        ("corner_detected", ctypes.c_int32),
+        ("corner_pole_index", ctypes.c_int32),
+        ("upstream_clear_verified", ctypes.c_int32),
+        ("l_origin_bg", ctypes.c_double * 2),
+        ("long_arm_yaw_bg", ctypes.c_double),
+        ("short_arm_yaw_bg", ctypes.c_double),
+        ("measured_pitch_m", ctypes.c_double),
+        ("circles_source", ctypes.c_int32),
+        ("circle_a_valid", ctypes.c_int32),
+        ("circle_a_bg", ctypes.c_double * 2),
+        ("circle_b_valid", ctypes.c_int32),
+        ("circle_b_bg", ctypes.c_double * 2),
+        ("circle_c_valid", ctypes.c_int32),
+        ("circle_c_bg", ctypes.c_double * 2),
+        ("R_bg_b", ctypes.c_double * 9),
+        ("has_ground_plane", ctypes.c_int32),
+        ("ground_z_bg", ctypes.c_double),
+        ("confidence", ctypes.c_double),
+    ]
+
+
+class _QncPoleSlalomFsmConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("search_speed_m_s", ctypes.c_double),
+        ("search_step_m", ctypes.c_double),
+        ("search_max_dist_m", ctypes.c_double),
+        ("slalom_cruise_speed_m_s", ctypes.c_double),
+        ("slalom_lateral_offset_m", ctypes.c_double),
+        ("pole_pitch_m", ctypes.c_double),
+        ("required_circle_offset_m", ctypes.c_double),
+        ("required_circle_hit_tol_m", ctypes.c_double),
+        ("long_arm_pole_count", ctypes.c_int32),
+        ("short_arm_pole_count", ctypes.c_int32),
+        ("default_l_turn_sign", ctypes.c_int32),
+        ("first_weave_sign", ctypes.c_int32),
+        ("entry_from_short_arm", ctypes.c_int32),
+        ("heading_tangent_gain", ctypes.c_double),
+        ("heading_max_dev_deg", ctypes.c_double),
+        ("corner_pre_yaw_dist_m", ctypes.c_double),
+        ("corner_pre_yaw_deg", ctypes.c_double),
+        ("pole_assoc_dist_m", ctypes.c_double),
+        ("pole_ema_alpha", ctypes.c_double),
+        ("min_pole_votes", ctypes.c_int32),
+        ("min_confirmed_poles_to_start", ctypes.c_int32),
+        ("replan_pole_shift_thresh_m", ctypes.c_double),
+        ("path_ds_m", ctypes.c_double),
+        ("min_odom_confidence", ctypes.c_double),
+        ("odom_timeout_s", ctypes.c_double),
+        ("max_tilt_stop_rad", ctypes.c_double),
+        ("verify_max_tilt_rad", ctypes.c_double),
+        ("verify_max_speed_m_s", ctypes.c_double),
+        ("verify_settle_ticks", ctypes.c_int32),
+        ("tracker", _QncPathTrackerConfig),
+    ]
+
+
+class _QncPoleSlalomFsmOutput(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("state", ctypes.c_int32),
+        ("hold_reason", ctypes.c_int32),
+        ("vx_cmd", ctypes.c_double),
+        ("vy_cmd", ctypes.c_double),
+        ("wz_cmd", ctypes.c_double),
+        ("confirmed_pole_count", ctypes.c_int32),
+        ("corner_observed", ctypes.c_int32),
+        ("circle_a_reached", ctypes.c_int32),
+        ("circle_c_reached", ctypes.c_int32),
+        ("circle_b_reached", ctypes.c_int32),
+        ("skill_completed", ctypes.c_int32),
+        ("plan_version", ctypes.c_int32),
+        ("circle_a_odom", ctypes.c_double * 2),
+        ("circle_c_odom", ctypes.c_double * 2),
+        ("circle_b_odom", ctypes.c_double * 2),
+        ("estimated_poles_odom", ctypes.c_double * 12),
+        ("tracker_out", _QncTrackerOutput),
+    ]
+
+
+class _QncRampStairsDetectorConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("min_depth_m", ctypes.c_float),
+        ("max_depth_m", ctypes.c_float),
+        ("roi_x_min_m", ctypes.c_double),
+        ("roi_x_max_m", ctypes.c_double),
+        ("roi_y_abs_max_m", ctypes.c_double),
+        ("roi_h_abs_max_m", ctypes.c_double),
+        ("nominal_width_m", ctypes.c_double),
+        ("width_min_m", ctypes.c_double),
+        ("width_max_m", ctypes.c_double),
+        ("ramp_angle_min_deg", ctypes.c_double),
+        ("ramp_angle_max_deg", ctypes.c_double),
+        ("ramp_max_cross_slope_deg", ctypes.c_double),
+        ("ramp_max_holdout_rms_m", ctypes.c_double),
+        ("ramp_min_span_m", ctypes.c_double),
+        ("stair_rise_min_m", ctypes.c_double),
+        ("stair_rise_max_m", ctypes.c_double),
+        ("stair_tread_min_m", ctypes.c_double),
+        ("stair_tread_max_m", ctypes.c_double),
+        ("stair_min_levels", ctypes.c_int32),
+        ("stair_max_holdout_rms_m", ctypes.c_double),
+        ("mutual_exclusion_error_ratio", ctypes.c_double),
+        ("min_roi_points", ctypes.c_int32),
+    ]
+
+
+class _QncRampStairsDetection(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("sim_time_s", ctypes.c_double),
+        ("is_duplicate_frame", ctypes.c_int32),
+        ("verdict", ctypes.c_int32),
+        ("detected_type", ctypes.c_int32),
+        ("action_gate", ctypes.c_int32),
+        ("is_descending", ctypes.c_int32),
+        ("entrance_bg", ctypes.c_double * 3),
+        ("axis_yaw_bg", ctypes.c_double),
+        ("width_m", ctypes.c_double),
+        ("slope_deg", ctypes.c_double),
+        ("visible_length_m", ctypes.c_double),
+        ("step_count", ctypes.c_int32),
+        ("step_rise_m", ctypes.c_double),
+        ("step_tread_m", ctypes.c_double),
+        ("ramp_holdout_rms_m", ctypes.c_double),
+        ("stairs_holdout_rms_m", ctypes.c_double),
+        ("holdout_error_ratio", ctypes.c_double),
+        ("R_bg_b", ctypes.c_double * 9),
+        ("has_ground_plane", ctypes.c_int32),
+        ("ground_z_bg", ctypes.c_double),
+        ("confidence", ctypes.c_double),
+    ]
+
+
+class _QncRampStairsFsmConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("target_type", ctypes.c_int32),
+        ("expect_descending", ctypes.c_int32),
+        ("search_speed_m_s", ctypes.c_double),
+        ("search_step_m", ctypes.c_double),
+        ("search_max_dist_m", ctypes.c_double),
+        ("min_lock_votes", ctypes.c_int32),
+        ("lock_pos_tol_m", ctypes.c_double),
+        ("lock_yaw_tol_deg", ctypes.c_double),
+        ("approach_offset_m", ctypes.c_double),
+        ("align_lat_tol_m", ctypes.c_double),
+        ("align_yaw_tol_rad", ctypes.c_double),
+        ("align_speed_m_s", ctypes.c_double),
+        ("cross_speed_ascend_m_s", ctypes.c_double),
+        ("cross_speed_descend_m_s", ctypes.c_double),
+        ("nominal_length_m", ctypes.c_double),
+        ("exit_clear_extra_m", ctypes.c_double),
+        ("rear_foot_clear_margin_m", ctypes.c_double),
+        ("path_ds_m", ctypes.c_double),
+        ("min_odom_confidence", ctypes.c_double),
+        ("max_low_conf_ticks", ctypes.c_int32),
+        ("odom_timeout_s", ctypes.c_double),
+        ("max_tilt_stop_rad", ctypes.c_double),
+        ("verify_max_tilt_rad", ctypes.c_double),
+        ("verify_max_speed_m_s", ctypes.c_double),
+        ("verify_settle_ticks", ctypes.c_int32),
+        ("tracker", _QncPathTrackerConfig),
+    ]
+
+
+class _QncRampStairsFsmOutput(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("state", ctypes.c_int32),
+        ("hold_reason", ctypes.c_int32),
+        ("locked_type", ctypes.c_int32),
+        ("vx_cmd", ctypes.c_double),
+        ("vy_cmd", ctypes.c_double),
+        ("wz_cmd", ctypes.c_double),
+        ("lock_votes", ctypes.c_int32),
+        ("all_feet_cleared_exit", ctypes.c_int32),
+        ("skill_completed", ctypes.c_int32),
+        ("slope_deg", ctypes.c_double),
+        ("robot_x_in_h_m", ctypes.c_double),
+        ("robot_y_in_h_m", ctypes.c_double),
+        ("rear_foot_min_s_past_exit_m", ctypes.c_double),
+        ("entrance_odom", ctypes.c_double * 3),
+        ("exit_odom", ctypes.c_double * 3),
+        ("axis_yaw_odom", ctypes.c_double),
+        ("tracker_out", _QncTrackerOutput),
+    ]
+
+
+class _QncRoughPitDetectorConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("min_depth_m", ctypes.c_float),
+        ("max_depth_m", ctypes.c_float),
+        ("roi_x_min_m", ctypes.c_double),
+        ("roi_x_max_m", ctypes.c_double),
+        ("roi_y_abs_max_m", ctypes.c_double),
+        ("roi_h_min_m", ctypes.c_double),
+        ("roi_h_max_m", ctypes.c_double),
+        ("grid_res_m", ctypes.c_double),
+        ("window_size_m", ctypes.c_double),
+        ("min_window_cells", ctypes.c_int32),
+        ("roughness_min_m", ctypes.c_double),
+        ("roughness_max_m", ctypes.c_double),
+        ("min_rough_area_m2", ctypes.c_double),
+        ("min_rough_windows", ctypes.c_int32),
+        ("wall_h_min_m", ctypes.c_double),
+        ("wall_h_max_m", ctypes.c_double),
+        ("inner_width_min_m", ctypes.c_double),
+        ("inner_width_max_m", ctypes.c_double),
+        ("nominal_inner_width_m", ctypes.c_double),
+    ]
+
+
+class _QncRoughPitDetection(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("sim_time_s", ctypes.c_double),
+        ("is_duplicate_frame", ctypes.c_int32),
+        ("verdict", ctypes.c_int32),
+        ("action_gate", ctypes.c_int32),
+        ("entrance_bg", ctypes.c_double * 3),
+        ("rough_center_bg", ctypes.c_double * 2),
+        ("axis_yaw_bg", ctypes.c_double),
+        ("inner_width_m", ctypes.c_double),
+        ("roughness_p90_p10_median_m", ctypes.c_double),
+        ("roughness_p90_p10_p90_m", ctypes.c_double),
+        ("rough_area_m2", ctypes.c_double),
+        ("rough_window_count", ctypes.c_int32),
+        ("walls_detected", ctypes.c_int32),
+        ("separator_detected", ctypes.c_int32),
+        ("wall_point_count", ctypes.c_int32),
+        ("R_bg_b", ctypes.c_double * 9),
+        ("has_ground_plane", ctypes.c_int32),
+        ("ground_z_bg", ctypes.c_double),
+        ("confidence", ctypes.c_double),
+    ]
+
+
+class _QncRoughPitFsmConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("search_speed_m_s", ctypes.c_double),
+        ("search_step_m", ctypes.c_double),
+        ("search_max_dist_m", ctypes.c_double),
+        ("min_lock_votes", ctypes.c_int32),
+        ("lock_pos_tol_m", ctypes.c_double),
+        ("lock_yaw_tol_deg", ctypes.c_double),
+        ("align_speed_m_s", ctypes.c_double),
+        ("cross_speed_m_s", ctypes.c_double),
+        ("arm1_length_m", ctypes.c_double),
+        ("arm2_length_m", ctypes.c_double),
+        ("l_turn_deg", ctypes.c_double),
+        ("exit_clear_extra_m", ctypes.c_double),
+        ("rear_foot_clear_margin_m", ctypes.c_double),
+        ("path_ds_m", ctypes.c_double),
+        ("min_odom_confidence", ctypes.c_double),
+        ("max_low_conf_ticks", ctypes.c_int32),
+        ("odom_timeout_s", ctypes.c_double),
+        ("max_tilt_stop_rad", ctypes.c_double),
+        ("verify_max_tilt_rad", ctypes.c_double),
+        ("verify_max_speed_m_s", ctypes.c_double),
+        ("verify_settle_ticks", ctypes.c_int32),
+        ("tracker", _QncPathTrackerConfig),
+    ]
+
+
+class _QncRoughPitFsmOutput(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("state", ctypes.c_int32),
+        ("hold_reason", ctypes.c_int32),
+        ("vx_cmd", ctypes.c_double),
+        ("vy_cmd", ctypes.c_double),
+        ("wz_cmd", ctypes.c_double),
+        ("lock_votes", ctypes.c_int32),
+        ("roughness_p90_p10_m", ctypes.c_double),
+        ("all_feet_cleared_exit", ctypes.c_int32),
+        ("skill_completed", ctypes.c_int32),
+        ("rear_foot_min_s_past_exit_m", ctypes.c_double),
+        ("entrance_odom", ctypes.c_double * 3),
+        ("exit_odom", ctypes.c_double * 3),
+        ("axis_yaw_odom", ctypes.c_double),
+        ("exit_yaw_odom", ctypes.c_double),
+        ("tracker_out", _QncTrackerOutput),
+    ]
+
+
+class _QncExtObstacleDetectorConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("min_depth_m", ctypes.c_float),
+        ("max_depth_m", ctypes.c_float),
+        ("robot_standing_height_m", ctypes.c_double),
+        ("robot_crouch_height_m", ctypes.c_double),
+        ("crouch_capability_enabled", ctypes.c_int32),
+        ("jump_capability_enabled", ctypes.c_int32),
+        ("foothold_capability_enabled", ctypes.c_int32),
+        ("high_wall_width_min_m", ctypes.c_double),
+        ("high_wall_width_max_m", ctypes.c_double),
+        ("high_wall_height_min_m", ctypes.c_double),
+        ("high_wall_height_max_m", ctypes.c_double),
+        ("high_wall_min_vertical_coverage", ctypes.c_double),
+        ("limit_frame_clear_width_min_m", ctypes.c_double),
+        ("limit_frame_clear_width_max_m", ctypes.c_double),
+        ("limit_frame_clear_height_min_m", ctypes.c_double),
+        ("limit_frame_clear_height_max_m", ctypes.c_double),
+        ("limit_frame_min_bg_pierce_rays", ctypes.c_int32),
+        ("gap_min_width_m", ctypes.c_double),
+        ("gap_max_width_m", ctypes.c_double),
+        ("gap_max_bank_height_diff_m", ctypes.c_double),
+        ("gap_max_edge_parallel_err_deg", ctypes.c_double),
+        ("gap_min_pierce_rays", ctypes.c_int32),
+        ("stone_size_min_m", ctypes.c_double),
+        ("stone_size_max_m", ctypes.c_double),
+        ("stone_safe_inner_half_m", ctypes.c_double),
+        ("stone_min_count", ctypes.c_int32),
+        ("tire_outer_r_min_m", ctypes.c_double),
+        ("tire_outer_r_max_m", ctypes.c_double),
+        ("tire_pitch_min_m", ctypes.c_double),
+        ("tire_pitch_max_m", ctypes.c_double),
+        ("tire_height_min_m", ctypes.c_double),
+        ("tire_height_max_m", ctypes.c_double),
+        ("tire_min_count", ctypes.c_int32),
+    ]
+
+
+class _QncExtObstacleDetection(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("sim_time_s", ctypes.c_double),
+        ("is_duplicate_frame", ctypes.c_int32),
+        ("target_type", ctypes.c_int32),
+        ("verdict", ctypes.c_int32),
+        ("action_gate", ctypes.c_int32),
+        ("passable_with_current_capability", ctypes.c_int32),
+        ("trigger_bg", ctypes.c_double * 3),
+        ("axis_yaw_bg", ctypes.c_double),
+        ("width_m", ctypes.c_double),
+        ("height_m", ctypes.c_double),
+        ("gap_or_pitch_m", ctypes.c_double),
+        ("coverage_or_fill", ctypes.c_double),
+        ("positive_ray_count", ctypes.c_int32),
+        ("num_sub_targets", ctypes.c_int32),
+        ("sub_target_centers_bg", ctypes.c_double * 36),
+        ("sub_target_sizes", ctypes.c_double * 24),
+        ("sub_target_safe_r", ctypes.c_double * 12),
+        ("R_bg_b", ctypes.c_double * 9),
+        ("has_ground_plane", ctypes.c_int32),
+        ("ground_z_bg", ctypes.c_double),
+        ("confidence", ctypes.c_double),
+    ]
+
+
+class _QncMissionStageSpec(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("obstacle_type", ctypes.c_int32),
+        ("nominal_length_m", ctypes.c_double),
+        ("nominal_width_m", ctypes.c_double),
+        ("arm2_length_m", ctypes.c_double),
+        ("l_turn_deg", ctypes.c_double),
+        ("expect_descending", ctypes.c_int32),
+        ("capability_enabled", ctypes.c_int32),
+        ("timeout_s", ctypes.c_double),
+        ("post_stage_turn_deg", ctypes.c_double),
+        ("transit_fwd_m", ctypes.c_double),
+        ("transit_lat_m", ctypes.c_double),
+        ("transit_turn_deg", ctypes.c_double),
+        ("search_yaw_half_deg", ctypes.c_double),
+        ("expect_lock_dist_min_m", ctypes.c_double),
+        ("expect_lock_dist_max_m", ctypes.c_double),
+        ("max_safe_advance_m", ctypes.c_double),
+    ]
+
+
+class _QncActionRequest(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("valid", ctypes.c_int32),
+        ("trigger_ready", ctypes.c_int32),
+        ("stage_index", ctypes.c_int32),
+        ("obstacle_type", ctypes.c_int32),
+        ("action_gate", ctypes.c_int32),
+        ("trigger_odom", ctypes.c_double * 3),
+        ("axis_yaw_odom", ctypes.c_double),
+        ("standoff_m", ctypes.c_double),
+        ("width_m", ctypes.c_double),
+        ("height_m", ctypes.c_double),
+        ("gap_or_pitch_m", ctypes.c_double),
+        ("exit_odom", ctypes.c_double * 3),
+        ("num_footholds", ctypes.c_int32),
+        ("foothold_targets_odom", ctypes.c_double * 36),
+    ]
+
+
+class _QncActionFeedback(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("active", ctypes.c_int32),
+        ("completed", ctypes.c_int32),
+        ("failed", ctypes.c_int32),
+        ("suppress_airborne_estop", ctypes.c_int32),
+    ]
+
+
+class _QncMissionCourseConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("num_stages", ctypes.c_int32),
+        ("stages", _QncMissionStageSpec * 16),
+        ("bridge_detector", _QncBridgeDetectorConfig),
+        ("bridge_track", _QncObstacleTrackConfig),
+        ("bridge_fsm", _QncBridgeFsmConfig),
+        ("pole_detector", _QncPoleSlalomDetectorConfig),
+        ("pole_fsm", _QncPoleSlalomFsmConfig),
+        ("ramp_stairs_detector", _QncRampStairsDetectorConfig),
+        ("ramp_fsm", _QncRampStairsFsmConfig),
+        ("stairs_fsm", _QncRampStairsFsmConfig),
+        ("rough_pit_detector", _QncRoughPitDetectorConfig),
+        ("rough_pit_fsm", _QncRoughPitFsmConfig),
+        ("ext_detector", _QncExtObstacleDetectorConfig),
+        ("min_odom_confidence", ctypes.c_double),
+        ("odom_timeout_s", ctypes.c_double),
+        ("max_tilt_stop_rad", ctypes.c_double),
+        ("transition_turn_speed_rad_s", ctypes.c_double),
+    ]
+
+
+class _QncMissionStageLog(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("stage_index", ctypes.c_int32),
+        ("obstacle_type", ctypes.c_int32),
+        ("entered", ctypes.c_int32),
+        ("locked", ctypes.c_int32),
+        ("completed", ctypes.c_int32),
+        ("enter_time_s", ctypes.c_double),
+        ("first_lock_time_s", ctypes.c_double),
+        ("first_lock_dist_m", ctypes.c_double),
+        ("clear_time_s", ctypes.c_double),
+        ("action_gate", ctypes.c_int32),
+        ("failure_attribution", ctypes.c_int32),
+    ]
+
+
+class _QncMissionOutput(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("mission_state", ctypes.c_int32),
+        ("active_skill_state", ctypes.c_int32),
+        ("hold_reason", ctypes.c_int32),
+        ("action_gate", ctypes.c_int32),
+        ("failure_attribution", ctypes.c_int32),
+        ("active_stage_index", ctypes.c_int32),
+        ("num_stages", ctypes.c_int32),
+        ("completed_stages", ctypes.c_int32),
+        ("active_obstacle_type", ctypes.c_int32),
+        ("mission_completed", ctypes.c_int32),
+        ("vx_cmd", ctypes.c_double),
+        ("vy_cmd", ctypes.c_double),
+        ("wz_cmd", ctypes.c_double),
+        ("active_target_locked", ctypes.c_int32),
+        ("active_anchor_odom", ctypes.c_double * 3),
+        ("active_axis_yaw_odom", ctypes.c_double),
+        ("active_stage_elapsed_s", ctypes.c_double),
+        ("rel_odom_pos_std_m", ctypes.c_double),
+        ("rel_odom_yaw_std_rad", ctypes.c_double),
+        ("trigger_ready", ctypes.c_int32),
+        ("cliff_guard_active", ctypes.c_int32),
+    ]
+
+
 _LIB_CACHE: ctypes.CDLL | None = None
 
 
@@ -559,6 +1086,26 @@ def verify_core_abi(lib: ctypes.CDLL) -> None:
         ("quad_nav_bridge_fsm_config_size", "qnc_bridge_fsm_config_t", _QncBridgeFsmConfig),
         ("quad_nav_bridge_deck_obs_size", "qnc_bridge_deck_obs_t", _QncBridgeDeckObs),
         ("quad_nav_bridge_fsm_output_size", "qnc_bridge_fsm_output_t", _QncBridgeFsmOutput),
+        ("quad_nav_pole_slalom_detector_config_size", "qnc_pole_slalom_detector_config_t", _QncPoleSlalomDetectorConfig),
+        ("quad_nav_pole_slalom_detection_size", "qnc_pole_slalom_detection_t", _QncPoleSlalomDetection),
+        ("quad_nav_pole_slalom_fsm_config_size", "qnc_pole_slalom_fsm_config_t", _QncPoleSlalomFsmConfig),
+        ("quad_nav_pole_slalom_fsm_output_size", "qnc_pole_slalom_fsm_output_t", _QncPoleSlalomFsmOutput),
+        ("quad_nav_ramp_stairs_detector_config_size", "qnc_ramp_stairs_detector_config_t", _QncRampStairsDetectorConfig),
+        ("quad_nav_ramp_stairs_detection_size", "qnc_ramp_stairs_detection_t", _QncRampStairsDetection),
+        ("quad_nav_ramp_stairs_fsm_config_size", "qnc_ramp_stairs_fsm_config_t", _QncRampStairsFsmConfig),
+        ("quad_nav_ramp_stairs_fsm_output_size", "qnc_ramp_stairs_fsm_output_t", _QncRampStairsFsmOutput),
+        ("quad_nav_rough_pit_detector_config_size", "qnc_rough_pit_detector_config_t", _QncRoughPitDetectorConfig),
+        ("quad_nav_rough_pit_detection_size", "qnc_rough_pit_detection_t", _QncRoughPitDetection),
+        ("quad_nav_rough_pit_fsm_config_size", "qnc_rough_pit_fsm_config_t", _QncRoughPitFsmConfig),
+        ("quad_nav_rough_pit_fsm_output_size", "qnc_rough_pit_fsm_output_t", _QncRoughPitFsmOutput),
+        ("quad_nav_ext_obstacle_detector_config_size", "qnc_ext_obstacle_detector_config_t", _QncExtObstacleDetectorConfig),
+        ("quad_nav_ext_obstacle_detection_size", "qnc_ext_obstacle_detection_t", _QncExtObstacleDetection),
+        ("quad_nav_mission_stage_spec_size", "qnc_mission_stage_spec_t", _QncMissionStageSpec),
+        ("quad_nav_mission_course_config_size", "qnc_mission_course_config_t", _QncMissionCourseConfig),
+        ("quad_nav_mission_stage_log_size", "qnc_mission_stage_log_t", _QncMissionStageLog),
+        ("quad_nav_mission_output_size", "qnc_mission_output_t", _QncMissionOutput),
+        ("quad_nav_action_request_size", "qnc_action_request_t", _QncActionRequest),
+        ("quad_nav_action_feedback_size", "qnc_action_feedback_t", _QncActionFeedback),
     ):
         if not hasattr(lib, sym):
             raise RuntimeError(
@@ -916,6 +1463,157 @@ def get_core_lib() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_double),
     ]
     lib.qnc_bridge_fsm_get_active_path.restype = ctypes.c_int32
+
+    # Stage 6: Multi-obstacle detectors, skills & MissionManager C ABI v8
+    for sym in (
+        "qnc_obstacle_type_to_string",
+        "qnc_action_gate_label_to_string",
+        "qnc_mission_state_to_string",
+        "qnc_mission_failure_attribution_to_string",
+    ):
+        fn = getattr(lib, sym)
+        fn.argtypes = [ctypes.c_int32]
+        fn.restype = ctypes.c_char_p
+
+    # Pole slalom detector & FSM
+    lib.qnc_default_pole_slalom_detector_config.argtypes = [ctypes.POINTER(_QncPoleSlalomDetectorConfig)]
+    lib.qnc_default_pole_slalom_detector_config.restype = None
+    lib.qnc_pole_slalom_detector_create.argtypes = [ctypes.POINTER(_QncPoleSlalomDetectorConfig)]
+    lib.qnc_pole_slalom_detector_create.restype = ctypes.c_void_p
+    lib.qnc_pole_slalom_detector_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_pole_slalom_detector_destroy.restype = None
+    lib.qnc_pole_slalom_detector_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_pole_slalom_detector_reset.restype = None
+    lib.qnc_pole_slalom_detector_detect.argtypes = [
+        ctypes.c_void_p, ctypes.c_double, ctypes.c_int64, c_float_p, c_uint8_p,
+        ctypes.c_int32, ctypes.c_int32, c_double_p, c_double_p, c_double_p,
+        ctypes.c_double, ctypes.POINTER(_QncPoleSlalomDetection),
+    ]
+    lib.qnc_pole_slalom_detector_detect.restype = ctypes.c_int32
+
+    lib.qnc_default_pole_slalom_fsm_config.argtypes = [ctypes.POINTER(_QncPoleSlalomFsmConfig)]
+    lib.qnc_default_pole_slalom_fsm_config.restype = None
+    lib.qnc_pole_slalom_fsm_create.argtypes = [ctypes.POINTER(_QncPoleSlalomFsmConfig)]
+    lib.qnc_pole_slalom_fsm_create.restype = ctypes.c_void_p
+    lib.qnc_pole_slalom_fsm_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_pole_slalom_fsm_destroy.restype = None
+    lib.qnc_pole_slalom_fsm_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_pole_slalom_fsm_reset.restype = None
+    lib.qnc_pole_slalom_fsm_step.argtypes = [
+        ctypes.c_void_p, ctypes.c_double, ctypes.POINTER(_QncLegOdomState), ctypes.c_double,
+        c_double_p, ctypes.POINTER(_QncPoleSlalomDetection), ctypes.POINTER(_QncPoleSlalomFsmOutput),
+    ]
+    lib.qnc_pole_slalom_fsm_step.restype = ctypes.c_int32
+
+    # Ramp/Stairs detector & FSM
+    lib.qnc_default_ramp_stairs_detector_config.argtypes = [ctypes.POINTER(_QncRampStairsDetectorConfig)]
+    lib.qnc_default_ramp_stairs_detector_config.restype = None
+    lib.qnc_ramp_stairs_detector_create.argtypes = [ctypes.POINTER(_QncRampStairsDetectorConfig)]
+    lib.qnc_ramp_stairs_detector_create.restype = ctypes.c_void_p
+    lib.qnc_ramp_stairs_detector_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_ramp_stairs_detector_destroy.restype = None
+    lib.qnc_ramp_stairs_detector_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_ramp_stairs_detector_reset.restype = None
+    lib.qnc_ramp_stairs_detector_detect.argtypes = [
+        ctypes.c_void_p, ctypes.c_double, ctypes.c_int64, c_float_p, c_uint8_p,
+        ctypes.c_int32, ctypes.c_int32, c_double_p, c_double_p, c_double_p,
+        ctypes.c_double, ctypes.POINTER(_QncRampStairsDetection),
+    ]
+    lib.qnc_ramp_stairs_detector_detect.restype = ctypes.c_int32
+
+    lib.qnc_default_ramp_stairs_fsm_config.argtypes = [ctypes.POINTER(_QncRampStairsFsmConfig)]
+    lib.qnc_default_ramp_stairs_fsm_config.restype = None
+    lib.qnc_ramp_stairs_fsm_create.argtypes = [ctypes.POINTER(_QncRampStairsFsmConfig)]
+    lib.qnc_ramp_stairs_fsm_create.restype = ctypes.c_void_p
+    lib.qnc_ramp_stairs_fsm_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_ramp_stairs_fsm_destroy.restype = None
+    lib.qnc_ramp_stairs_fsm_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_ramp_stairs_fsm_reset.restype = None
+    lib.qnc_ramp_stairs_fsm_step.argtypes = [
+        ctypes.c_void_p, ctypes.c_double, ctypes.POINTER(_QncLegOdomState), ctypes.c_double,
+        c_double_p, ctypes.POINTER(_QncRampStairsDetection), ctypes.POINTER(_QncRampStairsFsmOutput),
+    ]
+    lib.qnc_ramp_stairs_fsm_step.restype = ctypes.c_int32
+
+    # Rough pit detector & FSM
+    lib.qnc_default_rough_pit_detector_config.argtypes = [ctypes.POINTER(_QncRoughPitDetectorConfig)]
+    lib.qnc_default_rough_pit_detector_config.restype = None
+    lib.qnc_rough_pit_detector_create.argtypes = [ctypes.POINTER(_QncRoughPitDetectorConfig)]
+    lib.qnc_rough_pit_detector_create.restype = ctypes.c_void_p
+    lib.qnc_rough_pit_detector_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_rough_pit_detector_destroy.restype = None
+    lib.qnc_rough_pit_detector_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_rough_pit_detector_reset.restype = None
+    lib.qnc_rough_pit_detector_detect.argtypes = [
+        ctypes.c_void_p, ctypes.c_double, ctypes.c_int64, c_float_p, c_uint8_p,
+        ctypes.c_int32, ctypes.c_int32, c_double_p, c_double_p, c_double_p,
+        ctypes.c_double, ctypes.POINTER(_QncRoughPitDetection),
+    ]
+    lib.qnc_rough_pit_detector_detect.restype = ctypes.c_int32
+
+    lib.qnc_default_rough_pit_fsm_config.argtypes = [ctypes.POINTER(_QncRoughPitFsmConfig)]
+    lib.qnc_default_rough_pit_fsm_config.restype = None
+    lib.qnc_rough_pit_fsm_create.argtypes = [ctypes.POINTER(_QncRoughPitFsmConfig)]
+    lib.qnc_rough_pit_fsm_create.restype = ctypes.c_void_p
+    lib.qnc_rough_pit_fsm_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_rough_pit_fsm_destroy.restype = None
+    lib.qnc_rough_pit_fsm_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_rough_pit_fsm_reset.restype = None
+    lib.qnc_rough_pit_fsm_step.argtypes = [
+        ctypes.c_void_p, ctypes.c_double, ctypes.POINTER(_QncLegOdomState), ctypes.c_double,
+        c_double_p, ctypes.POINTER(_QncRoughPitDetection), ctypes.POINTER(_QncRoughPitFsmOutput),
+    ]
+    lib.qnc_rough_pit_fsm_step.restype = ctypes.c_int32
+
+    # Extended obstacle detector
+    lib.qnc_default_ext_obstacle_detector_config.argtypes = [ctypes.POINTER(_QncExtObstacleDetectorConfig)]
+    lib.qnc_default_ext_obstacle_detector_config.restype = None
+    lib.qnc_ext_obstacle_detector_create.argtypes = [ctypes.POINTER(_QncExtObstacleDetectorConfig)]
+    lib.qnc_ext_obstacle_detector_create.restype = ctypes.c_void_p
+    lib.qnc_ext_obstacle_detector_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_ext_obstacle_detector_destroy.restype = None
+    lib.qnc_ext_obstacle_detector_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_ext_obstacle_detector_reset.restype = None
+    lib.qnc_ext_obstacle_detector_detect.argtypes = [
+        ctypes.c_void_p, ctypes.c_int32, ctypes.c_double, ctypes.c_int64, c_float_p, c_uint8_p,
+        ctypes.c_int32, ctypes.c_int32, c_double_p, c_double_p, c_double_p,
+        ctypes.c_double, ctypes.POINTER(_QncExtObstacleDetection),
+    ]
+    lib.qnc_ext_obstacle_detector_detect.restype = ctypes.c_int32
+
+    # Mission manager
+    lib.qnc_default_mission_course_config.argtypes = [ctypes.POINTER(_QncMissionCourseConfig)]
+    lib.qnc_default_mission_course_config.restype = None
+    lib.qnc_mission_manager_create.argtypes = [ctypes.POINTER(_QncMissionCourseConfig)]
+    lib.qnc_mission_manager_create.restype = ctypes.c_void_p
+    lib.qnc_mission_manager_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_mission_manager_destroy.restype = None
+    lib.qnc_mission_manager_reset.argtypes = [ctypes.c_void_p]
+    lib.qnc_mission_manager_reset.restype = None
+    lib.qnc_mission_manager_step.argtypes = [
+        ctypes.c_void_p, ctypes.c_double, ctypes.POINTER(_QncLegOdomState), ctypes.c_double,
+        c_double_p, ctypes.c_int32, ctypes.c_double, ctypes.c_int64, c_float_p, c_uint8_p,
+        ctypes.c_int32, ctypes.c_int32, c_double_p, c_double_p, c_double_p,
+        ctypes.POINTER(_QncMissionOutput),
+    ]
+    lib.qnc_mission_manager_step.restype = ctypes.c_int32
+    lib.qnc_mission_manager_get_stage_log.argtypes = [
+        ctypes.c_void_p, ctypes.c_int32, ctypes.POINTER(_QncMissionStageLog),
+    ]
+    lib.qnc_mission_manager_get_stage_log.restype = ctypes.c_int32
+    lib.qnc_mission_manager_get_active_path.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(_QncPathPoint2D), ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.qnc_mission_manager_get_active_path.restype = ctypes.c_int32
+    lib.qnc_mission_manager_get_action_request.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(_QncActionRequest),
+    ]
+    lib.qnc_mission_manager_get_action_request.restype = ctypes.c_int32
+    lib.qnc_mission_manager_set_action_feedback.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(_QncActionFeedback),
+    ]
+    lib.qnc_mission_manager_set_action_feedback.restype = ctypes.c_int32
 
     _LIB_CACHE = lib
     return lib

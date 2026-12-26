@@ -54,6 +54,7 @@ struct BridgeFsmConfig {
     double align_lat_tol_m = 0.015;             // target lateral error before release
     double align_yaw_tol_rad = 0.030;           // ~1.7 deg target heading error before release
     double align_speed_m_s = 0.34;
+    double max_align_time_s = 8.0;              // timeout in ALIGN before HOLD (prevents stuck-at-standoff loop)
     double cross_speed_m_s = 0.43;              // calibrated for clean 0.10m step-up & straight crossing
     double verify_speed_m_s = 0.24;             // soft controlled step-down speed at exit ledge
     double exit_clear_target_extra_m = 0.36;    // path target past P4 so robot smoothly decelerates at rear-foot clear
@@ -307,12 +308,15 @@ private:
     int32_t reacquire_attempts_ = 0;
 
     // Blind-zone propagation tracking
+    bool has_align_start_time_ = false;
+    double align_start_time_s_ = 0.0;
     bool blind_mode_active_ = false;
     double blind_start_time_s_ = 0.0;
     double blind_accum_dist_m_ = 0.0;
     bool has_prev_odom_xy_ = false;
     double prev_odom_x_ = 0.0;
     double prev_odom_y_ = 0.0;
+    int32_t low_conf_align_ticks_ = 0;
     int32_t low_conf_cross_ticks_ = 0;
 
     // VERIFY settle counter (ONLY counts attitude stability AFTER all 4 feet cleared P4 + margin!)

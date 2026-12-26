@@ -2,7 +2,7 @@
   "seed": 202705,
   "mode": "full_acceptance",
   "ros2_status": "passed",
-  "elapsed_s": 216.85,
+  "elapsed_s": 250.17,
   "non_ros2_gates_passed": true,
   "all_gates_passed": true,
   "gates": {
@@ -270,10 +270,10 @@
   },
   "cpp_fsm_speed_1500_ticks": {
     "ticks": 1500,
-    "mean_us": 25.425397490228836,
-    "p95_us": 25.998990167863667,
-    "p99_us": 28.303409344516695,
-    "max_us": 71.61499524954706
+    "mean_us": 26.319176404892158,
+    "p95_us": 28.315058443695296,
+    "p99_us": 46.95071838796139,
+    "max_us": 100.42000212706625
   },
   "ros2_stage5": {
     "status": "passed",
@@ -281,9 +281,10 @@
     "passed": true,
     "returncode": 0,
     "stdout_tail": [
-      "[PASS] Stage 5 ROS 2 bridge_fsm_node loopback verified!",
-      "  full_crossing: {\"seen_states\": [\"ALIGN\", \"CROSS\", \"LOCK\", \"NEXT\", \"SEARCH\", \"VERIFY\"], \"final_x\": 2.802, \"rear_foot_past_exit_m\": 0.0422, \"marker_namespaces\": [\"clearance_corridor\", \"entrance_edge\", \"exit_edge\", \"fk_feet\", \"frozen_entrance_edge\", \"fsm_hud\", \"fsm_path\"]}",
-      "  early_loss_hold: {\"hold_reason\": \"UNEXPECTED_EARLY_VISION_LOSS\", \"stop_x\": 0.012}"
+      "[PASS] Stage 5 ROS 2 bridge_fsm_node + dual-node 3.0m integration verified!",
+      "  full_crossing: {\"seen_states\": [\"ALIGN\", \"CROSS\", \"LOCK\", \"NEXT\", \"SEARCH\", \"VERIFY\"], \"final_x\": 2.804, \"rear_foot_past_exit_m\": 0.0441, \"marker_namespaces\": [\"clearance_corridor\", \"entrance_edge\", \"exit_edge\", \"fk_feet\", \"frozen_entrance_edge\", \"fsm_hud\", \"fsm_path\"]}",
+      "  early_loss_hold: {\"hold_reason\": \"UNEXPECTED_EARLY_VISION_LOSS\", \"stop_x\": 0.012}",
+      "  dual_node_3m: {\"seen_states\": [\"ALIGN\", \"CROSS\", \"LOCK\", \"NEXT\", \"SEARCH\", \"VERIFY\"], \"final_x\": 6.513, \"bridge_length_m\": 2.979, \"rear_foot_past_exit_m\": 0.0438}"
     ],
     "stderr_tail": []
   },

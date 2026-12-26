@@ -1,0 +1,117 @@
+{
+  "obstacles": [
+    {
+      "name": "narrow_bridge",
+      "title": "1. Narrow Bridge (0.40x0.10x3.00m)",
+      "verdict": "PASS",
+      "action_gate": "PASSABLE_WALK",
+      "passed": true,
+      "summary": "W=0.386m H=0.100m yaw=+0.2deg"
+    },
+    {
+      "name": "l_piles_slalom",
+      "title": "2. 6x L-Piles Slalom (d=0.10m, p=0.90m)",
+      "verdict": "PASS",
+      "action_gate": "PASSABLE_WALK",
+      "passed": true,
+      "summary": "poles=4 pitch=0.900m up_clr=0 A/C=1/0"
+    },
+    {
+      "name": "ramp",
+      "title": "3. 20 deg Ramp DOWN (from platform_09, H=0.36m)",
+      "verdict": "PASS",
+      "detected_type": "RAMP",
+      "action_gate": "PASSABLE_WALK",
+      "passed": true,
+      "summary": "RAMP_DOWN slope=20.0deg W=0.77m ent_x=0.35m e_r/e_s=0.00"
+    },
+    {
+      "name": "stairs",
+      "title": "4. Stairs (rise=0.12, tread=0.32, W=0.80m)",
+      "verdict": "PASS",
+      "detected_type": "STAIRS",
+      "action_gate": "PASSABLE_WALK",
+      "passed": true,
+      "summary": "STAIRS n=3 rise=0.120m tread=0.315m ratio=0.07"
+    },
+    {
+      "name": "rough_pit",
+      "title": "5. L-Rough Pit (Gravel/Wood + 0.15m Walls)",
+      "verdict": "PASS",
+      "action_gate": "PASSABLE_WALK",
+      "passed": true,
+      "summary": "P90-P10=1.8cm area=1.03m2 W=1.40m walls=1"
+    },
+    {
+      "name": "high_wall",
+      "title": "6. High Wall (W=0.80, H=0.30, t=0.08m)",
+      "verdict": "PASS",
+      "action_gate": "ACTION_JUMP",
+      "passable_now": false,
+      "passed": true,
+      "summary": "W=0.77m H=0.29m gp=0.00m rays=0 sub=0"
+    },
+    {
+      "name": "limit_frame",
+      "title": "7. Limit Frame (Clear 0.80x0.29m < 0.408m)",
+      "verdict": "PASS",
+      "action_gate": "ACTION_CROUCH",
+      "passable_now": false,
+      "passed": true,
+      "summary": "W=0.80m H=0.27m gp=0.00m rays=14 sub=0"
+    },
+    {
+      "name": "platform_gap",
+      "title": "8. Platform Gap (H=0.36m, Net Gap=0.36m)",
+      "verdict": "PASS",
+      "action_gate": "ACTION_JUMP",
+      "passable_now": false,
+      "passed": true,
+      "summary": "W=0.84m H=0.36m gp=0.38m rays=7 sub=0"
+    },
+    {
+      "name": "stepping_stones",
+      "title": "9. Stepping Stones (2x3 0.20x0.20x0.10m)",
+      "verdict": "PASS",
+      "action_gate": "ACTION_FOOTHOLD",
+      "passable_now": false,
+      "passed": true,
+      "summary": "W=0.20m H=0.10m gp=0.50m rays=3 sub=3"
+    },
+    {
+      "name": "tire_array",
+      "title": "10. Tire Array (2x4 D=0.55, H=0.165m)",
+      "verdict": "PASS",
+      "action_gate": "ACTION_FOOTHOLD",
+      "passable_now": false,
+      "passed": true,
+      "summary": "W=0.55m H=0.17m gp=0.57m rays=22 sub=4"
+    }
+  ],
+  "negatives": {
+    "platform_vs_bridge": {
+      "verdict": "REJECT",
+      "rejected": true
+    },
+    "stairs_vs_ramp": {
+      "verdict": "PASS",
+      "detected_type": "STAIRS",
+      "holdout_ratio": 0.07366476051994432,
+      "rejected_as_ramp": true
+    },
+    "side_holes_and_wall_vs_limit_frame": {
+      "side_verdict": "REJECT",
+      "wall_as_frame_verdict": "REJECT",
+      "rejected": true
+    },
+    "nan_vs_gap_and_tires_vs_stones": {
+      "nan_gap_verdict": "REJECT",
+      "nan_gap_rays": 0,
+      "tires_as_stones_verdict": "REJECT",
+      "rejected": true
+    }
+  },
+  "all_obstacles_passed": true,
+  "all_negatives_rejected": true,
+  "preview_png": "/home/tomato/code/robocon_quad_sim/reports/stage6_preview/stage6_all_obstacles_tp.png"
+}

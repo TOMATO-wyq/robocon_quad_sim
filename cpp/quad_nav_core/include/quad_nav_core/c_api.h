@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define QUAD_NAV_CORE_ABI_VERSION 7U
+#define QUAD_NAV_CORE_ABI_VERSION 8U
 
 typedef struct qnc_pointcloud_config_t {
     uint32_t struct_size;
@@ -41,6 +41,14 @@ typedef struct qnc_path_tracker_t qnc_path_tracker_t;
 typedef struct qnc_bridge_detector_t qnc_bridge_detector_t;
 typedef struct qnc_obstacle_track_bank_t qnc_obstacle_track_bank_t;
 typedef struct qnc_bridge_fsm_t qnc_bridge_fsm_t;
+typedef struct qnc_pole_slalom_detector_t qnc_pole_slalom_detector_t;
+typedef struct qnc_pole_slalom_fsm_t qnc_pole_slalom_fsm_t;
+typedef struct qnc_ramp_stairs_detector_t qnc_ramp_stairs_detector_t;
+typedef struct qnc_ramp_stairs_fsm_t qnc_ramp_stairs_fsm_t;
+typedef struct qnc_rough_pit_detector_t qnc_rough_pit_detector_t;
+typedef struct qnc_rough_pit_fsm_t qnc_rough_pit_fsm_t;
+typedef struct qnc_ext_obstacle_detector_t qnc_ext_obstacle_detector_t;
+typedef struct qnc_mission_manager_t qnc_mission_manager_t;
 
 typedef struct qnc_proprio_packet_t {
     uint32_t struct_size;
@@ -355,6 +363,7 @@ typedef struct qnc_bridge_fsm_config_t {
     double align_lat_tol_m;
     double align_yaw_tol_rad;
     double align_speed_m_s;
+    double max_align_time_s;
     double cross_speed_m_s;
     double verify_speed_m_s;
     double exit_clear_target_extra_m;
@@ -464,6 +473,493 @@ typedef struct qnc_bridge_fsm_output_t {
     qnc_tracker_output_t tracker_out;
 } qnc_bridge_fsm_output_t;
 
+// Stage 6: Multi-obstacle detectors, single-stage skills & MissionManager (ABI v8)
+typedef struct qnc_pole_slalom_detector_config_t {
+    uint32_t struct_size;
+    float min_depth_m;
+    float max_depth_m;
+    double roi_x_min_m;
+    double roi_x_max_m;
+    double roi_y_abs_max_m;
+    double nominal_radius_m;
+    double radius_min_m;
+    double radius_max_m;
+    double height_min_m;
+    double height_max_m;
+    double slice_h_min_m;
+    double max_cluster_span_m;
+    double max_circle_rms_m;
+    double min_arc_span_deg;
+    int32_t min_pole_points;
+    double far_pole_dist_m;
+    int32_t min_pole_points_far;
+    double min_arc_span_far_deg;
+    double far_chord_min_m;
+    double far_chord_max_m;
+    double isolation_inner_r_m;
+    double isolation_outer_r_m;
+    int32_t max_isolation_elev_points;
+    double nominal_pitch_m;
+    double pitch_min_m;
+    double pitch_max_m;
+    double corner_angle_tol_deg;
+    double collinear_angle_tol_deg;
+    int32_t min_poles_for_pass;
+    double required_circle_offset_m;
+    double required_circle_radius_m;
+    int32_t long_arm_pole_count;
+    int32_t short_arm_pole_count;
+} qnc_pole_slalom_detector_config_t;
+
+typedef struct qnc_pole_slalom_detection_t {
+    uint32_t struct_size;
+    double sim_time_s;
+    int32_t is_duplicate_frame;
+    int32_t verdict;
+    int32_t action_gate;
+    int32_t num_poles;
+    double pole_centers_bg[24];  // 12 x 2
+    double pole_radii_m[12];
+    double pole_heights_m[12];
+    double pole_arc_deg[12];
+    int32_t l_graph_valid;
+    int32_t corner_detected;
+    int32_t corner_pole_index;
+    int32_t upstream_clear_verified;
+    double l_origin_bg[2];
+    double long_arm_yaw_bg;
+    double short_arm_yaw_bg;
+    double measured_pitch_m;
+    int32_t circles_source;
+    int32_t circle_a_valid;
+    double circle_a_bg[2];
+    int32_t circle_b_valid;
+    double circle_b_bg[2];
+    int32_t circle_c_valid;
+    double circle_c_bg[2];
+    double R_bg_b[9];
+    int32_t has_ground_plane;
+    double ground_z_bg;
+    double confidence;
+} qnc_pole_slalom_detection_t;
+
+typedef struct qnc_pole_slalom_fsm_config_t {
+    uint32_t struct_size;
+    double search_speed_m_s;
+    double search_step_m;
+    double search_max_dist_m;
+    double slalom_cruise_speed_m_s;
+    double slalom_lateral_offset_m;
+    double pole_pitch_m;
+    double required_circle_offset_m;
+    double required_circle_hit_tol_m;
+    int32_t long_arm_pole_count;
+    int32_t short_arm_pole_count;
+    int32_t default_l_turn_sign;
+    int32_t first_weave_sign;
+    int32_t entry_from_short_arm;
+    double heading_tangent_gain;
+    double heading_max_dev_deg;
+    double corner_pre_yaw_dist_m;
+    double corner_pre_yaw_deg;
+    double pole_assoc_dist_m;
+    double pole_ema_alpha;
+    int32_t min_pole_votes;
+    int32_t min_confirmed_poles_to_start;
+    double replan_pole_shift_thresh_m;
+    double path_ds_m;
+    double min_odom_confidence;
+    double odom_timeout_s;
+    double max_tilt_stop_rad;
+    double verify_max_tilt_rad;
+    double verify_max_speed_m_s;
+    int32_t verify_settle_ticks;
+    qnc_path_tracker_config_t tracker;
+} qnc_pole_slalom_fsm_config_t;
+
+typedef struct qnc_pole_slalom_fsm_output_t {
+    uint32_t struct_size;
+    int32_t state;
+    int32_t hold_reason;
+    double vx_cmd;
+    double vy_cmd;
+    double wz_cmd;
+    int32_t confirmed_pole_count;
+    int32_t corner_observed;
+    int32_t circle_a_reached;
+    int32_t circle_c_reached;
+    int32_t circle_b_reached;
+    int32_t skill_completed;
+    int32_t plan_version;
+    double circle_a_odom[2];
+    double circle_c_odom[2];
+    double circle_b_odom[2];
+    double estimated_poles_odom[12];  // 6 x 2
+    qnc_tracker_output_t tracker_out;
+} qnc_pole_slalom_fsm_output_t;
+
+typedef struct qnc_ramp_stairs_detector_config_t {
+    uint32_t struct_size;
+    float min_depth_m;
+    float max_depth_m;
+    double roi_x_min_m;
+    double roi_x_max_m;
+    double roi_y_abs_max_m;
+    double roi_h_abs_max_m;
+    double nominal_width_m;
+    double width_min_m;
+    double width_max_m;
+    double ramp_angle_min_deg;
+    double ramp_angle_max_deg;
+    double ramp_max_cross_slope_deg;
+    double ramp_max_holdout_rms_m;
+    double ramp_min_span_m;
+    double stair_rise_min_m;
+    double stair_rise_max_m;
+    double stair_tread_min_m;
+    double stair_tread_max_m;
+    int32_t stair_min_levels;
+    double stair_max_holdout_rms_m;
+    double mutual_exclusion_error_ratio;
+    int32_t min_roi_points;
+} qnc_ramp_stairs_detector_config_t;
+
+typedef struct qnc_ramp_stairs_detection_t {
+    uint32_t struct_size;
+    double sim_time_s;
+    int32_t is_duplicate_frame;
+    int32_t verdict;
+    int32_t detected_type;
+    int32_t action_gate;
+    int32_t is_descending;
+    double entrance_bg[3];
+    double axis_yaw_bg;
+    double width_m;
+    double slope_deg;
+    double visible_length_m;
+    int32_t step_count;
+    double step_rise_m;
+    double step_tread_m;
+    double ramp_holdout_rms_m;
+    double stairs_holdout_rms_m;
+    double holdout_error_ratio;
+    double R_bg_b[9];
+    int32_t has_ground_plane;
+    double ground_z_bg;
+    double confidence;
+} qnc_ramp_stairs_detection_t;
+
+typedef struct qnc_ramp_stairs_fsm_config_t {
+    uint32_t struct_size;
+    int32_t target_type;
+    int32_t expect_descending;
+    double search_speed_m_s;
+    double search_step_m;
+    double search_max_dist_m;
+    int32_t min_lock_votes;
+    double lock_pos_tol_m;
+    double lock_yaw_tol_deg;
+    double approach_offset_m;
+    double align_lat_tol_m;
+    double align_yaw_tol_rad;
+    double align_speed_m_s;
+    double cross_speed_ascend_m_s;
+    double cross_speed_descend_m_s;
+    double nominal_length_m;
+    double exit_clear_extra_m;
+    double rear_foot_clear_margin_m;
+    double path_ds_m;
+    double min_odom_confidence;
+    int32_t max_low_conf_ticks;
+    double odom_timeout_s;
+    double max_tilt_stop_rad;
+    double verify_max_tilt_rad;
+    double verify_max_speed_m_s;
+    int32_t verify_settle_ticks;
+    qnc_path_tracker_config_t tracker;
+} qnc_ramp_stairs_fsm_config_t;
+
+typedef struct qnc_ramp_stairs_fsm_output_t {
+    uint32_t struct_size;
+    int32_t state;
+    int32_t hold_reason;
+    int32_t locked_type;
+    double vx_cmd;
+    double vy_cmd;
+    double wz_cmd;
+    int32_t lock_votes;
+    int32_t all_feet_cleared_exit;
+    int32_t skill_completed;
+    double slope_deg;
+    double robot_x_in_h_m;
+    double robot_y_in_h_m;
+    double rear_foot_min_s_past_exit_m;
+    double entrance_odom[3];
+    double exit_odom[3];
+    double axis_yaw_odom;
+    qnc_tracker_output_t tracker_out;
+} qnc_ramp_stairs_fsm_output_t;
+
+typedef struct qnc_rough_pit_detector_config_t {
+    uint32_t struct_size;
+    float min_depth_m;
+    float max_depth_m;
+    double roi_x_min_m;
+    double roi_x_max_m;
+    double roi_y_abs_max_m;
+    double roi_h_min_m;
+    double roi_h_max_m;
+    double grid_res_m;
+    double window_size_m;
+    int32_t min_window_cells;
+    double roughness_min_m;
+    double roughness_max_m;
+    double min_rough_area_m2;
+    int32_t min_rough_windows;
+    double wall_h_min_m;
+    double wall_h_max_m;
+    double inner_width_min_m;
+    double inner_width_max_m;
+    double nominal_inner_width_m;
+} qnc_rough_pit_detector_config_t;
+
+typedef struct qnc_rough_pit_detection_t {
+    uint32_t struct_size;
+    double sim_time_s;
+    int32_t is_duplicate_frame;
+    int32_t verdict;
+    int32_t action_gate;
+    double entrance_bg[3];
+    double rough_center_bg[2];
+    double axis_yaw_bg;
+    double inner_width_m;
+    double roughness_p90_p10_median_m;
+    double roughness_p90_p10_p90_m;
+    double rough_area_m2;
+    int32_t rough_window_count;
+    int32_t walls_detected;
+    int32_t separator_detected;
+    int32_t wall_point_count;
+    double R_bg_b[9];
+    int32_t has_ground_plane;
+    double ground_z_bg;
+    double confidence;
+} qnc_rough_pit_detection_t;
+
+typedef struct qnc_rough_pit_fsm_config_t {
+    uint32_t struct_size;
+    double search_speed_m_s;
+    double search_step_m;
+    double search_max_dist_m;
+    int32_t min_lock_votes;
+    double lock_pos_tol_m;
+    double lock_yaw_tol_deg;
+    double align_speed_m_s;
+    double cross_speed_m_s;
+    double arm1_length_m;
+    double arm2_length_m;
+    double l_turn_deg;
+    double exit_clear_extra_m;
+    double rear_foot_clear_margin_m;
+    double path_ds_m;
+    double min_odom_confidence;
+    int32_t max_low_conf_ticks;
+    double odom_timeout_s;
+    double max_tilt_stop_rad;
+    double verify_max_tilt_rad;
+    double verify_max_speed_m_s;
+    int32_t verify_settle_ticks;
+    qnc_path_tracker_config_t tracker;
+} qnc_rough_pit_fsm_config_t;
+
+typedef struct qnc_rough_pit_fsm_output_t {
+    uint32_t struct_size;
+    int32_t state;
+    int32_t hold_reason;
+    double vx_cmd;
+    double vy_cmd;
+    double wz_cmd;
+    int32_t lock_votes;
+    double roughness_p90_p10_m;
+    int32_t all_feet_cleared_exit;
+    int32_t skill_completed;
+    double rear_foot_min_s_past_exit_m;
+    double entrance_odom[3];
+    double exit_odom[3];
+    double axis_yaw_odom;
+    double exit_yaw_odom;
+    qnc_tracker_output_t tracker_out;
+} qnc_rough_pit_fsm_output_t;
+
+typedef struct qnc_ext_obstacle_detector_config_t {
+    uint32_t struct_size;
+    float min_depth_m;
+    float max_depth_m;
+    double robot_standing_height_m;
+    double robot_crouch_height_m;
+    int32_t crouch_capability_enabled;
+    int32_t jump_capability_enabled;
+    int32_t foothold_capability_enabled;
+    double high_wall_width_min_m;
+    double high_wall_width_max_m;
+    double high_wall_height_min_m;
+    double high_wall_height_max_m;
+    double high_wall_min_vertical_coverage;
+    double limit_frame_clear_width_min_m;
+    double limit_frame_clear_width_max_m;
+    double limit_frame_clear_height_min_m;
+    double limit_frame_clear_height_max_m;
+    int32_t limit_frame_min_bg_pierce_rays;
+    double gap_min_width_m;
+    double gap_max_width_m;
+    double gap_max_bank_height_diff_m;
+    double gap_max_edge_parallel_err_deg;
+    int32_t gap_min_pierce_rays;
+    double stone_size_min_m;
+    double stone_size_max_m;
+    double stone_safe_inner_half_m;
+    int32_t stone_min_count;
+    double tire_outer_r_min_m;
+    double tire_outer_r_max_m;
+    double tire_pitch_min_m;
+    double tire_pitch_max_m;
+    double tire_height_min_m;
+    double tire_height_max_m;
+    int32_t tire_min_count;
+} qnc_ext_obstacle_detector_config_t;
+
+typedef struct qnc_ext_obstacle_detection_t {
+    uint32_t struct_size;
+    double sim_time_s;
+    int32_t is_duplicate_frame;
+    int32_t target_type;
+    int32_t verdict;
+    int32_t action_gate;
+    int32_t passable_with_current_capability;
+    double trigger_bg[3];
+    double axis_yaw_bg;
+    double width_m;
+    double height_m;
+    double gap_or_pitch_m;
+    double coverage_or_fill;
+    int32_t positive_ray_count;
+    int32_t num_sub_targets;
+    double sub_target_centers_bg[36];  // 12 x 3
+    double sub_target_sizes[24];       // 12 x 2
+    double sub_target_safe_r[12];
+    double R_bg_b[9];
+    int32_t has_ground_plane;
+    double ground_z_bg;
+    double confidence;
+} qnc_ext_obstacle_detection_t;
+
+typedef struct qnc_mission_stage_spec_t {
+    uint32_t struct_size;
+    int32_t obstacle_type;
+    double nominal_length_m;
+    double nominal_width_m;
+    double arm2_length_m;
+    double l_turn_deg;
+    int32_t expect_descending;
+    int32_t capability_enabled;
+    double timeout_s;
+    double post_stage_turn_deg;
+    double transit_fwd_m;
+    double transit_lat_m;
+    double transit_turn_deg;
+    double search_yaw_half_deg;
+    double expect_lock_dist_min_m;
+    double expect_lock_dist_max_m;
+    double max_safe_advance_m;
+} qnc_mission_stage_spec_t;
+
+typedef struct qnc_action_request_t {
+    uint32_t struct_size;
+    int32_t valid;
+    int32_t trigger_ready;
+    int32_t stage_index;
+    int32_t obstacle_type;
+    int32_t action_gate;
+    double trigger_odom[3];
+    double axis_yaw_odom;
+    double standoff_m;
+    double width_m;
+    double height_m;
+    double gap_or_pitch_m;
+    double exit_odom[3];
+    int32_t num_footholds;
+    double foothold_targets_odom[36];  // 12 x 3
+} qnc_action_request_t;
+
+typedef struct qnc_action_feedback_t {
+    uint32_t struct_size;
+    int32_t active;
+    int32_t completed;
+    int32_t failed;
+    int32_t suppress_airborne_estop;
+} qnc_action_feedback_t;
+
+typedef struct qnc_mission_course_config_t {
+    uint32_t struct_size;
+    int32_t num_stages;
+    qnc_mission_stage_spec_t stages[16];
+    qnc_bridge_detector_config_t bridge_detector;
+    qnc_obstacle_track_config_t bridge_track;
+    qnc_bridge_fsm_config_t bridge_fsm;
+    qnc_pole_slalom_detector_config_t pole_detector;
+    qnc_pole_slalom_fsm_config_t pole_fsm;
+    qnc_ramp_stairs_detector_config_t ramp_stairs_detector;
+    qnc_ramp_stairs_fsm_config_t ramp_fsm;
+    qnc_ramp_stairs_fsm_config_t stairs_fsm;
+    qnc_rough_pit_detector_config_t rough_pit_detector;
+    qnc_rough_pit_fsm_config_t rough_pit_fsm;
+    qnc_ext_obstacle_detector_config_t ext_detector;
+    double min_odom_confidence;
+    double odom_timeout_s;
+    double max_tilt_stop_rad;
+    double transition_turn_speed_rad_s;
+} qnc_mission_course_config_t;
+
+typedef struct qnc_mission_stage_log_t {
+    uint32_t struct_size;
+    int32_t stage_index;
+    int32_t obstacle_type;
+    int32_t entered;
+    int32_t locked;
+    int32_t completed;
+    double enter_time_s;
+    double first_lock_time_s;
+    double first_lock_dist_m;
+    double clear_time_s;
+    int32_t action_gate;
+    int32_t failure_attribution;
+} qnc_mission_stage_log_t;
+
+typedef struct qnc_mission_output_t {
+    uint32_t struct_size;
+    int32_t mission_state;
+    int32_t active_skill_state;
+    int32_t hold_reason;
+    int32_t action_gate;
+    int32_t failure_attribution;
+    int32_t active_stage_index;
+    int32_t num_stages;
+    int32_t completed_stages;
+    int32_t active_obstacle_type;
+    int32_t mission_completed;
+    double vx_cmd;
+    double vy_cmd;
+    double wz_cmd;
+    int32_t active_target_locked;
+    double active_anchor_odom[3];
+    double active_axis_yaw_odom;
+    double active_stage_elapsed_s;
+    double rel_odom_pos_std_m;
+    double rel_odom_yaw_std_rad;
+    int32_t trigger_ready;
+    int32_t cliff_guard_active;
+} qnc_mission_output_t;
+
 const char* qnc_status_to_string(int32_t status);
 const char* qnc_tracker_status_to_string(int32_t tracker_status);
 const char* qnc_evidence_status_to_string(int32_t evidence_status);
@@ -471,6 +967,10 @@ const char* qnc_bridge_reject_reason_to_string(int32_t reject_reason);
 const char* qnc_track_state_to_string(int32_t track_state);
 const char* qnc_fsm_state_to_string(int32_t fsm_state);
 const char* qnc_hold_reason_to_string(int32_t hold_reason);
+const char* qnc_obstacle_type_to_string(int32_t obstacle_type);
+const char* qnc_action_gate_label_to_string(int32_t action_gate);
+const char* qnc_mission_state_to_string(int32_t mission_state);
+const char* qnc_mission_failure_attribution_to_string(int32_t attr);
 
 uint32_t quad_nav_abi_version(void);
 size_t quad_nav_projection_config_size(void);
@@ -489,6 +989,26 @@ size_t quad_nav_bridge_track_state_size(void);
 size_t quad_nav_bridge_fsm_config_size(void);
 size_t quad_nav_bridge_deck_obs_size(void);
 size_t quad_nav_bridge_fsm_output_size(void);
+size_t quad_nav_pole_slalom_detector_config_size(void);
+size_t quad_nav_pole_slalom_detection_size(void);
+size_t quad_nav_pole_slalom_fsm_config_size(void);
+size_t quad_nav_pole_slalom_fsm_output_size(void);
+size_t quad_nav_ramp_stairs_detector_config_size(void);
+size_t quad_nav_ramp_stairs_detection_size(void);
+size_t quad_nav_ramp_stairs_fsm_config_size(void);
+size_t quad_nav_ramp_stairs_fsm_output_size(void);
+size_t quad_nav_rough_pit_detector_config_size(void);
+size_t quad_nav_rough_pit_detection_size(void);
+size_t quad_nav_rough_pit_fsm_config_size(void);
+size_t quad_nav_rough_pit_fsm_output_size(void);
+size_t quad_nav_ext_obstacle_detector_config_size(void);
+size_t quad_nav_ext_obstacle_detection_size(void);
+size_t quad_nav_mission_stage_spec_size(void);
+size_t quad_nav_mission_course_config_size(void);
+size_t quad_nav_mission_stage_log_size(void);
+size_t quad_nav_mission_output_size(void);
+size_t quad_nav_action_request_size(void);
+size_t quad_nav_action_feedback_size(void);
 
 void qnc_default_pointcloud_config(qnc_pointcloud_config_t* out_cfg);
 
@@ -721,6 +1241,157 @@ int32_t qnc_bridge_fsm_get_active_path(
     uint64_t capacity,
     uint64_t* out_count,
     double* out_total_length);
+
+// Stage 6 C ABI v8: Multi-obstacle detectors, skills & MissionManager
+void qnc_default_pole_slalom_detector_config(qnc_pole_slalom_detector_config_t* out_cfg);
+qnc_pole_slalom_detector_t* qnc_pole_slalom_detector_create(const qnc_pole_slalom_detector_config_t* cfg);
+void qnc_pole_slalom_detector_destroy(qnc_pole_slalom_detector_t* det);
+void qnc_pole_slalom_detector_reset(qnc_pole_slalom_detector_t* det);
+int32_t qnc_pole_slalom_detector_detect(
+    qnc_pole_slalom_detector_t* det,
+    double sim_time_s,
+    int64_t step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    double foot_support_z_bg_override,
+    qnc_pole_slalom_detection_t* out_det);
+
+void qnc_default_pole_slalom_fsm_config(qnc_pole_slalom_fsm_config_t* out_cfg);
+qnc_pole_slalom_fsm_t* qnc_pole_slalom_fsm_create(const qnc_pole_slalom_fsm_config_t* cfg);
+void qnc_pole_slalom_fsm_destroy(qnc_pole_slalom_fsm_t* fsm);
+void qnc_pole_slalom_fsm_reset(qnc_pole_slalom_fsm_t* fsm);
+int32_t qnc_pole_slalom_fsm_step(
+    qnc_pole_slalom_fsm_t* fsm,
+    double sim_time_s,
+    const qnc_leg_odom_state_t* odom_state,
+    double odom_age_s,
+    const double q_joints[12],
+    const qnc_pole_slalom_detection_t* det_opt,
+    qnc_pole_slalom_fsm_output_t* out_fsm);
+
+void qnc_default_ramp_stairs_detector_config(qnc_ramp_stairs_detector_config_t* out_cfg);
+qnc_ramp_stairs_detector_t* qnc_ramp_stairs_detector_create(const qnc_ramp_stairs_detector_config_t* cfg);
+void qnc_ramp_stairs_detector_destroy(qnc_ramp_stairs_detector_t* det);
+void qnc_ramp_stairs_detector_reset(qnc_ramp_stairs_detector_t* det);
+int32_t qnc_ramp_stairs_detector_detect(
+    qnc_ramp_stairs_detector_t* det,
+    double sim_time_s,
+    int64_t step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    double foot_support_z_bg_override,
+    qnc_ramp_stairs_detection_t* out_det);
+
+void qnc_default_ramp_stairs_fsm_config(qnc_ramp_stairs_fsm_config_t* out_cfg);
+qnc_ramp_stairs_fsm_t* qnc_ramp_stairs_fsm_create(const qnc_ramp_stairs_fsm_config_t* cfg);
+void qnc_ramp_stairs_fsm_destroy(qnc_ramp_stairs_fsm_t* fsm);
+void qnc_ramp_stairs_fsm_reset(qnc_ramp_stairs_fsm_t* fsm);
+int32_t qnc_ramp_stairs_fsm_step(
+    qnc_ramp_stairs_fsm_t* fsm,
+    double sim_time_s,
+    const qnc_leg_odom_state_t* odom_state,
+    double odom_age_s,
+    const double q_joints[12],
+    const qnc_ramp_stairs_detection_t* det_opt,
+    qnc_ramp_stairs_fsm_output_t* out_fsm);
+
+void qnc_default_rough_pit_detector_config(qnc_rough_pit_detector_config_t* out_cfg);
+qnc_rough_pit_detector_t* qnc_rough_pit_detector_create(const qnc_rough_pit_detector_config_t* cfg);
+void qnc_rough_pit_detector_destroy(qnc_rough_pit_detector_t* det);
+void qnc_rough_pit_detector_reset(qnc_rough_pit_detector_t* det);
+int32_t qnc_rough_pit_detector_detect(
+    qnc_rough_pit_detector_t* det,
+    double sim_time_s,
+    int64_t step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    double foot_support_z_bg_override,
+    qnc_rough_pit_detection_t* out_det);
+
+void qnc_default_rough_pit_fsm_config(qnc_rough_pit_fsm_config_t* out_cfg);
+qnc_rough_pit_fsm_t* qnc_rough_pit_fsm_create(const qnc_rough_pit_fsm_config_t* cfg);
+void qnc_rough_pit_fsm_destroy(qnc_rough_pit_fsm_t* fsm);
+void qnc_rough_pit_fsm_reset(qnc_rough_pit_fsm_t* fsm);
+int32_t qnc_rough_pit_fsm_step(
+    qnc_rough_pit_fsm_t* fsm,
+    double sim_time_s,
+    const qnc_leg_odom_state_t* odom_state,
+    double odom_age_s,
+    const double q_joints[12],
+    const qnc_rough_pit_detection_t* det_opt,
+    qnc_rough_pit_fsm_output_t* out_fsm);
+
+void qnc_default_ext_obstacle_detector_config(qnc_ext_obstacle_detector_config_t* out_cfg);
+qnc_ext_obstacle_detector_t* qnc_ext_obstacle_detector_create(const qnc_ext_obstacle_detector_config_t* cfg);
+void qnc_ext_obstacle_detector_destroy(qnc_ext_obstacle_detector_t* det);
+void qnc_ext_obstacle_detector_reset(qnc_ext_obstacle_detector_t* det);
+int32_t qnc_ext_obstacle_detector_detect(
+    qnc_ext_obstacle_detector_t* det,
+    int32_t target_type,
+    double sim_time_s,
+    int64_t step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    double foot_support_z_bg_override,
+    qnc_ext_obstacle_detection_t* out_det);
+
+void qnc_default_mission_course_config(qnc_mission_course_config_t* out_cfg);
+qnc_mission_manager_t* qnc_mission_manager_create(const qnc_mission_course_config_t* cfg);
+void qnc_mission_manager_destroy(qnc_mission_manager_t* mgr);
+void qnc_mission_manager_reset(qnc_mission_manager_t* mgr);
+int32_t qnc_mission_manager_step(
+    qnc_mission_manager_t* mgr,
+    double sim_time_s,
+    const qnc_leg_odom_state_t* odom_state,
+    double odom_age_s,
+    const double q_joints[12],
+    int32_t has_depth,
+    double depth_time_s,
+    int64_t depth_step_index,
+    const float* depth_m,
+    const uint8_t* valid_mask,
+    int32_t width,
+    int32_t height,
+    const double K_row_major[9],
+    const double T_body_optical_row_major[16],
+    const double imu_quat_wxyz[4],
+    qnc_mission_output_t* out_mission);
+int32_t qnc_mission_manager_get_stage_log(
+    const qnc_mission_manager_t* mgr,
+    int32_t stage_index,
+    qnc_mission_stage_log_t* out_log);
+int32_t qnc_mission_manager_get_active_path(
+    const qnc_mission_manager_t* mgr,
+    qnc_path_point_2d_t* out_pts,
+    uint64_t capacity,
+    uint64_t* out_count,
+    double* out_total_length);
+int32_t qnc_mission_manager_get_action_request(
+    const qnc_mission_manager_t* mgr,
+    qnc_action_request_t* out_req);
+int32_t qnc_mission_manager_set_action_feedback(
+    qnc_mission_manager_t* mgr,
+    const qnc_action_feedback_t* fb);
 
 #ifdef __cplusplus
 }

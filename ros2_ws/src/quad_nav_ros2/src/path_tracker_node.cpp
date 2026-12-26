@@ -40,15 +40,16 @@ bool quat_to_yaw(double w, double x, double y, double z, double& yaw_out) noexce
     return std::isfinite(yaw_out);
 }
 
-quad_nav_core::LegOdomHealth parse_health_enum(double raw_val) noexcept {
+bool parse_strict_health_enum(double raw_val, quad_nav_core::LegOdomHealth& out_h) noexcept {
     if (!std::isfinite(raw_val)) {
-        return quad_nav_core::LegOdomHealth::kFault;
+        return false;
     }
     const long long iv = std::llround(raw_val);
-    if (iv < 0 || iv > 4) {
-        return quad_nav_core::LegOdomHealth::kFault;
+    if (iv < 0 || iv > 4 || std::abs(raw_val - static_cast<double>(iv)) > 1e-3) {
+        return false;
     }
-    return static_cast<quad_nav_core::LegOdomHealth>(iv);
+    out_h = static_cast<quad_nav_core::LegOdomHealth>(iv);
+    return true;
 }
 
 }  // namespace
@@ -137,48 +138,107 @@ void PathTrackerNode::stop_and_clear_odom() {
     publish_cmd(0.0, 0.0, 0.0);
 }
 
+PathTrackerNode::PendingOdomSample& PathTrackerNode::get_or_create_pending_odom(int64_t stamp_ns) {
+    for (auto& item : pending_odom_buf_) {
+        if (item.stamp_ns == stamp_ns) {
+            return item;
+        }
+    }
+    PendingOdomSample fresh{};
+    fresh.stamp_ns = stamp_ns;
+    pending_odom_buf_.push_back(fresh);
+    while (pending_odom_buf_.size() > kMaxPendingBuf) {
+        pending_odom_buf_.pop_front();
+    }
+    return pending_odom_buf_.back();
+}
+
+void PathTrackerNode::try_commit_paired_odom(int64_t stamp_ns) {
+    for (auto it = pending_odom_buf_.begin(); it != pending_odom_buf_.end(); ++it) {
+        if (it->stamp_ns != stamp_ns) {
+            continue;
+        }
+        if (!it->has_odom || !it->has_status) {
+            return;
+        }
+        const PendingOdomSample pair = *it;
+        pending_odom_buf_.erase(pending_odom_buf_.begin(), it + 1);
+
+        if (!pair.odom_valid || !pair.status_valid) {
+            stop_and_clear_odom();
+            return;
+        }
+        if (has_committed_odom_ && stamp_ns <= last_committed_odom_stamp_ns_) {
+            return;
+        }
+
+        quad_nav_core::LegOdomState st = pair.odom;
+        const double xy_var = st.pose_cov_6x6[0] + st.pose_cov_6x6[7];
+        if (xy_var > max_pos_var_m2_) {
+            st.health = quad_nav_core::LegOdomHealth::kDegraded;
+            st.confidence = 0.0;
+        } else {
+            st.health = pair.health;
+            st.confidence = pair.confidence;
+        }
+        st.active_stance_legs = pair.stance_legs;
+
+        has_valid_odom_ = true;
+        has_committed_odom_ = true;
+        last_committed_odom_stamp_ns_ = stamp_ns;
+        last_odom_rx_steady_ = std::chrono::steady_clock::now();
+        last_odom_state_ = st;
+
+        if (st.health != quad_nav_core::LegOdomHealth::kHealthy ||
+            st.confidence < tracker_.config().min_confidence) {
+            publish_cmd(0.0, 0.0, 0.0);
+        }
+        return;
+    }
+}
+
 void PathTrackerNode::on_odom_status(const geometry_msgs::msg::Vector3Stamped::SharedPtr msg) {
     int64_t stamp_ns = 0;
     if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
         return;
     }
-    if (!msg->header.frame_id.empty() && msg->header.frame_id != odom_frame_id_) {
+    if (msg->header.frame_id != odom_frame_id_) {
+        return;
+    }
+    if (has_seen_status_stamp_ && stamp_ns <= last_seen_status_stamp_ns_) {
+        return;
+    }
+    has_seen_status_stamp_ = true;
+    last_seen_status_stamp_ns_ = stamp_ns;
+
+    auto& pending = get_or_create_pending_odom(stamp_ns);
+    pending.has_status = true;
+
+    quad_nav_core::LegOdomHealth health = quad_nav_core::LegOdomHealth::kFault;
+    if (!std::isfinite(msg->vector.x) || !std::isfinite(msg->vector.y) || !std::isfinite(msg->vector.z) ||
+        msg->vector.y < 0.0 || msg->vector.y > 1.0 ||
+        !parse_strict_health_enum(msg->vector.x, health)) {
+        pending.status_valid = false;
+        stop_and_clear_odom();
         return;
     }
 
-    StampedOdomStatus item{};
-    item.stamp_ns = stamp_ns;
-    if (!std::isfinite(msg->vector.x) || !std::isfinite(msg->vector.y) || !std::isfinite(msg->vector.z) ||
-        msg->vector.y < 0.0 || msg->vector.y > 1.0) {
-        item.health = quad_nav_core::LegOdomHealth::kFault;
-        item.confidence = 0.0;
-        item.stance_legs = 0;
-    } else {
-        item.health = parse_health_enum(msg->vector.x);
-        item.confidence = msg->vector.y;
-        item.stance_legs = static_cast<int32_t>(std::llround(msg->vector.z));
-    }
+    pending.status_valid = true;
+    pending.health = health;
+    pending.confidence = msg->vector.y;
+    pending.stance_legs = static_cast<int32_t>(std::llround(msg->vector.z));
 
-    has_odom_status_ = true;
-    odom_status_buf_.push_back(item);
-    while (odom_status_buf_.size() > kMaxStatusBuf) {
-        odom_status_buf_.pop_front();
-    }
-
-    // Same-stamp or newer health degradation immediately propagates to active odom state
-    if (has_valid_odom_ && stamp_ns >= last_odom_stamp_ns_) {
-        if (stamp_ns == last_odom_stamp_ns_ ||
-            item.health != quad_nav_core::LegOdomHealth::kHealthy ||
-            item.confidence < tracker_.config().min_confidence) {
-            last_odom_state_.health = item.health;
-            last_odom_state_.confidence = item.confidence;
-            last_odom_state_.active_stance_legs = item.stance_legs;
-            if (item.health != quad_nav_core::LegOdomHealth::kHealthy ||
-                item.confidence < tracker_.config().min_confidence) {
-                publish_cmd(0.0, 0.0, 0.0);
-            }
+    if (health != quad_nav_core::LegOdomHealth::kHealthy ||
+        pending.confidence < tracker_.config().min_confidence) {
+        if (has_valid_odom_ && (!has_committed_odom_ || stamp_ns >= last_committed_odom_stamp_ns_)) {
+            last_odom_state_.health = health;
+            last_odom_state_.confidence = pending.confidence;
+            last_odom_state_.active_stance_legs = pending.stance_legs;
         }
+        publish_cmd(0.0, 0.0, 0.0);
     }
+
+    try_commit_paired_odom(stamp_ns);
 }
 
 void PathTrackerNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
@@ -190,19 +250,26 @@ void PathTrackerNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
             msg->header.stamp.sec, msg->header.stamp.nanosec);
         return;
     }
-    if (!msg->header.frame_id.empty() && msg->header.frame_id != odom_frame_id_) {
+    if (msg->header.frame_id != odom_frame_id_ || msg->child_frame_id != base_frame_id_) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000,
-            "Ignoring Odometry with mismatched frame_id '%s' (expected '%s').",
-            msg->header.frame_id.c_str(), odom_frame_id_.c_str());
+            "Ignoring Odometry with mismatched frame_id '%s' / child_frame_id '%s' (expected '%s' / '%s').",
+            msg->header.frame_id.c_str(), msg->child_frame_id.c_str(),
+            odom_frame_id_.c_str(), base_frame_id_.c_str());
         return;
     }
-    if (has_valid_odom_ && stamp_ns <= last_odom_stamp_ns_) {
+    if (has_seen_odom_stamp_ && stamp_ns <= last_seen_odom_stamp_ns_) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000,
             "Ignoring duplicate or regressing Odometry timestamp.");
         return;
     }
+    has_seen_odom_stamp_ = true;
+    last_seen_odom_stamp_ns_ = stamp_ns;
+
+    auto& pending = get_or_create_pending_odom(stamp_ns);
+    pending.has_odom = true;
+    pending.odom_valid = false;
 
     const auto& pos = msg->pose.pose.position;
     const auto& ori = msg->pose.pose.orientation;
@@ -230,9 +297,21 @@ void PathTrackerNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
         return;
     }
 
+    for (double c : msg->pose.covariance) {
+        if (!std::isfinite(c)) {
+            stop_and_clear_odom();
+            return;
+        }
+    }
+    for (double c : msg->twist.covariance) {
+        if (!std::isfinite(c)) {
+            stop_and_clear_odom();
+            return;
+        }
+    }
     const double var_x = msg->pose.covariance[0];
     const double var_y = msg->pose.covariance[7];
-    if (!std::isfinite(var_x) || !std::isfinite(var_y) || var_x < 0.0 || var_y < 0.0) {
+    if (var_x < 0.0 || var_y < 0.0 || msg->pose.covariance[14] < 0.0 || msg->pose.covariance[35] < 0.0) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000,
             "Invalid Odometry covariance -> clearing odom state and locking ZERO velocity.");
@@ -248,54 +327,22 @@ void PathTrackerNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
     quad_nav_core::LegOdomState st{};
     st.sim_time_s = static_cast<double>(stamp_ns) * 1e-9;
     st.initialized = true;
-
-    // Populate real health & confidence from same-stamp /quad_nav/odom_status when available
-    bool matched_status = false;
-    for (auto it = odom_status_buf_.rbegin(); it != odom_status_buf_.rend(); ++it) {
-        if (it->stamp_ns == stamp_ns) {
-            st.health = it->health;
-            st.confidence = it->confidence;
-            st.active_stance_legs = it->stance_legs;
-            matched_status = true;
-            break;
-        }
-    }
-    if (!matched_status && has_odom_status_ && !odom_status_buf_.empty()) {
-        // Inherit latest status until exact same-stamp status arrives (prevents 1-tick race on AIRBORNE)
-        const auto& latest_s = odom_status_buf_.back();
-        st.health = latest_s.health;
-        st.confidence = latest_s.confidence;
-        st.active_stance_legs = latest_s.stance_legs;
-        matched_status = true;
-    }
-    const double xy_var = var_x + var_y;
-    if (!matched_status) {
-        if (xy_var > max_pos_var_m2_) {
-            st.health = quad_nav_core::LegOdomHealth::kDegraded;
-            st.confidence = 0.0;
-        } else {
-            st.health = quad_nav_core::LegOdomHealth::kHealthy;
-            st.confidence = 1.0;
-        }
-    } else if (xy_var > max_pos_var_m2_) {
-        st.health = quad_nav_core::LegOdomHealth::kDegraded;
-        st.confidence = 0.0;
-    }
-
     st.pos_odom = {pos.x, pos.y, pos.z};
     st.quat_odom_body_wxyz = {q_ob.w(), q_ob.x(), q_ob.y(), q_ob.z()};
     st.vel_body = {v_body.x(), v_body.y(), v_body.z()};
     st.vel_odom = {v_odom.x(), v_odom.y(), v_odom.z()};
     st.ang_vel_body = {ang.x, ang.y, ang.z};
+    st.pose_cov_6x6 = msg->pose.covariance;
+    st.twist_cov_6x6 = msg->twist.covariance;
 
-    has_valid_odom_ = true;
-    last_odom_stamp_ns_ = stamp_ns;
-    last_odom_rx_steady_ = std::chrono::steady_clock::now();
-    last_odom_state_ = st;
+    pending.odom_valid = true;
+    pending.odom = st;
 
-    if (st.health != quad_nav_core::LegOdomHealth::kHealthy ||
-        st.confidence < tracker_.config().min_confidence) {
-        publish_cmd(0.0, 0.0, 0.0);
+    try_commit_paired_odom(stamp_ns);
+
+    // Never run blindly without fresh matching /quad_nav/odom_status!
+    if (has_valid_odom_ && (!has_committed_odom_ || (stamp_ns - last_committed_odom_stamp_ns_) > 45000000LL)) {
+        stop_and_clear_odom();
     }
 }
 
@@ -309,18 +356,18 @@ void PathTrackerNode::on_path(const nav_msgs::msg::Path::SharedPtr msg) {
         return;
     }
 
-    // 2. Empty path in odom frame acts as an explicit stop/clear command even if unstamped
-    if (msg->poses.empty()) {
-        RCLCPP_WARN_THROTTLE(
-            this->get_logger(), *this->get_clock(), 1000,
-            "Empty Path received -> clearing active path and locking ZERO velocity.");
+    int64_t stamp_ns = 0;
+    const bool has_valid_stamp = parse_valid_stamp_ns(msg->header.stamp, stamp_ns);
+
+    // 2. Unstamped (0, 0) empty path in odom frame acts as an explicit stop/clear command
+    if (msg->poses.empty() && !has_valid_stamp &&
+        msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0U) {
         stop_and_clear_path();
         return;
     }
 
-    // 3. Strict integer nanosecond timestamp check (rejects t<=0, negative sec, duplicate, and regressing stamps)
-    int64_t stamp_ns = 0;
-    if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
+    // 3. Strict integer nanosecond timestamp check & immediate watermark advance (even on fault/empty!)
+    if (!has_valid_stamp) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000,
             "Rejecting Path with invalid/zero timestamp (sec=%d, nanosec=%u).",
@@ -333,14 +380,25 @@ void PathTrackerNode::on_path(const nav_msgs::msg::Path::SharedPtr msg) {
             "Rejecting Path with duplicate or regressing timestamp.");
         return;
     }
+    has_last_path_stamp_ = true;
+    last_path_stamp_ns_ = stamp_ns;
+
+    if (msg->poses.empty()) {
+        RCLCPP_WARN_THROTTLE(
+            this->get_logger(), *this->get_clock(), 1000,
+            "Empty Path received -> clearing active path and locking ZERO velocity.");
+        stop_and_clear_path();
+        return;
+    }
 
     // 4. Per-pose frame_id check (any non-empty pose frame_id must match odom_frame_id_)
     for (const auto& ps : msg->poses) {
         if (!ps.header.frame_id.empty() && ps.header.frame_id != odom_frame_id_) {
             RCLCPP_WARN_THROTTLE(
                 this->get_logger(), *this->get_clock(), 1000,
-                "Rejecting Path containing pose with mismatched frame_id='%s'.",
+                "Rejecting Path containing pose with mismatched frame_id='%s' -> locking ZERO.",
                 ps.header.frame_id.c_str());
+            stop_and_clear_path();
             return;
         }
     }
@@ -399,8 +457,6 @@ void PathTrackerNode::on_path(const nav_msgs::msg::Path::SharedPtr msg) {
     }
 
     has_valid_path_ = true;
-    has_last_path_stamp_ = true;
-    last_path_stamp_ns_ = stamp_ns;
 }
 
 void PathTrackerNode::on_timer() {

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import enum
+import math
 from dataclasses import dataclass, fields
 from pathlib import Path
 
@@ -211,6 +212,14 @@ class CppPathTracker:
         if n < 2:
             self._clear_active_path()
             return TrackerStatus.NO_PATH
+        if (
+            not math.isfinite(path.total_length)
+            or path.total_length <= 0.0
+            or not math.isfinite(path.max_abs_curvature)
+            or path.max_abs_curvature < 0.0
+        ):
+            self._clear_active_path()
+            return TrackerStatus.SAFETY_STOP_INVALID_INPUT
         buf = (_QncPathPoint2D * n)()
         sz = ctypes.sizeof(_QncPathPoint2D)
         for i, pt in enumerate(path.points):
