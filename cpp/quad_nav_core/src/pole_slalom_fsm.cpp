@@ -374,7 +374,7 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     // Smooth Catmull-Rom control waypoints:
     // Start -> Circle A -> weave P0, P1, P2 -> outside corner P3 through Circle C -> weave P4, P5 -> Circle B
     std::vector<Eigen::Vector2d> wps;
-    wps.reserve(28);
+    wps.reserve(32);
     if (!preserve_progress && (r_pos - ca).norm() > 0.12) {
         wps.push_back(r_pos);
     }
@@ -416,9 +416,16 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     wps.push_back(cc);
     wps.push_back(wp_c_out);
     wps.push_back(p3 + along * u_short + kShoulderFraction * w * u_long);
+    // Cross the short arm perpendicular to its axis. A diagonal transition
+    // while finishing the turn swings the rear shank into the previous pole.
+    const Eigen::Vector2d cross_offset = 0.45 * w * u_long;
+    wps.push_back(wp8 + cross_offset);
     wps.push_back(wp8);
+    wps.push_back(wp8 - cross_offset);
     weave(p4, wp9, u_short);
+    wps.push_back(wp10 - cross_offset);
     wps.push_back(wp10);
+    wps.push_back(wp10 + cross_offset);
     weave(p5, wp11, u_short);
     // Centre the final 14 cm braking window on B, away from the last pole.
     wps.push_back(cb + 0.5 * kExitBrakeWindowM * u_short);
