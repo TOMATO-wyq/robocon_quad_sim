@@ -40,6 +40,7 @@ MUJOCO_GL=egl python scripts/run_stage4_demo.py
   - `/camera/depth/camera_info` (`sensor_msgs/CameraInfo`)
   - `/imu/data` (`sensor_msgs/Imu`)
   - `/quad_nav/odom` (`nav_msgs/Odometry`)
+  - `/quad_nav/odom_status` (`geometry_msgs/Vector3Stamped`，与里程计同戳同坐标系，x 为健康枚举、y 为置信度、z 为 0–4 整数支撑腿数。故障会清空旧跟踪历史，首个恢复配对之前的深度帧不得参与插值或投票。)
 - **发布**：
   - `/quad_nav/bridge_markers` (`visualization_msgs/MarkerArray`：拟合外框、左右双边线、入口横边、中心轴箭头、`P1–P4` 锚点及锁点状态文字)
   - `/quad_nav/bridge_track` (`geometry_msgs/PoseStamped`：仅锁定后发布 `odom` 下入口中心与桥轴向)

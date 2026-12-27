@@ -664,7 +664,14 @@ def render_overview_figure(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run Stage 3 tracking acceptance gates and render preview.")
     parser.add_argument("--skip-ros2", action="store_true", help="Skip ROS 2 Humble verification subprocess")
+    parser.add_argument("--out-dir", type=Path, default=OUT_DIR, help="Directory for this run's artifacts")
     args = parser.parse_args()
+    out_dir = args.out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Never leave a previous PASS at the active metrics path if this run aborts.
+    (out_dir / "stage3_metrics.json").write_text(
+        '{"mode":"incomplete","stage":3,"all_passed":false}\n', encoding="utf-8"
+    )
 
     cfg = PathTrackerConfig.from_yaml(TRACKER_YAML)
     runner = MuJoCoSim2SimRunner(
@@ -719,8 +726,7 @@ def main() -> int:
         ros2["pass"] = None
 
     print("[5/5] Exporting Stage 3 overview PNG and metrics JSON...")
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    overview_path = OUT_DIR / "stage3_tracking_overview.png"
+    overview_path = out_dir / "stage3_tracking_overview.png"
     render_overview_figure(calib, straight_res, scurve_res, iso_safe, ros2, overview_path)
 
     non_ros2_pass = bool(
@@ -779,7 +785,7 @@ def main() -> int:
             return [_sanitize_json(v) for v in obj]
         return obj
 
-    metrics_path = OUT_DIR / "stage3_metrics.json"
+    metrics_path = out_dir / "stage3_metrics.json"
     metrics_path.write_text(
         json.dumps(_sanitize_json(metrics), indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8"
     )

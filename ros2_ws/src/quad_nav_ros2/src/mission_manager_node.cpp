@@ -7,6 +7,10 @@
 #include <sstream>
 #include <stdexcept>
 
+#include <ament_index_cpp/get_package_share_directory.hpp>
+#include <nlohmann/json.hpp>
+#include <yaml-cpp/yaml.h>
+
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
@@ -58,6 +62,44 @@ quad_nav_core::ObstacleType parse_obstacle_type_name(const std::string& name) {
     throw std::invalid_argument("Unsupported obstacle_type in course_stages: " + name);
 }
 
+quad_nav_core::MissionCourseConfig read_course(const std::string& path) {
+    const auto course = YAML::LoadFile(path);
+    const auto stages = course["stages"];
+    if (!stages.IsSequence() || stages.size() == 0 || stages.size() > quad_nav_core::kMaxMissionStages) {
+        throw std::invalid_argument("course.yaml must contain 1..16 stages");
+    }
+    quad_nav_core::MissionCourseConfig cfg{};
+    cfg.num_stages = static_cast<int32_t>(stages.size());
+    cfg.min_odom_confidence = course["min_odom_confidence"].as<double>(cfg.min_odom_confidence);
+    cfg.odom_timeout_s = course["odom_timeout_s"].as<double>(cfg.odom_timeout_s);
+    cfg.max_tilt_stop_rad = course["max_tilt_stop_rad"].as<double>(cfg.max_tilt_stop_rad);
+    cfg.transition_turn_speed_rad_s = course["transition_turn_speed_rad_s"].as<double>(cfg.transition_turn_speed_rad_s);
+    for (std::size_t i = 0; i < stages.size(); ++i) {
+        auto& sp = cfg.stages[i];
+        const auto s = stages[i];
+        sp.obstacle_type = parse_obstacle_type_name(s["obstacle_type"].as<std::string>());
+        sp.nominal_length_m = s["nominal_length_m"].as<double>(sp.nominal_length_m);
+        sp.nominal_width_m = s["nominal_width_m"].as<double>(sp.nominal_width_m);
+        sp.arm2_length_m = s["arm2_length_m"].as<double>(sp.arm2_length_m);
+        sp.l_turn_deg = s["l_turn_deg"].as<double>(sp.l_turn_deg);
+        sp.expect_descending = s["expect_descending"].as<bool>(sp.expect_descending);
+        sp.capability_enabled = s["capability_enabled"].as<bool>(sp.capability_enabled);
+        sp.timeout_s = s["timeout_s"].as<double>(sp.timeout_s);
+        sp.post_stage_turn_deg = s["post_stage_turn_deg"].as<double>(sp.post_stage_turn_deg);
+        const auto hint = s["transition_hint"];
+        if (!hint) continue;
+        auto& h = sp.transition_hint;
+        h.transit_fwd_m = hint["transit_fwd_m"].as<double>(h.transit_fwd_m);
+        h.transit_lat_m = hint["transit_lat_m"].as<double>(h.transit_lat_m);
+        h.transit_turn_deg = hint["transit_turn_deg"].as<double>(h.transit_turn_deg);
+        h.search_yaw_half_deg = hint["search_yaw_half_deg"].as<double>(h.search_yaw_half_deg);
+        h.expect_lock_dist_min_m = hint["expect_lock_dist_min_m"].as<double>(h.expect_lock_dist_min_m);
+        h.expect_lock_dist_max_m = hint["expect_lock_dist_max_m"].as<double>(h.expect_lock_dist_max_m);
+        h.max_safe_advance_m = hint["max_safe_advance_m"].as<double>(h.max_safe_advance_m);
+    }
+    return cfg;
+}
+
 geometry_msgs::msg::Point make_pt(double x, double y, double z) {
     geometry_msgs::msg::Point p;
     p.x = x;
@@ -85,6 +127,9 @@ MissionManagerNode::MissionManagerNode(const rclcpp::NodeOptions& options)
 
     odom_frame_id_ = this->declare_parameter<std::string>("odom_frame_id", "odom");
     base_frame_id_ = this->declare_parameter<std::string>("base_frame_id", "base_link");
+    if (odom_frame_id_.empty() || base_frame_id_.empty()) {
+        throw std::invalid_argument("odom_frame_id and base_frame_id must not be empty");
+    }
 
     control_rate_hz_ = this->declare_parameter<double>("control_rate_hz", 50.0);
     if (!std::isfinite(control_rate_hz_) || control_rate_hz_ <= 0.0 || control_rate_hz_ > 500.0) {
@@ -92,7 +137,12 @@ MissionManagerNode::MissionManagerNode(const rclcpp::NodeOptions& options)
     }
     control_dt_s_ = 1.0 / control_rate_hz_;
 
-    odom_timeout_sec_ = this->declare_parameter<double>("odom_timeout_sec", 0.15);
+    const auto stage_names = this->declare_parameter<std::vector<std::string>>(
+        "course_stages", std::vector<std::string>{});
+    const auto course_path = this->declare_parameter<std::string>("course_yaml",
+        ament_index_cpp::get_package_share_directory("quad_nav_ros2") + "/configs/course.yaml");
+    auto mcfg = stage_names.empty() ? read_course(course_path) : quad_nav_core::MissionCourseConfig{};
+    odom_timeout_sec_ = this->declare_parameter<double>("odom_timeout_sec", mcfg.odom_timeout_s);
     if (!std::isfinite(odom_timeout_sec_) || odom_timeout_sec_ <= 0.0) {
         throw std::invalid_argument("odom_timeout_sec must be finite and > 0");
     }
@@ -123,26 +173,21 @@ MissionManagerNode::MissionManagerNode(const rclcpp::NodeOptions& options)
         throw std::invalid_argument("Invalid camera extrinsics");
     }
 
-    // Configurable pre-race course sequence (defaults to narrow_bridge -> ramp -> l_piles_slalom)
-    const auto stage_names = this->declare_parameter<std::vector<std::string>>(
-        "course_stages", {"narrow_bridge", "ramp", "l_piles_slalom"});
+    // Explicit stage lists remain available for synthetic loopbacks and custom orders.
     const auto stage_lengths = this->declare_parameter<std::vector<double>>(
         "course_stage_lengths", std::vector<double>{});
-    if (stage_names.empty() || stage_names.size() > quad_nav_core::kMaxMissionStages) {
+    if (stage_names.size() > quad_nav_core::kMaxMissionStages || stage_lengths.size() > stage_names.size()) {
         throw std::invalid_argument("course_stages must have 1..16 entries");
     }
 
-    quad_nav_core::MissionCourseConfig mcfg{};
-    mcfg.num_stages = static_cast<int32_t>(stage_names.size());
+    if (!stage_names.empty()) mcfg.num_stages = static_cast<int32_t>(stage_names.size());
     mcfg.odom_timeout_s = odom_timeout_sec_;
     mcfg.ramp_fsm.target_type = quad_nav_core::ObstacleType::kRamp;
     mcfg.stairs_fsm.target_type = quad_nav_core::ObstacleType::kStairs;
     for (std::size_t i = 0; i < stage_names.size(); ++i) {
         auto& sp = mcfg.stages[i];
         sp.obstacle_type = parse_obstacle_type_name(stage_names[i]);
-        if (i < stage_lengths.size() && std::isfinite(stage_lengths[i]) && stage_lengths[i] > 0.2) {
-            sp.nominal_length_m = stage_lengths[i];
-        } else if (sp.obstacle_type == quad_nav_core::ObstacleType::kNarrowBridge) {
+        if (sp.obstacle_type == quad_nav_core::ObstacleType::kNarrowBridge) {
             sp.nominal_length_m = 3.00;
             sp.nominal_width_m = 0.40;
         } else if (sp.obstacle_type == quad_nav_core::ObstacleType::kRamp) {
@@ -156,6 +201,12 @@ MissionManagerNode::MissionManagerNode(const rclcpp::NodeOptions& options)
             sp.nominal_width_m = 0.95;
         } else {
             sp.nominal_length_m = 2.00;
+        }
+        if (i < stage_lengths.size()) {
+            if (!std::isfinite(stage_lengths[i]) || stage_lengths[i] <= 0.0) {
+                throw std::invalid_argument("course_stage_lengths must be finite and positive");
+            }
+            sp.nominal_length_m = stage_lengths[i];
         }
         if (sp.obstacle_type == quad_nav_core::ObstacleType::kHighWall ||
             sp.obstacle_type == quad_nav_core::ObstacleType::kLimitFrame ||
@@ -225,6 +276,10 @@ void MissionManagerNode::on_camera_info(const sensor_msgs::msg::CameraInfo::Shar
     if (st != quad_nav_core::Status::kOk) {
         return;
     }
+    if (intr.width != cam_intrinsics_.width || intr.height != cam_intrinsics_.height ||
+        cam_frame_id_ != msg->header.frame_id) {
+        pending_depth_ = false;
+    }
     cam_intrinsics_ = intr;
     cam_frame_id_ = msg->header.frame_id;
     has_cam_info_ = true;
@@ -238,7 +293,8 @@ void MissionManagerNode::on_depth_image(const sensor_msgs::msg::Image::SharedPtr
     if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
         return;
     }
-    if (last_depth_stamp_ns_ > 0 && stamp_ns <= last_depth_stamp_ns_) {
+    if (std::llabs(stamp_ns - last_imu_stamp_ns_) > 200000000LL ||
+        stamp_ns <= last_depth_stamp_ns_) {
         return;
     }
     if (!cam_frame_id_.empty() && msg->header.frame_id != cam_frame_id_) {
@@ -323,221 +379,35 @@ void MissionManagerNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
     has_imu_ = true;
 }
 
-MissionManagerNode::PendingOdomSample& MissionManagerNode::get_or_create_pending_odom(int64_t stamp_ns) {
-    for (auto& item : pending_odom_buf_) {
-        if (item.stamp_ns == stamp_ns) {
-            return item;
-        }
-    }
-    PendingOdomSample fresh{};
-    fresh.stamp_ns = stamp_ns;
-    pending_odom_buf_.push_back(fresh);
-    while (pending_odom_buf_.size() > kMaxPendingBuf) {
-        pending_odom_buf_.pop_front();
-    }
-    return pending_odom_buf_.back();
-}
-
-void MissionManagerNode::try_commit_paired_odom(int64_t stamp_ns) {
-    for (auto it = pending_odom_buf_.begin(); it != pending_odom_buf_.end(); ++it) {
-        if (it->stamp_ns != stamp_ns) {
-            continue;
-        }
-        if (!it->has_odom || !it->has_status) {
-            return;
-        }
-        const PendingOdomSample pair = *it;
-        pending_odom_buf_.erase(pending_odom_buf_.begin(), it + 1);
-
-        if (!pair.odom_valid || !pair.status_valid) {
-            if (has_odom_) {
-                latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-                latest_odom_.confidence = 0.0;
-                publish_cmd(0.0, 0.0, 0.0);
-            }
-            return;
-        }
-        if (has_odom_ && stamp_ns <= last_odom_stamp_ns_) {
-            return;
-        }
-
-        quad_nav_core::LegOdomState st = pair.odom;
-        const double xy_var = st.pose_cov_6x6[0] + st.pose_cov_6x6[7];
-        if (xy_var > max_pos_var_m2_) {
-            st.health = quad_nav_core::LegOdomHealth::kDegraded;
-            st.confidence = 0.0;
-        } else {
-            st.health = pair.health;
-            st.confidence = pair.confidence;
-        }
-        st.active_stance_legs = pair.stance_legs;
-
-        has_odom_ = true;
-        last_odom_stamp_ns_ = stamp_ns;
-        last_odom_rx_steady_ = std::chrono::steady_clock::now();
-        latest_odom_ = st;
-
-        if (st.health != quad_nav_core::LegOdomHealth::kHealthy) {
-            publish_cmd(0.0, 0.0, 0.0);
-        }
-        return;
-    }
-}
-
 void MissionManagerNode::on_odom_status(const geometry_msgs::msg::Vector3Stamped::SharedPtr msg) {
-    int64_t stamp_ns = 0;
-    if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
-        return;
-    }
-    if (msg->header.frame_id != odom_frame_id_) {
-        return;
-    }
-    if (has_seen_status_stamp_ && stamp_ns <= last_seen_status_stamp_ns_) {
-        return;
-    }
-    has_seen_status_stamp_ = true;
-    last_seen_status_stamp_ns_ = stamp_ns;
-
-    auto& pending = get_or_create_pending_odom(stamp_ns);
-    pending.has_status = true;
-
-    if (!std::isfinite(msg->vector.x) || !std::isfinite(msg->vector.y) || !std::isfinite(msg->vector.z) ||
-        msg->vector.y < 0.0 || msg->vector.y > 1.0) {
-        pending.status_valid = false;
-        if (has_odom_) {
-            latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-            latest_odom_.confidence = 0.0;
-            publish_cmd(0.0, 0.0, 0.0);
-        }
-        return;
-    }
-    const long long iv = std::llround(msg->vector.x);
-    if (iv < 0 || iv > 4 || std::abs(msg->vector.x - static_cast<double>(iv)) > 1e-3) {
-        pending.status_valid = false;
-        if (has_odom_) {
-            latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-            latest_odom_.confidence = 0.0;
-            publish_cmd(0.0, 0.0, 0.0);
-        }
-        return;
-    }
-
-    pending.status_valid = true;
-    pending.health = static_cast<quad_nav_core::LegOdomHealth>(iv);
-    pending.confidence = msg->vector.y;
-    pending.stance_legs = static_cast<int32_t>(std::llround(msg->vector.z));
-
-    if (pending.health != quad_nav_core::LegOdomHealth::kHealthy ||
-        pending.confidence < mgr_.config().min_odom_confidence) {
-        if (has_odom_ && stamp_ns >= last_odom_stamp_ns_) {
-            latest_odom_.health = pending.health;
-            latest_odom_.confidence = pending.confidence;
-            latest_odom_.active_stance_legs = pending.stance_legs;
-        }
-        publish_cmd(0.0, 0.0, 0.0);
-    }
-
-    try_commit_paired_odom(stamp_ns);
+    int64_t ns = 0;
+    if (msg->header.frame_id != odom_frame_id_ || !parse_valid_stamp_ns(msg->header.stamp, ns)) return;
+    handle_odom_event(pairs_.status(ns, *msg, mgr_.config().min_odom_confidence, odom_timeout_sec_, true));
 }
 
 void MissionManagerNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
-    int64_t stamp_ns = 0;
-    if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
-        return;
-    }
-    if (msg->header.frame_id != odom_frame_id_ || msg->child_frame_id != base_frame_id_) {
-        return;
-    }
-    if (has_seen_odom_stamp_ && stamp_ns <= last_seen_odom_stamp_ns_) {
-        return;
-    }
-    has_seen_odom_stamp_ = true;
-    last_seen_odom_stamp_ns_ = stamp_ns;
+    int64_t ns = 0;
+    if (msg->header.frame_id != odom_frame_id_ || msg->child_frame_id != base_frame_id_ ||
+        !parse_valid_stamp_ns(msg->header.stamp, ns)) return;
+    handle_odom_event(pairs_.odom(ns, *msg, max_pos_var_m2_, odom_timeout_sec_));
+}
 
-    auto& pending = get_or_create_pending_odom(stamp_ns);
-    pending.has_odom = true;
-    pending.odom_valid = false;
-
-    const auto& pos = msg->pose.pose.position;
-    const auto& ori = msg->pose.pose.orientation;
-    const auto& lin = msg->twist.twist.linear;
-    const auto& ang = msg->twist.twist.angular;
-    if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
-        !std::isfinite(ori.w) || !std::isfinite(ori.x) || !std::isfinite(ori.y) || !std::isfinite(ori.z) ||
-        !std::isfinite(lin.x) || !std::isfinite(lin.y) || !std::isfinite(lin.z) ||
-        !std::isfinite(ang.x) || !std::isfinite(ang.y) || !std::isfinite(ang.z)) {
-        if (has_odom_) {
-            latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-            latest_odom_.confidence = 0.0;
-            publish_cmd(0.0, 0.0, 0.0);
-        }
+void MissionManagerNode::handle_odom_event(OdomPairBuffer::Event event) {
+    if (event == OdomPairBuffer::Event::kReady) {
+        latest_odom_ = pairs_.state();
+        last_odom_rx_steady_ = pairs_.received();
+        has_odom_ = true;
+        if (latest_odom_.health == quad_nav_core::LegOdomHealth::kHealthy) return;
+    } else if (event == OdomPairBuffer::Event::kWaiting) {
+        if (has_odom_ && pairs_.skewed()) publish_cmd(0.0, 0.0, 0.0);
         return;
+    } else {
+        const bool valid_status = event == OdomPairBuffer::Event::kStopStatus;
+        latest_odom_.health = valid_status ? pairs_.stop_health() : quad_nav_core::LegOdomHealth::kFault;
+        latest_odom_.confidence = valid_status ? pairs_.stop_confidence() : 0.0;
     }
-    const double qn = std::sqrt(ori.w * ori.w + ori.x * ori.x + ori.y * ori.y + ori.z * ori.z);
-    if (!std::isfinite(qn) || qn < 1e-6) {
-        if (has_odom_) {
-            latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-            latest_odom_.confidence = 0.0;
-            publish_cmd(0.0, 0.0, 0.0);
-        }
-        return;
-    }
-    for (double c : msg->pose.covariance) {
-        if (!std::isfinite(c)) {
-            if (has_odom_) {
-                latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-                latest_odom_.confidence = 0.0;
-                publish_cmd(0.0, 0.0, 0.0);
-            }
-            return;
-        }
-    }
-    for (double c : msg->twist.covariance) {
-        if (!std::isfinite(c)) {
-            if (has_odom_) {
-                latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-                latest_odom_.confidence = 0.0;
-                publish_cmd(0.0, 0.0, 0.0);
-            }
-            return;
-        }
-    }
-    if (msg->pose.covariance[0] < 0.0 || msg->pose.covariance[7] < 0.0 ||
-        msg->pose.covariance[14] < 0.0 || msg->pose.covariance[35] < 0.0) {
-        if (has_odom_) {
-            latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-            latest_odom_.confidence = 0.0;
-            publish_cmd(0.0, 0.0, 0.0);
-        }
-        return;
-    }
-
-    const Eigen::Quaterniond q_ob(ori.w / qn, ori.x / qn, ori.y / qn, ori.z / qn);
-    const Eigen::Vector3d v_body(lin.x, lin.y, lin.z);
-    const Eigen::Vector3d v_odom = q_ob.toRotationMatrix() * v_body;
-
-    quad_nav_core::LegOdomState st{};
-    st.sim_time_s = static_cast<double>(stamp_ns) * 1e-9;
-    st.initialized = true;
-    st.pos_odom = {pos.x, pos.y, pos.z};
-    st.quat_odom_body_wxyz = {q_ob.w(), q_ob.x(), q_ob.y(), q_ob.z()};
-    st.vel_body = {v_body.x(), v_body.y(), v_body.z()};
-    st.vel_odom = {v_odom.x(), v_odom.y(), v_odom.z()};
-    st.ang_vel_body = {ang.x, ang.y, ang.z};
-    for (std::size_t i = 0; i < 36; ++i) {
-        st.pose_cov_6x6[i] = msg->pose.covariance[i];
-        st.twist_cov_6x6[i] = msg->twist.covariance[i];
-    }
-
-    pending.odom_valid = true;
-    pending.odom = st;
-    try_commit_paired_odom(stamp_ns);
-
-    if (has_odom_ && (stamp_ns - last_odom_stamp_ns_) > 45000000LL) {
-        latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-        latest_odom_.confidence = 0.0;
-        publish_cmd(0.0, 0.0, 0.0);
-    }
+    pending_depth_ = false;
+    publish_cmd(0.0, 0.0, 0.0);
 }
 
 void MissionManagerNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr msg) {
@@ -582,34 +452,36 @@ void MissionManagerNode::on_joint_states(const sensor_msgs::msg::JointState::Sha
 }
 
 void MissionManagerNode::on_action_feedback(const std_msgs::msg::String::SharedPtr msg) {
-    // Lightweight strict boolean JSON key extractor (no external JSON dependency required)
-    const std::string& s = msg->data;
-    auto parse_bool_field = [&](const char* key) -> bool {
-        const std::string pat = std::string("\"") + key + "\"";
-        const auto pos = s.find(pat);
-        if (pos == std::string::npos) return false;
-        const auto colon = s.find(':', pos + pat.size());
-        if (colon == std::string::npos) return false;
-        const auto next_true = s.find("true", colon + 1);
-        const auto next_false = s.find("false", colon + 1);
-        const auto next_comma = s.find_first_of(",}", colon + 1);
-        if (next_true != std::string::npos &&
-            (next_comma == std::string::npos || next_true < next_comma) &&
-            (next_false == std::string::npos || next_true < next_false)) {
-            return true;
+    const auto& req = mgr_.active_action_request();
+    if (!req.valid || !req.trigger_ready) return;
+    const auto data = nlohmann::json::parse(msg->data, nullptr, false);
+    if (!data.is_object()) return;
+    // Untagged legacy feedback is unambiguous only on courses with one action gate.
+    if (data.contains("stage_index")) {
+        if (!data["stage_index"].is_number_integer() || data["stage_index"] != req.stage_index) return;
+    } else {
+        int gates = 0;
+        const auto& cfg = mgr_.config();
+        for (int i = 0; i < cfg.num_stages; ++i) {
+            if (!cfg.stages[i].capability_enabled) ++gates;
         }
-        return false;
-    };
+        if (gates > 1) return;
+    }
+    for (const char* key : {"active", "completed", "failed", "suppress_airborne_estop"}) {
+        if (data.contains(key) && !data[key].is_boolean()) return;
+    }
     quad_nav_core::ActionFeedback fb{};
-    fb.active = parse_bool_field("active");
-    fb.completed = parse_bool_field("completed");
-    fb.failed = parse_bool_field("failed");
-    fb.suppress_airborne_estop = parse_bool_field("suppress_airborne_estop");
+    fb.active = data.value("active", false);
+    fb.completed = data.value("completed", false);
+    fb.failed = data.value("failed", false);
+    fb.suppress_airborne_estop = data.value("suppress_airborne_estop", false) &&
+        req.action_gate == quad_nav_core::ActionGateLabel::kActionJump;
     mgr_.set_action_feedback(fb);
 }
 
 void MissionManagerNode::on_timer() {
-    if (!has_odom_ || !has_joints_) {
+    if (!has_odom_ || !has_joints_ ||
+        (pairs_.skewed() && latest_odom_.health == quad_nav_core::LegOdomHealth::kHealthy)) {
         publish_cmd(0.0, 0.0, 0.0);
         return;
     }
@@ -621,16 +493,21 @@ void MissionManagerNode::on_timer() {
         return;
     }
 
+    // Never count a second wall timer tick as a new capture. Slow camera
+    // processing must not advance settle counters, ALIGN or the blind budget.
     const double cand_t = latest_odom_.sim_time_s;
-    if (cand_t > mission_sim_time_s_ + 1e-6) {
-        mission_sim_time_s_ = cand_t;
-    } else {
-        mission_sim_time_s_ += control_dt_s_;
+    if (cand_t <= mission_sim_time_s_ && odom_age_s <= odom_timeout_sec_ &&
+        latest_odom_.health == quad_nav_core::LegOdomHealth::kHealthy) {
+        publish_cmd(last_cmd_[0], last_cmd_[1], last_cmd_[2]);
+        return;
     }
+    // A fault can arrive without a new pose. Deliver the stop to the FSM too.
+    mission_sim_time_s_ = std::max(cand_t, mission_sim_time_s_ + 1e-6);
 
     quad_nav_core::DepthFrameView dv{};
     const quad_nav_core::DepthFrameView* dv_ptr = nullptr;
     const std::array<double, 4>* imu_ptr = nullptr;
+    if (pending_depth_ && !pairs_.valid_capture(last_depth_stamp_ns_)) pending_depth_ = false;
     if (pending_depth_ && has_cam_info_) {
         dv.sim_time_s = pending_depth_time_s_;
         dv.step_index = depth_frame_counter_;
@@ -647,7 +524,7 @@ void MissionManagerNode::on_timer() {
     const auto st = mgr_.step(
         mission_sim_time_s_, latest_odom_, odom_age_s, latest_q_, dv_ptr, imu_ptr, out);
 
-    if (st != quad_nav_core::Status::kOk ||
+    if (st != quad_nav_core::Status::kOk || latest_odom_.health != quad_nav_core::LegOdomHealth::kHealthy ||
         !std::isfinite(out.vx_cmd) || !std::isfinite(out.vy_cmd) || !std::isfinite(out.wz_cmd)) {
         publish_cmd(0.0, 0.0, 0.0);
     } else {
@@ -659,6 +536,7 @@ void MissionManagerNode::on_timer() {
 }
 
 void MissionManagerNode::publish_cmd(double vx, double vy, double wz) {
+    last_cmd_ = {vx, vy, wz};
     geometry_msgs::msg::TwistStamped msg;
     msg.header.stamp = this->get_clock()->now();
     msg.header.frame_id = base_frame_id_;

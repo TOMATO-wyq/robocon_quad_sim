@@ -128,7 +128,8 @@ Status validate_mission_course_config(const MissionCourseConfig& cfg) noexcept {
         !std::isfinite(cfg.max_tilt_stop_rad) || !std::isfinite(cfg.transition_turn_speed_rad_s)) {
         return Status::kNonFiniteValue;
     }
-    if (cfg.odom_timeout_s <= 0.0 || cfg.max_tilt_stop_rad <= 0.1 || cfg.transition_turn_speed_rad_s <= 0.05) {
+    if (cfg.min_odom_confidence < 0.0 || cfg.min_odom_confidence > 1.0 ||
+        cfg.odom_timeout_s <= 0.0 || cfg.max_tilt_stop_rad <= 0.1 || cfg.transition_turn_speed_rad_s <= 0.05) {
         return Status::kInvalidArgument;
     }
     for (int32_t i = 0; i < cfg.num_stages; ++i) {
@@ -210,6 +211,17 @@ Status MissionManager::configure(const MissionCourseConfig& cfg) noexcept {
     return Status::kOk;
 }
 
+void MissionManager::set_action_feedback(const ActionFeedback& fb) noexcept {
+    // An external controller may explicitly own airborne motion (ABI v8).
+    // Only a ready request can consume a terminal result. Failure wins a conflict.
+    if ((fb.completed || fb.failed) &&
+        (mission_state_ != MissionState::kCapabilityHold || !action_request_.trigger_ready)) return;
+    action_feedback_ = fb;
+    if (fb.failed) action_feedback_.completed = false;
+    action_feedback_.suppress_airborne_estop = fb.active && !fb.failed && !fb.completed &&
+        fb.suppress_airborne_estop;
+}
+
 void MissionManager::reset() noexcept {
     mission_state_ = MissionState::kIdle;
     active_skill_state_ = BridgeFsmState::kSearch;
@@ -246,6 +258,7 @@ void MissionManager::reset() noexcept {
     ext_align_tracker_.reset();
     has_ext_align_path_ = false;
     ext_align_settle_ticks_ = 0;
+    last_settle_stamp_s_ = -1.0;
     action_request_ = ActionRequest{};
     action_feedback_ = ActionFeedback{};
 
@@ -465,7 +478,11 @@ void MissionManager::activate_current_stage(double sim_time_s, const LegOdomStat
         mission_state_ = MissionState::kMissionComplete;
         return;
     }
-    // Release ALL previous stage relative coordinates while preserving continuous odom buffer!
+    // Do not transfer a previous stage's depth, votes or locks to the next stage.
+    stage_start_stamp_s_ = odom.sim_time_s;
+    has_shared_grid_ = false;
+    bridge_track_.reset();
+    bridge_track_.push_odom(make_relative_cov_odom(odom));
     bridge_det_.reset();
     bridge_fsm_.reset();
     pole_det_.reset();
@@ -520,6 +537,7 @@ void MissionManager::activate_current_stage(double sim_time_s, const LegOdomStat
     ext_vote_window_.clear();
     has_ext_align_path_ = false;
     ext_align_settle_ticks_ = 0;
+    last_settle_stamp_s_ = -1.0;
     action_request_ = ActionRequest{};
     action_feedback_ = ActionFeedback{};
 
@@ -553,6 +571,12 @@ void MissionManager::finish_current_stage(double sim_time_s, const LegOdomState&
     log.clear_time_s = sim_time_s;
     log.failure_attribution = MissionFailureAttribution::kNone;
     ++completed_stages_;
+    action_feedback_ = ActionFeedback{};
+    action_request_ = ActionRequest{};
+    hold_reason_ = BridgeHoldReason::kNone;
+    failure_attr_ = MissionFailureAttribution::kNone;
+    action_gate_ = ActionGateLabel::kPassableWalk;
+    active_target_locked_ = false;
 
     const auto& prev_spec = cfg_.stages[static_cast<std::size_t>(stage_index_)];
     const double turn_deg = (std::abs(prev_spec.transition_hint.transit_turn_deg) > 1e-3)
@@ -582,6 +606,8 @@ void MissionManager::enter_safety_hold(
     BridgeHoldReason reason,
     MissionFailureAttribution attr,
     MissionOutput& out) noexcept {
+    action_feedback_ = ActionFeedback{};
+    action_request_ = ActionRequest{};
     mission_state_ = MissionState::kSafetyHold;
     active_skill_state_ = BridgeFsmState::kHold;
     hold_reason_ = reason;
@@ -643,7 +669,18 @@ Status MissionManager::step(
         populate_output(sim_time_s, odom_state, out);
         return Status::kNonFiniteValue;
     }
-    if (odom_state.confidence < 0.0 || odom_state.confidence > 1.0) {
+    const auto finite = [](const auto& a) {
+        return std::all_of(a.begin(), a.end(), [](double x) { return std::isfinite(x); });
+    };
+    if (!std::isfinite(odom_state.sim_time_s) || !finite(odom_state.pos_odom) ||
+        !finite(odom_state.quat_odom_body_wxyz) || !finite(odom_state.vel_body) ||
+        !finite(odom_state.vel_odom) || !finite(odom_state.ang_vel_body) ||
+        !finite(odom_state.pose_cov_6x6) || !finite(odom_state.twist_cov_6x6)) {
+        enter_safety_hold(BridgeHoldReason::kInvalidInput, MissionFailureAttribution::kOdomDrift, out);
+        return Status::kNonFiniteValue;
+    }
+    if (odom_age_s < 0.0 || odom_state.confidence < 0.0 || odom_state.confidence > 1.0 ||
+        odom_state.active_stance_legs < 0 || odom_state.active_stance_legs > 4) {
         enter_safety_hold(BridgeHoldReason::kInvalidInput, MissionFailureAttribution::kOdomDrift, out);
         populate_output(sim_time_s, odom_state, out);
         return Status::kInvalidArgument;
@@ -663,7 +700,9 @@ Status MissionManager::step(
 
     // Immediate fault / timeout e-stop; honor suppress_airborne_estop during external jump execution!
     if (!odom_state.initialized ||
+        odom_state.health == LegOdomHealth::kUninitialized ||
         odom_state.health == LegOdomHealth::kFault ||
+        (odom_state.health != LegOdomHealth::kAirborne && odom_state.confidence < cfg_.min_odom_confidence) ||
         odom_age_s > cfg_.odom_timeout_s) {
         const auto reason = (odom_age_s > cfg_.odom_timeout_s)
             ? BridgeHoldReason::kOdomTimeout
@@ -697,8 +736,7 @@ Status MissionManager::step(
         return Status::kOk;
     }
 
-    if (quat_to_tilt(odom_state.quat_odom_body_wxyz) > cfg_.max_tilt_stop_rad &&
-        !action_feedback_.suppress_airborne_estop) {
+    if (quat_to_tilt(odom_state.quat_odom_body_wxyz) > cfg_.max_tilt_stop_rad) {
         enter_safety_hold(BridgeHoldReason::kTiltExceeded, MissionFailureAttribution::kGaitFail, out);
         populate_output(sim_time_s, odom_state, out);
         return Status::kOk;
@@ -769,17 +807,21 @@ Status MissionManager::step(
     }
 
     // Carbon P2: Single-pass shared per-frame depth projection + support plane segmentation (25 Hz)
-    const bool has_depth = (depth_frame_opt != nullptr && imu_quat_wxyz_opt != nullptr);
+    bool has_depth = depth_frame_opt && imu_quat_wxyz_opt &&
+        depth_frame_opt->sim_time_s > last_shared_depth_time_s_ + 1e-9 &&
+        depth_frame_opt->sim_time_s >= stage_start_stamp_s_ &&
+        depth_frame_opt->sim_time_s <= odom_state.sim_time_s + 1e-9 &&
+        odom_state.sim_time_s - depth_frame_opt->sim_time_s <= cfg_.bridge_track.max_odom_age_s;
     bool new_shared_grid = false;
     LegOdomState odom_at_capture = odom_state;
     if (has_depth) {
         // Interpolate T_OB(t_capture) from 50 Hz OdomHistoryBuffer to absorb 40-100ms vision latency!
         LegOdomState interp{};
         if (bridge_track_.interpolate_odom(depth_frame_opt->sim_time_s, interp) == Status::kOk &&
-            interp.initialized) {
+            interp.initialized && interp.health != LegOdomHealth::kFault &&
+            interp.health != LegOdomHealth::kAirborne && interp.health != LegOdomHealth::kUninitialized &&
+            interp.confidence >= cfg_.min_odom_confidence) {
             odom_at_capture = interp;
-        }
-        if (std::abs(depth_frame_opt->sim_time_s - last_shared_depth_time_s_) > 1e-9) {
             if (build_projected_ray_grid(
                     *depth_frame_opt, *imu_quat_wxyz_opt, cfg_.bridge_detector.support, shared_grid_) == Status::kOk &&
                 segment_support_surfaces(shared_grid_, cfg_.bridge_detector.support, shared_seg_) == Status::kOk) {
@@ -787,8 +829,11 @@ Status MissionManager::step(
                 new_shared_grid = true;
                 last_shared_depth_time_s_ = depth_frame_opt->sim_time_s;
             }
+        } else {
+            has_depth = false;
         }
     }
+    if (odom_state.sim_time_s - last_shared_depth_time_s_ > cfg_.odom_timeout_s) has_shared_grid_ = false;
 
     // Relative-covariance odom state for REP-105 continuous odom clearance gates
     const LegOdomState rel_odom = make_relative_cov_odom(odom_state);
@@ -812,8 +857,8 @@ Status MissionManager::step(
 
     // Cliff-safe check when searching on elevated platforms (e.g. max_safe_advance_m <= 0.30 m)
     if (active_skill_state_ == BridgeFsmState::kSearch && !active_target_locked_ &&
-        spec.transition_hint.max_safe_advance_m <= 0.35 && has_shared_grid_) {
-        cliff_guard_active_ = !is_cliff_safe_ahead(shared_grid_);
+        spec.transition_hint.max_safe_advance_m <= 0.35) {
+        cliff_guard_active_ = !has_shared_grid_ || !is_cliff_safe_ahead(shared_grid_);
     } else {
         cliff_guard_active_ = false;
     }
@@ -852,6 +897,25 @@ Status MissionManager::step(
                         *depth_frame_opt, *imu_quat_wxyz_opt,
                         spec.nominal_width_m, cfg_.bridge_detector.nominal_height_m,
                         exp_yaw_bg, -y_h, deck_obs) == Status::kOk) {
+                    // BridgeSkillFSM consumes observations in the *current* gravity
+                    // frame. Carry both the signed centreline and the exit across
+                    // the capture delay before applying any lateral/length update.
+                    if (deck_obs.deck_visible && odom_at_capture.sim_time_s != odom_state.sim_time_s) {
+                        const double a = quat_to_yaw(odom_at_capture.quat_odom_body_wxyz);
+                        const double b = quat_to_yaw(odom_state.quat_odom_body_wxyz);
+                        const double axis = a + deck_obs.deck_yaw_bg_rad;
+                        const double dx = odom_at_capture.pos_odom[0] - odom_state.pos_odom[0];
+                        const double dy = odom_at_capture.pos_odom[1] - odom_state.pos_odom[1];
+                        deck_obs.lateral_center_bg_m += -std::sin(axis) * dx + std::cos(axis) * dy;
+                        deck_obs.deck_yaw_bg_rad = wrap_angle(axis - b);
+                        if (deck_obs.exit_edge_visible) {
+                            const auto e = deck_obs.exit_pos_bg;
+                            deck_obs.exit_pos_bg = {
+                                std::cos(b)*dx + std::sin(b)*dy + std::cos(a-b)*e[0] - std::sin(a-b)*e[1],
+                               -std::sin(b)*dx + std::cos(b)*dy + std::sin(a-b)*e[0] + std::cos(a-b)*e[1],
+                                odom_at_capture.pos_odom[2] - odom_state.pos_odom[2] + e[2]};
+                        }
+                    }
                     obs_ptr = &deck_obs;
                     vis_valid = deck_obs.valid_frame;
                 }
@@ -1073,12 +1137,17 @@ Status MissionManager::step(
             const bool pose_aligned =
                 (std::abs(x_err) <= 0.06 && std::abs(y_err) <= 0.025 && std::abs(yaw_err) <= 2.5 * (kPi / 180.0));
 
+            if (!pose_aligned) ext_align_settle_ticks_ = 0;
             if (pose_aligned || !has_ext_align_path_) {
                 out.vx_cmd = 0.0;
                 out.vy_cmd = 0.0;
                 out.wz_cmd = (std::abs(yaw_err) > 0.03) ? std::clamp(-1.4 * yaw_err, -0.45, 0.45) : 0.0;
-                if (spd <= 0.06 && std::abs(yaw_err) <= 0.045) {
-                    ++ext_align_settle_ticks_;
+                if (pose_aligned && spd <= 0.06) {
+                    // Repeated timer callbacks on the same odometry are not settling evidence.
+                    if (odom_state.sim_time_s > last_settle_stamp_s_) {
+                        ++ext_align_settle_ticks_;
+                        last_settle_stamp_s_ = odom_state.sim_time_s;
+                    }
                 } else {
                     ext_align_settle_ticks_ = 0;
                 }
@@ -1107,6 +1176,9 @@ Status MissionManager::step(
 
         // Searching & locking extended obstacle with 3-of-5 spatial consistency window
         if (new_shared_grid) {
+            // Count every new frame in the five-frame window, including rejections.
+            ext_vote_window_.emplace_back();
+            while (ext_vote_window_.size() > 5) ext_vote_window_.pop_front();
             ExtObstacleDetectionResult edet{};
             if (ext_det_.detect_from_grid(
                     spec.obstacle_type, last_shared_depth_time_s_, shared_grid_, shared_seg_, edet) == Status::kOk &&
@@ -1120,13 +1192,13 @@ Status MissionManager::step(
                 const double tz_o = odom_at_capture.pos_odom[2] + edet.trigger_bg[2];
                 const double tyaw_o = wrap_angle(yaw_cap + edet.axis_yaw_bg);
 
-                ext_vote_window_.push_back(ExtLockVote{tx_o, ty_o, tz_o, tyaw_o});
-                while (ext_vote_window_.size() > 5) ext_vote_window_.pop_front();
+                ext_vote_window_.back() = ExtLockVote{true, tx_o, ty_o, tz_o, tyaw_o};
 
                 // Count spatially consistent votes in the 5-frame window (pos <= 0.12m, yaw <= 10 deg)
                 int32_t consistent = 0;
                 double sx = 0.0, sy_s = 0.0, sz = 0.0;
                 for (const auto& v : ext_vote_window_) {
+                    if (!v.valid) continue;
                     const double dp = std::hypot(v.x - tx_o, v.y - ty_o);
                     const double dy = std::abs(wrap_angle(v.yaw - tyaw_o)) * (180.0 / kPi);
                     if (dp <= 0.12 && dy <= 10.0) {
@@ -1181,7 +1253,9 @@ Status MissionManager::step(
                     mission_state_ = MissionState::kPreStageAlign;
                     active_skill_state_ = BridgeFsmState::kAlign;
                     ext_align_settle_ticks_ = 0;
-                    build_ext_pre_stage_align_path(odom_state);
+                    if (!build_ext_pre_stage_align_path(odom_state)) {
+                        enter_safety_hold(BridgeHoldReason::kInvalidInput, MissionFailureAttribution::kTrackerSat, out);
+                    }
                     populate_output(sim_time_s, odom_state, out);
                     return Status::kOk;
                 }
@@ -1211,7 +1285,7 @@ Status MissionManager::step(
         } else {
             if (moved >= spec.transition_hint.max_safe_advance_m) {
                 enter_safety_hold(BridgeHoldReason::kUnexpectedEarlyVisionLoss, MissionFailureAttribution::kVisionFail, out);
-            } else if (has_shared_grid_ && !is_cliff_safe_ahead(shared_grid_)) {
+            } else if (!has_shared_grid_ || !is_cliff_safe_ahead(shared_grid_)) {
                 cliff_guard_active_ = true;
                 out.vx_cmd = 0.0; out.vy_cmd = 0.0; out.wz_cmd = 0.0;
             } else {

@@ -659,3 +659,31 @@ def test_stage5_carbon_pre_acceptance_regressions() -> None:
                      has_new_vision_frame=True, vision_frame_valid=True, deck_obs=bad_obs)
     finally:
         fsm.close()
+
+
+def test_far_edge_requires_consistent_votes_before_changing_active_path():
+    from quad_nav import BridgeDeckAheadObs
+
+    cfg = BridgeFsmConfig.from_yaml(FSM_YAML, tracker_yaml_path=TRACKER_YAML)
+    fsm = CppBridgeSkillFSM(cfg)
+    try:
+        track = _make_locked_track(1., 1.30, 0., length_known=False)
+        for t in (1., 1.02):
+            out = fsm.step(sim_time_s=t, odom_state=_make_odom(t, .88, 0.), q_joints=STAND_Q,
+                           track=track, has_new_vision_frame=True, vision_frame_valid=True)
+        assert out.state == BridgeFsmState.CROSS and not out.exit_locked
+        # The first, spurious 1.3 m edge must not shorten the 3 m path or
+        # prevent two consistent measurements of the real 2.8 m edge locking.
+        for i, x in enumerate((.80, 2.30, 2.30)):
+            t = 1.04 + i * .04
+            obs = BridgeDeckAheadObs(
+                sim_time_s=t, valid_frame=True, valid_depth_ratio=.9, deck_visible=True,
+                lateral_center_bg_m=0., deck_yaw_bg_rad=0., measured_width_m=.40,
+                deck_x_min_bg_m=.5, deck_x_max_bg_m=x, exit_edge_visible=True,
+                exit_pos_bg=np.array([x, 0., -.30]), confidence=.9)
+            out = fsm.step(sim_time_s=t, odom_state=_make_odom(t, 1.80, 0.), q_joints=STAND_Q,
+                           has_new_vision_frame=True, vision_frame_valid=True, deck_obs=obs)
+            assert out.exit_locked == (i == 2)
+            assert out.bridge_length_m == pytest.approx(2.80 if i == 2 else 3.)
+    finally:
+        fsm.close()

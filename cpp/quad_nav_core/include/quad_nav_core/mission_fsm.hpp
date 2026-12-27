@@ -184,7 +184,7 @@ public:
     bool has_active_path() const noexcept;
     const MissionStageLog& stage_log(int32_t index) const noexcept;
     const ActionRequest& active_action_request() const noexcept { return action_request_; }
-    void set_action_feedback(const ActionFeedback& fb) noexcept { action_feedback_ = fb; }
+    void set_action_feedback(const ActionFeedback& fb) noexcept;
 
     // Advance MissionManager by one 50 Hz control tick using strictly whitelisted sensors.
     Status step(
@@ -207,6 +207,7 @@ private:
     };
 
     struct ExtLockVote {
+        bool valid = false;
         double x = 0.0;
         double y = 0.0;
         double z = 0.0;
@@ -250,6 +251,7 @@ private:
     ProjectedRayGrid shared_grid_{};
     SupportSegmentationResult shared_seg_{};
     bool has_shared_grid_ = false;
+    double stage_start_stamp_s_ = 0.0;
     double last_shared_depth_time_s_ = -1.0;
 
     // Single-source C++17 detectors and skill FSMs
@@ -272,6 +274,7 @@ private:
     Path2D ext_align_path_{};
     bool has_ext_align_path_ = false;
     int32_t ext_align_settle_ticks_ = 0;
+    double last_settle_stamp_s_ = -1.0;
     ActionRequest action_request_{};
     ActionFeedback action_feedback_{};
 

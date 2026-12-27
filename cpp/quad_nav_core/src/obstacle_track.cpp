@@ -210,7 +210,7 @@ Status ObstacleTrackBank::interpolate_odom(double t_capture_s, LegOdomState& out
         odom_buffer_.end(),
         t_capture_s,
         [](const LegOdomState& s, double t) { return s.sim_time_s < t; });
-    if (it == odom_buffer_.begin()) {
+    if (it == odom_buffer_.begin() || it->sim_time_s == t_capture_s) {
         out_state = *it;
         return Status::kOk;
     }

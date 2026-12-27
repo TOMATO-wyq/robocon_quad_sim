@@ -377,6 +377,14 @@ Status RampStairsSkillFSM::step(
         out.vy_cmd = tout.vy_cmd;
         out.wz_cmd = tout.wz_cmd;
 
+        // Brake on the top landing before the trailing feet pass its edge.
+        // Waiting for rear-foot clearance at climbing speed can overshoot a short platform.
+        if (locked_type_ == ObstacleType::kStairs && !locked_descending_) {
+            double along = 0.0, lateral = 0.0;
+            project_into_h(rx, ry, along, lateral);
+            if (along >= obstacle_length_m_) out.vx_cmd = std::min(out.vx_cmd, 0.22);
+        }
+
         if (last_rear_foot_past_exit_ >= cfg_.rear_foot_clear_margin_m || tout.reached) {
             state_ = BridgeFsmState::kVerify;
             verify_settled_ticks_ = 0;
@@ -387,7 +395,16 @@ Status RampStairsSkillFSM::step(
 
     if (state_ == BridgeFsmState::kVerify) {
         last_rear_foot_past_exit_ = compute_rear_foot_past_exit(odom_state, q_joints);
-        if (last_rear_foot_past_exit_ < cfg_.rear_foot_clear_margin_m) {
+        // Leg odometry can overestimate progress while the feet slip
+        // uphill. Require a level landing as well as the FK exit crossing.
+        const bool climbing = locked_type_ == ObstacleType::kRamp && !locked_descending_;
+        const double landing_tilt = std::min(cfg_.verify_max_tilt_rad, std::abs(locked_slope_deg_) * kPi / 720.0);
+        const bool still_on_incline = climbing && tilt > landing_tilt;
+        if (still_on_incline && last_rear_foot_past_exit_ > cfg_.exit_clear_extra_m) {
+            enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+            return Status::kOk;
+        }
+        if (last_rear_foot_past_exit_ < cfg_.rear_foot_clear_margin_m || still_on_incline) {
             // Gently advance until rear feet genuinely clear exit line
             out.vx_cmd = 0.22;
             out.vy_cmd = 0.0;

@@ -19,6 +19,9 @@ find_package(nav_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(nlohmann_json REQUIRED)
+find_package(yaml-cpp REQUIRED)
+find_package(ament_index_cpp REQUIRED)
 
 # Directly reuse the single-source-of-truth pure C++17 core library (zero code duplication)
 get_filename_component(QUAD_NAV_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../cpp/quad_nav_core" ABSOLUTE)
@@ -127,7 +130,7 @@ target_include_directories(bridge_fsm_node PUBLIC
 )
 
 target_link_libraries(bridge_fsm_node
-  quad_nav_core
+  nlohmann_json::nlohmann_json quad_nav_core
 )
 
 ament_target_dependencies(bridge_fsm_node
@@ -150,11 +153,11 @@ target_include_directories(mission_manager_node PUBLIC
 )
 
 target_link_libraries(mission_manager_node
-  quad_nav_core
+  nlohmann_json::nlohmann_json yaml-cpp quad_nav_core
 )
 
 ament_target_dependencies(mission_manager_node
-  rclcpp
+  ament_index_cpp rclcpp
   sensor_msgs
   geometry_msgs
   nav_msgs
@@ -164,6 +167,10 @@ ament_target_dependencies(mission_manager_node
 
 install(TARGETS depth_pointcloud_node leg_odom_node path_tracker_node bridge_detector_node bridge_fsm_node mission_manager_node
   DESTINATION lib/${PROJECT_NAME}
+)
+
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../../configs/course.yaml"
+  DESTINATION share/${PROJECT_NAME}/configs
 )
 
 install(DIRECTORY launch rviz

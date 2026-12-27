@@ -246,11 +246,12 @@ def _capture_settled_frame(
 def inspect_all_obstacles(
     selected_names: list[str] | None = None,
     out_dir: Path = OUT_DIR,
+    policy: Path | None = None,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     cam_cfg = CameraConfig.from_yaml(CAMERA_YAML)
     runner = MuJoCoSim2SimRunner(
-        onnx_path=POLICY_ONNX,
+        onnx_path=policy or POLICY_ONNX,
         scene="robocon2027",
         camera_cfg=cam_cfg,
     )
@@ -473,13 +474,12 @@ def inspect_all_obstacles(
             transform=ax.transAxes, color="#cbd5e1", fontsize=8.5, ha="left", va="top",
         )
 
-    neg_ok = all(
-        v.get("rejected", v.get("rejected_as_ramp", False)) for v in negatives.values()
-    )
-    obs_ok = all(r["passed"] for r in results)
+    rejected_count = sum(bool(v.get("rejected", v.get("rejected_as_ramp", False))) for v in negatives.values())
+    neg_ok = rejected_count == len(negatives) == 4
+    obs_ok = bool(results) and all(r["passed"] for r in results)
     fig.suptitle(
         f"ROBOCON 2027 All-Obstacle TP Inspection ({sum(r['passed'] for r in results)}/{len(results)} PASS | "
-        f"4/4 Cross-Confusion Negatives Rejected: {'OK' if neg_ok else 'FAIL'})",
+        f"{rejected_count}/{len(negatives)} Cross-Confusion Negatives Rejected: {'OK' if neg_ok else 'FAIL'})",
         color="#f8fafc", fontsize=14, fontweight="bold", y=0.992,
     )
     plt.tight_layout(rect=[0.0, 0.01, 1.0, 0.965])
@@ -488,6 +488,8 @@ def inspect_all_obstacles(
     plt.close(fig)
 
     report = {
+        "policy": str(policy or POLICY_ONNX),
+        "rejected_count": rejected_count,
         "obstacles": results,
         "negatives": negatives,
         "all_obstacles_passed": obs_ok,

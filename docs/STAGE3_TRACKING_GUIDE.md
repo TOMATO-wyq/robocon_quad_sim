@@ -55,6 +55,9 @@ bash scripts/build_ros2_ws.sh
 ```
 
 ### 4.3 运行 ROS 2 Humble 阶段 3 跟踪节点自环回、故障拦截与超时急停验收
+
+`/quad_nav/odom` 和 `/quad_nav/odom_status`（`geometry_msgs/Vector3Stamped`）必须具有相同的非零时间戳和 `odom` 坐标系。状态向量给出健康枚举、置信度和 0–4 的整数支撑腿数。任一路发生有效故障时立即输出零速，故障戳及之前的配对不能恢复运动。新鲜度从首个消息实际到达时计算，默认超时 150 ms，单边更新也无法续期。两路重新形成新鲜健康配对后才允许跟踪。相关乱序和超时测试见 `scripts/verify_ros2_timing.py`。
+
 ```bash
 unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_PYTHON_EXE
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

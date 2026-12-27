@@ -295,6 +295,7 @@ class Stage6Verifier(Node):
         self,
         *,
         active: bool = False,
+        stage_index: int,
         completed: bool = False,
         failed: bool = False,
         suppress_airborne_estop: bool = False,
@@ -302,6 +303,7 @@ class Stage6Verifier(Node):
         msg = String()
         msg.data = json.dumps(
             {
+                "stage_index": stage_index,
                 "active": active,
                 "completed": completed,
                 "failed": failed,
@@ -349,6 +351,7 @@ def _run_multistage_and_capability_gate() -> dict:
         cap_hold_state: dict | None = None
         mission_complete_after_fb = False
         fb_sent = False
+        held_ticks = 0
 
         for k in range(720):
             t_sim += 0.02
@@ -373,12 +376,18 @@ def _run_multistage_and_capability_gate() -> dict:
                 st = node.states[-1]
                 seen_stage_indices.add(int(st["active_stage_index"]))
                 seen_mission_states.add(str(st["mission_state"]))
-                if st["mission_state"] == "CAPABILITY_HOLD" and cap_hold_state is None:
+                if st["mission_state"] == "CAPABILITY_HOLD":
                     cap_hold_state = st
-                    if not fb_sent:
-                        # Send external ActionFeedback completed=true to verify bidirectional completion!
-                        node.publish_action_feedback(active=False, completed=True, suppress_airborne_estop=False)
+                    held_ticks += 1
+                    if held_ticks == 1:
+                        node.publish_action_feedback(stage_index=0, completed=True)
+                    elif held_ticks == 4:
+                        node.action_fb_pub.publish(String(data='{"stage_index":1,"completed":"true"}'))
+                    elif held_ticks == 8:
+                        node.publish_action_feedback(stage_index=1, completed=True)
                         fb_sent = True
+                if not fb_sent:
+                    assert st["mission_state"] != "MISSION_COMPLETE", "stale or malformed action feedback"
                 if fb_sent and st["mission_state"] == "MISSION_COMPLETE":
                     mission_complete_after_fb = True
                     break
@@ -412,6 +421,7 @@ def _run_multistage_and_capability_gate() -> dict:
             "action_gate": cap_hold_state["action_gate"],
             "action_req_count": len(node.action_reqs),
             "mission_complete_after_fb": mission_complete_after_fb,
+            "rejected_invalid_feedback": held_ticks >= 8,
             "marker_ns": sorted(marker_ns),
         }
     finally:
@@ -455,7 +465,8 @@ def _run_airborne_estop_and_3node_tf() -> dict:
                 break
 
         assert p_pc.poll() is None and p_odom.poll() is None and p_mgr.poll() is None, "3 节点之一意外退出"
-        assert hold_seen, "悬空失支撑未触发 SAFETY_HOLD 急停"
+        assert hold_seen and k >= 40, "悬空失支撑未触发 SAFETY_HOLD 急停或提前 HOLD"
+        assert node.states[0]["num_stages"] == 6 and node.states[0]["active_obstacle_type"] == "stairs"
         last_c = node.cmds[-1].twist
         assert abs(last_c.linear.x) < 1e-9 and abs(last_c.linear.y) < 1e-9 and abs(last_c.angular.z) < 1e-9
         # Verify single-parent TF tree: odom -> base_link -> base_gravity

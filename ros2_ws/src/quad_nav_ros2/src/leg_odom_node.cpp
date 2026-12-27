@@ -108,21 +108,11 @@ void LegOdomNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
             "Ignoring non-monotonic or duplicate IMU timestamp.");
         return;
     }
-    has_last_imu_ = true;
-    last_imu_stamp_ns_ = stamp_ns;
-
-    auto purge_stale_joints = [&]() {
-        while (!joint_buffer_.empty() && joint_buffer_.front().stamp_ns < stamp_ns - max_sync_diff_ns_) {
-            joint_buffer_.pop_front();
-        }
-    };
-
     if (!valid_cov3x3(msg->angular_velocity_covariance)) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000,
             "Ignoring IMU with invalid angular_velocity_covariance (cov[0]=%.2f).",
             msg->angular_velocity_covariance[0]);
-        purge_stale_joints();
         return;
     }
     if (!valid_cov3x3(msg->linear_acceleration_covariance)) {
@@ -130,7 +120,6 @@ void LegOdomNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
             this->get_logger(), *this->get_clock(), 1000,
             "Ignoring IMU with invalid linear_acceleration_covariance (cov[0]=%.2f).",
             msg->linear_acceleration_covariance[0]);
-        purge_stale_joints();
         return;
     }
 
@@ -143,11 +132,13 @@ void LegOdomNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
             RCLCPP_WARN_THROTTLE(
                 this->get_logger(), *this->get_clock(), 1000,
                 "Ignoring IMU with non-finite gyro or acceleration values.");
-            purge_stale_joints();
             return;
         }
     }
 
+    // Rejected samples must not advance the stream clock or evict a valid peer.
+    has_last_imu_ = true;
+    last_imu_stamp_ns_ = stamp_ns;
     StampedImu item{};
     item.stamp_ns = stamp_ns;
     item.stamp_msg = msg->header.stamp;
@@ -177,15 +168,6 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
             "Ignoring non-monotonic or duplicate JointState timestamp.");
         return;
     }
-    has_last_joints_ = true;
-    last_joints_stamp_ns_ = stamp_ns;
-
-    auto purge_stale_imu = [&]() {
-        while (!imu_buffer_.empty() && imu_buffer_.front().stamp_ns < stamp_ns - max_sync_diff_ns_) {
-            imu_buffer_.pop_front();
-        }
-    };
-
     const std::size_t n_names = msg->name.size();
     if (n_names < quad_nav_core::kNumJoints ||
         n_names > 64U ||
@@ -196,12 +178,10 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
             this->get_logger(), *this->get_clock(), 1000,
             "Ignoring malformed JointState (names=%zu, pos=%zu, vel=%zu, eff=%zu).",
             n_names, msg->position.size(), msg->velocity.size(), msg->effort.size());
-        purge_stale_imu();
         return;
     }
     for (double v : msg->velocity) {
         if (!std::isfinite(v)) {
-            purge_stale_imu();
             return;
         }
     }
@@ -223,7 +203,6 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
                 this->get_logger(), *this->get_clock(), 1000,
                 "Ignoring JointState with duplicate canonical joint '%s'.",
                 msg->name[i].c_str());
-            purge_stale_imu();
             return;
         }
         const double q_val = msg->position[i];
@@ -233,7 +212,6 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
                 this->get_logger(), *this->get_clock(), 1000,
                 "Ignoring JointState with non-finite q/dq for joint '%s'.",
                 msg->name[i].c_str());
-            purge_stale_imu();
             return;
         }
         q_mapped[c_idx] = q_val;
@@ -247,10 +225,12 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
             this->get_logger(), *this->get_clock(), 1000,
             "Ignoring JointState missing canonical joints (%zu/%zu matched).",
             matched, quad_nav_core::kNumJoints);
-        purge_stale_imu();
         return;
     }
 
+    // Rejected samples must not advance the stream clock or evict a valid peer.
+    has_last_joints_ = true;
+    last_joints_stamp_ns_ = stamp_ns;
     StampedJoints item{};
     item.stamp_ns = stamp_ns;
     item.stamp_msg = msg->header.stamp;

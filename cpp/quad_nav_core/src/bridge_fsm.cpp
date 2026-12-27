@@ -567,6 +567,7 @@ void BridgeSkillFSM::reset() noexcept {
     exit_locked_ = false;
     exit_frozen_ = false;
     exit_obs_votes_ = 0;
+    pending_exit_length_m_ = 0.0;
 
     has_active_path_ = false;
     active_path_ = Path2D{};
@@ -1495,21 +1496,28 @@ Status BridgeSkillFSM::step(
                     const double meas_L = (ex_odom - p2_odom_[0]) * ca + (ey_odom - p2_odom_[1]) * sa;
 
                     if (std::isfinite(meas_L) && meas_L >= 0.70 && meas_L <= 4.20) {
-                        if (exit_obs_votes_ == 0) {
-                            bridge_length_m_ = meas_L;
-                            exit_obs_votes_ = 1;
-                            geom_updated = true;
+                        // A single far-edge outlier must not shorten the active
+                        // path or prevent the following consistent votes locking.
+                        if (!exit_locked_) {
+                            if (exit_obs_votes_ == 0 ||
+                                std::abs(meas_L - pending_exit_length_m_) > cfg_.exit_max_lon_innov_m) {
+                                pending_exit_length_m_ = meas_L;
+                                exit_obs_votes_ = 1;
+                            } else {
+                                pending_exit_length_m_ += cfg_.exit_alpha_lon * (meas_L - pending_exit_length_m_);
+                                ++exit_obs_votes_;
+                            }
+                            if (exit_obs_votes_ >= cfg_.min_exit_obs_votes) {
+                                bridge_length_m_ = pending_exit_length_m_;
+                                exit_locked_ = true;
+                                geom_updated = true;
+                            }
                         } else if (std::abs(meas_L - bridge_length_m_) <= cfg_.exit_max_lon_innov_m) {
-                            bridge_length_m_ =
-                                (1.0 - cfg_.exit_alpha_lon) * bridge_length_m_ +
-                                cfg_.exit_alpha_lon * meas_L;
-                            ++exit_obs_votes_;
+                            bridge_length_m_ += cfg_.exit_alpha_lon * (meas_L - bridge_length_m_);
                             geom_updated = true;
                         }
-                        if (exit_obs_votes_ >= cfg_.min_exit_obs_votes) {
-                            exit_locked_ = true;
-                        }
-                        if (ex_bg <= cfg_.exit_freeze_dist_m && exit_locked_) {
+                        if (ex_bg <= cfg_.exit_freeze_dist_m && exit_locked_ &&
+                            std::abs(meas_L - bridge_length_m_) <= cfg_.exit_max_lon_innov_m) {
                             exit_frozen_ = true;
                         }
                     }

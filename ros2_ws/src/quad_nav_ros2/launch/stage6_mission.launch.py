@@ -16,6 +16,10 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument("launch_rviz", default_value="false"),
+        DeclareLaunchArgument(
+            "course_yaml",
+            default_value=PathJoinSubstitution([FindPackageShare("quad_nav_ros2"), "configs", "course.yaml"]),
+        ),
         # Single-parent TF tree preserved: odom -> base_link (leg_odom_node) -> base_gravity (depth_pointcloud_node)
         Node(
             package="quad_nav_ros2",
@@ -35,7 +39,7 @@ def generate_launch_description():
             name="mission_manager_node",
             output="screen",
             parameters=[{
-                "course_stages": ["narrow_bridge", "ramp", "stairs", "rough_pit", "l_piles_slalom"],
+                "course_yaml": LaunchConfiguration("course_yaml"),
             }],
         ),
         Node(

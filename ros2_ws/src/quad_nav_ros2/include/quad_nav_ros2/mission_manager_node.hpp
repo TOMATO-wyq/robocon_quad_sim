@@ -3,7 +3,6 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <deque>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -21,6 +20,7 @@
 
 #include "quad_nav_core/depth_projection.hpp"
 #include "quad_nav_core/mission_fsm.hpp"
+#include "quad_nav_ros2/odom_pair.hpp"
 
 namespace quad_nav_ros2 {
 
@@ -29,18 +29,6 @@ public:
     explicit MissionManagerNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions());
 
 private:
-    struct PendingOdomSample {
-        int64_t stamp_ns = 0;
-        bool has_odom = false;
-        bool odom_valid = false;
-        quad_nav_core::LegOdomState odom{};
-        bool has_status = false;
-        bool status_valid = false;
-        quad_nav_core::LegOdomHealth health = quad_nav_core::LegOdomHealth::kUninitialized;
-        double confidence = 0.0;
-        int32_t stance_legs = 0;
-    };
-
     void on_camera_info(const sensor_msgs::msg::CameraInfo::SharedPtr msg);
     void on_depth_image(const sensor_msgs::msg::Image::SharedPtr msg);
     void on_imu(const sensor_msgs::msg::Imu::SharedPtr msg);
@@ -49,8 +37,7 @@ private:
     void on_joint_states(const sensor_msgs::msg::JointState::SharedPtr msg);
     void on_action_feedback(const std_msgs::msg::String::SharedPtr msg);
     void on_timer();
-    PendingOdomSample& get_or_create_pending_odom(int64_t stamp_ns);
-    void try_commit_paired_odom(int64_t stamp_ns);
+    void handle_odom_event(OdomPairBuffer::Event event);
 
     void publish_cmd(double vx, double vy, double wz);
     void publish_state_json(const quad_nav_core::MissionOutput& out);
@@ -74,18 +61,11 @@ private:
 
     std::unordered_map<std::string, std::size_t> canonical_joint_index_;
 
-    bool has_seen_odom_stamp_ = false;
-    int64_t last_seen_odom_stamp_ns_ = 0;
-    bool has_seen_status_stamp_ = false;
-    int64_t last_seen_status_stamp_ns_ = 0;
+    OdomPairBuffer pairs_;
 
     bool has_odom_ = false;
-    int64_t last_odom_stamp_ns_ = 0;
     std::chrono::steady_clock::time_point last_odom_rx_steady_{};
     quad_nav_core::LegOdomState latest_odom_{};
-
-    static constexpr std::size_t kMaxPendingBuf = 64;
-    std::deque<PendingOdomSample> pending_odom_buf_;
 
     bool has_joints_ = false;
     int64_t last_joint_stamp_ns_ = 0;
@@ -107,6 +87,7 @@ private:
     std::array<double, 4> pending_depth_imu_wxyz_ = {1.0, 0.0, 0.0, 0.0};
 
     double mission_sim_time_s_ = 0.0;
+    std::array<double, 3> last_cmd_{};
 
     rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state_pub_;

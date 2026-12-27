@@ -79,6 +79,11 @@ ros2 run quad_nav_ros2 sim_to_ros2_bridge.py \
 ```
 
 ### 4.5 运行阶段 2 一键硬验收与可视化总览生成
+
+`leg_odom_node` 先校验数据，再更新两路时间戳。默认允许的最大采集时间差为 5 ms，每个有效关节包和 IMU 包只能使用一次。启用深度和 RGB 回放时，桥接器将等待全部启用的话题完成订阅匹配，超过 `--wait-sub-timeout` 后会告警并开始回放。
+
+阶段 2–6 的 demo 均可用 `--out-dir` 指定独立目录。开始运行时，当前目录内的指标会先写为 `incomplete`，结束时再写入本次结果。调试用的 `--skip-ros2` 会保留跳过标志。请为历史验收记录另选目录。
+
 ```bash
 /home/tomato/miniconda3/envs/robocon_quad_sim/bin/python scripts/run_stage2_demo.py
 ```

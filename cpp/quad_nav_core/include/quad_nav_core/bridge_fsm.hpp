@@ -293,6 +293,7 @@ private:
     bool exit_locked_ = false;
     bool exit_frozen_ = false;
     int32_t exit_obs_votes_ = 0;
+    double pending_exit_length_m_ = 0.0;
 
     // Active path & version
     bool has_active_path_ = false;

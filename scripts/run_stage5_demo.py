@@ -849,7 +849,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Stage 5 四层递进硬验收与实景视频/总览图生成脚本")
     parser.add_argument("--seed", type=int, default=202705, help="固定随机种子")
     parser.add_argument("--skip-ros2", action="store_true", help="跳过 ROS 2 子进程检查（仅调试用）")
+    parser.add_argument("--out-dir", type=Path, default=OUT_DIR, help="Directory for this run's artifacts")
     args = parser.parse_args()
+    out_dir = args.out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Never leave a previous PASS at the active metrics path if this run aborts.
+    (out_dir / "stage5_metrics.json").write_text(
+        '{"mode":"incomplete","stage":5,"all_passed":false}\n', encoding="utf-8"
+    )
 
     t_start = time.perf_counter()
     rng = np.random.default_rng(args.seed)
@@ -868,10 +875,9 @@ def main() -> int:
     ]
     _register_stage5_terrains(rand_bridge_specs)
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    video_path = OUT_DIR / "stage5_bridge_crossing.mp4"
-    overview_path = OUT_DIR / "stage5_bridge_overview.png"
-    metrics_path = OUT_DIR / "stage5_metrics.json"
+    video_path = out_dir / "stage5_bridge_crossing.mp4"
+    overview_path = out_dir / "stage5_bridge_overview.png"
+    metrics_path = out_dir / "stage5_metrics.json"
 
     # =========================================================================
     # Tier 1: Flat-ground low geometric edge blind-zone handover (10 trials)

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -500,7 +501,14 @@ def render_overview_figure(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run Stage 2 leg odometry acceptance gates and render preview.")
     parser.add_argument("--skip-ros2", action="store_true", help="Skip ROS 2 Humble verification subprocess")
+    parser.add_argument("--out-dir", type=Path, default=OUT_DIR, help="Directory for this run's artifacts")
     args = parser.parse_args()
+    out_dir = args.out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Never leave a previous PASS at the active metrics path if this run aborts.
+    (out_dir / "stage2_metrics.json").write_text(
+        '{"mode":"incomplete","stage":2,"all_passed":false}\n', encoding="utf-8"
+    )
 
     runner = MuJoCoSim2SimRunner(
         onnx_path=POLICY_ONNX, scene="flat", enable_camera=False, enable_gt_evaluation=True
@@ -541,8 +549,7 @@ def main() -> int:
     print(f"      Truth isolation pass={iso['pass']} | ROS 2 status={ros2['status']} ({ros2['detail']})")
 
     print("[5/5] Exporting ROS 2 sample npz, metrics JSON, and overview PNG...")
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    npz_path = OUT_DIR / "stage2_ros2_sample.npz"
+    npz_path = out_dir / "stage2_ros2_sample.npz"
     if motions_res["ros2_bag_data"] is not None:
         np.savez_compressed(npz_path, **motions_res["ros2_bag_data"])
 
@@ -551,7 +558,7 @@ def main() -> int:
         ros2["status"] = "skipped"
         ros2["pass"] = None
 
-    overview_path = OUT_DIR / "stage2_odom_overview.png"
+    overview_path = out_dir / "stage2_odom_overview.png"
     render_overview_figure(stand, motions_res, airborne, iso, ros2, overview_path)
 
     cpp_speed_pass = bool(stand["cpp_step_mean_us"] < 500.0)
@@ -620,7 +627,7 @@ def main() -> int:
             return [_sanitize_json(v) for v in obj]
         return obj
 
-    metrics_path = OUT_DIR / "stage2_metrics.json"
+    metrics_path = out_dir / "stage2_metrics.json"
     metrics_path.write_text(
         json.dumps(_sanitize_json(metrics), indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8"
     )

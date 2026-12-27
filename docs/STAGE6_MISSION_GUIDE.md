@@ -21,19 +21,37 @@
   - `/quad_nav/mission_markers`（`visualization_msgs/MarkerArray`，含关卡 HUD、绕桩/过桥轨迹与锁点锚标）
 
 ## 编译与一键验证
+
+ROS 2 Humble 节点依赖 `ament_index_cpp`、`libyaml-cpp-dev` 和 `nlohmann-json3-dev`。下列命令仅用于本机仿真。每个仿真终端都要设置相同的专用域，与其他任务隔离。
+
 ```bash
+export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=173
 ./scripts/build_ros2_ws.sh
 source /opt/ros/humble/setup.bash && source ros2_ws/install/setup.bash
 python3 scripts/verify_ros2_stage6.py
+python3 scripts/verify_ros2_timing.py
 ```
+
+默认节点读取安装到包共享目录的 `configs/course.yaml`。通过 launch 参数 `course_yaml` 可选择其他赛前配置。节点参数 `course_stages` 指定非空列表时使用显式顺序。默认顺序为楼梯上平台、平台断口、20° 下坡、L 坑、独木桥、L 形桩。
+
+动作反馈仅在当前关的 `trigger_ready` 为真时生效。使用动作请求里的零起始整数 `stage_index` 回传关卡编号，`active`、`completed`、`failed`、`suppress_airborne_estop` 均为 JSON 布尔值。含多个能力门控关的路线必须回传编号。只有当前起跳动作执行中可申请悬空豁免，行走速度仍为零。回环脚本使用模拟反馈验证接口，不能据此计为实际通关。
 
 ## 启动完整 3 节点栈与 RViz2
 ```bash
 ros2 launch quad_nav_ros2 stage6_mission.launch.py launch_rviz:=true
 ```
 
-## 全赛道仿真硬验收与新策略一键复测
+## 仿真基准与新策略复测
+
+用独立的输出目录保留各次结果。切换模型时两个命令都可接收 `--policy`。完整跑批记录随机种子、策略文件 SHA-256 及逐次结果。随机三关从五类可行走地形中抽取，包含直坑和上坡或下坡。四关视频是独立演示。两者都不能代表实际六关路线通关。
+
+高墙、平台断口、轮胎矩阵、限高框架和梅花桩分别验证识别、对准停车和动作请求。当前轮胎矩阵、限高框架和梅花桩允许暂未通过。报告中 `optional_crossings` 列出这三项，`benchmark_passed` 说明测评门槛结果，`real_course_completed` 单独记录默认路线，`all_gates_passed` 还要求完成必过关。无专项执行器时，触发线前的能力停车记录为 `gait_capability_gap`。L 坑用实际单关成绩，超时、跌倒、离线出口与状态机判定不符分别计数。
+
+命令退出码 0 仅说明本次请求的测评项通过。减小样本量或跳过 ROS 时，`benchmark_passed` 始终为假。没有外部专项动作执行器时，能力停车测试按预期结束，`real_course_completed` 和 `all_gates_passed` 仍为假。直坑顺序串跑同时要求跟踪器到达规划终点和后足越线，避免松软地面滑移时提前报完成。
+
 ```bash
-MUJOCO_GL=egl python scripts/inspect_robocon_obstacles.py --all --policy inputs/policy.onnx
-MUJOCO_GL=egl python scripts/run_stage6_demo.py --policy inputs/policy.onnx
+export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=173 MUJOCO_GL=egl
+OUT=$(mktemp -d)
+python scripts/inspect_robocon_obstacles.py --all --policy inputs/policy.onnx --out-dir "$OUT/tp"
+python scripts/run_stage6_demo.py --policy inputs/policy.onnx --out-dir "$OUT/benchmark"
 ```

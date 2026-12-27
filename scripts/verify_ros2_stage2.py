@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import math
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import signal
 import subprocess
 import sys
@@ -30,7 +32,7 @@ from geometry_msgs.msg import Vector3Stamped
 from nav_msgs.msg import Odometry, Path as NavPath
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import Imu, JointState
+from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from tf2_msgs.msg import TFMessage
 
 CANONICAL_JOINT_NAMES = [
@@ -175,9 +177,9 @@ def _terminate_process_group(proc: subprocess.Popen) -> None:
         proc.wait(timeout=2.0)
 
 
-def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) -> dict:
+def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool, future_fault: str = "") -> dict:
     node_proc = subprocess.Popen(
-        ["ros2", "run", "quad_nav_ros2", "leg_odom_node"],
+        [str(_ros_executable("leg_odom_node"))],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -194,14 +196,18 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
                 and verifier.joint_pub.get_subscription_count() >= 1
                 and verifier.count_publishers("/quad_nav/odom") >= 1
                 and verifier.count_publishers("/quad_nav/odom_path") >= 1
+                and verifier.count_publishers("/quad_nav/odom_status") >= 1
+                and verifier.count_publishers("/tf") >= 1
             ):
                 break
+        else:
+            raise AssertionError("Timed out waiting for all six ROS endpoints")
         assert verifier.imu_pub.get_subscription_count() >= 1, "IMU 订阅未建立"
         assert verifier.joint_pub.get_subscription_count() >= 1, "JointState 订阅未建立"
         assert verifier.count_publishers("/quad_nav/odom") >= 1, "/quad_nav/odom 发布者未建立"
         verifier.spin_wait(0.10)
 
-        # Build 25-step synthetic walking + yaw rotation stream (t = 1.00s .. 1.48s @ 50Hz)
+        # Build 26-step synthetic walking + yaw rotation stream (t = 1.00s .. 1.50s @ 50Hz)
         # Constant nominal stance pose with rotating yaw (wz = 0.5 rad/s) & slight thigh/shank motion
         q_base = [0.02, 0.98, -1.84, -0.02, 0.98, -1.84, 0.01, 0.98, -1.84, -0.01, 0.98, -1.84]
         dq_base = [0.0, -0.45, 0.10, 0.0, -0.45, 0.10, 0.0, -0.45, 0.10, 0.0, -0.45, 0.10]
@@ -217,7 +223,13 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
         last_odom = None
         last_tf = None
         last_path = None
-        for step in range(25):
+        for step in range(26):
+            if step == 1 and future_fault:
+                if future_fault == "imu":
+                    verifier.publish_imu(1, 500_000_000, (0., 0., wz), acc0, gyro_cov0=-1.)
+                else:
+                    verifier.publish_joints(1, 500_000_000, CANONICAL_JOINT_NAMES, q_base + [0.], dq_base)
+                verifier.spin_wait(0.02)
             t_s = 1.00 + 0.02 * step
             sec, nsec = _sec_to_stamp(t_s)
             q_cur = [q_base[j] + (0.002 * math.sin(0.2 * step) if (j % 3) == 1 else 0.0) for j in range(12)]
@@ -276,10 +288,10 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
         ], dtype=np.float64)
         final_pose_cov = np.array(last_odom.pose.covariance, dtype=np.float64)
 
-        # Verify expected yaw integration over 24*0.02 = 0.48 s at wz = 0.40 rad/s -> ~0.192 rad
+        # Verify expected yaw integration over 25*0.02 = 0.50 s at wz = 0.40 rad/s -> ~0.200 rad
         w, x, y, z = final_quat
         yaw_est = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
-        yaw_err_deg = abs(math.degrees(yaw_est - (wz * 24 * 0.02)))
+        yaw_err_deg = abs(math.degrees(yaw_est - (wz * 25 * 0.02)))
         assert yaw_err_deg < 0.25, f"ROS 2 odom 航向积分误差过大: {yaw_err_deg:.3f} deg"
         assert float(np.linalg.norm(final_pos[:2])) > 0.03, f"运动期间里程计位置未前进: {final_pos}"
         assert np.all(np.isfinite(final_pose_cov)) and final_pose_cov[0] > 0.0 and final_pose_cov[35] > 0.0
@@ -287,8 +299,8 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
         if run_fault_suite:
             # 2. Fault injection suite (all must be safely rejected without crashing or polluting state)
             # Duplicate / regressing / zero / negative timestamps
-            verifier.publish_imu(1, 480_000_000, (9.0, 9.0, 9.0), (50.0, 50.0, 50.0))
-            verifier.publish_joints(1, 480_000_000, CANONICAL_JOINT_NAMES, q_base, dq_base)
+            verifier.publish_imu(1, 500_000_000, (9.0, 9.0, 9.0), (50.0, 50.0, 50.0))
+            verifier.publish_joints(1, 500_000_000, CANONICAL_JOINT_NAMES, q_base, dq_base)
             verifier.publish_imu(1, 200_000_000, (9.0, 9.0, 9.0), (50.0, 50.0, 50.0))
             verifier.publish_joints(1, 200_000_000, CANONICAL_JOINT_NAMES, q_base, dq_base)
             verifier.publish_imu(0, 0, (9.0, 9.0, 9.0), (50.0, 50.0, 50.0))
@@ -297,12 +309,12 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
             verifier.publish_joints(-1, 0, CANONICAL_JOINT_NAMES, q_base, dq_base)
 
             # Invalid IMU covariances (-1) and NaN values at future timestamps
-            verifier.publish_imu(1, 500_000_000, (5.0, 0.0, 0.0), acc0, gyro_cov0=-1.0)
+            verifier.publish_imu(1, 510_000_000, (5.0, 0.0, 0.0), acc0, gyro_cov0=-1.0)
             verifier.publish_imu(1, 520_000_000, (0.0, 0.0, wz), (0.0, 0.0, 0.0), acc_cov0=-1.0)
             verifier.publish_imu(1, 540_000_000, (float("nan"), 0.0, 0.0), acc0)
 
             # Malformed JointStates (missing joint, duplicate joint, NaN, mismatched & oversized velocity/position size)
-            verifier.publish_joints(1, 500_000_000, CANONICAL_JOINT_NAMES[:11], q_base[:11], dq_base[:11])
+            verifier.publish_joints(1, 510_000_000, CANONICAL_JOINT_NAMES[:11], q_base[:11], dq_base[:11])
             dup_names = ["FL_hip_joint"] + CANONICAL_JOINT_NAMES[1:]
             dup_names[1] = "FL_hip_joint"
             verifier.publish_joints(1, 520_000_000, dup_names, q_base, dq_base)
@@ -313,7 +325,7 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
             verifier.publish_joints(1, 580_000_000, CANONICAL_JOINT_NAMES, q_base + [0.0], dq_base)
             verifier.publish_joints(1, 600_000_000, CANONICAL_JOINT_NAMES, q_base, dq_base + [0.0])
 
-            # Stale sync pair test: JointState at t=2.00s while last valid IMU is t=1.48s (diff=0.52s > 0.025s)
+            # Stale sync pair test: JointState at t=2.00s while last valid IMU is t=1.50s (diff=0.50s > 0.005s)
             verifier.publish_joints(2, 0, CANONICAL_JOINT_NAMES, q_base, dq_base)
             verifier.spin_wait(0.25)
 
@@ -321,7 +333,7 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
             for bad_key in (
                 (0, 0),
                 (-1, 0),
-                (1, 500_000_000),
+                (1, 510_000_000),
                 (1, 520_000_000),
                 (1, 540_000_000),
                 (1, 560_000_000),
@@ -332,8 +344,8 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
                 assert bad_key not in verifier.odom_by_stamp, f"非法/失配时间戳 {bad_key} 泄漏了 /quad_nav/odom"
                 assert bad_key not in verifier.tf_by_stamp, f"非法/失配时间戳 {bad_key} 泄漏了 /tf"
 
-            # Duplicate stamp (1, 480ms) must still have count == 1
-            assert len(verifier.odom_by_stamp[(1, 480_000_000)]) == 1, "重复时间戳触发了重复 odom"
+            # Duplicate stamp (1, 500ms) must still have count == 1
+            assert len(verifier.odom_by_stamp[(1, 500_000_000)]) == 1, "重复时间戳触发了重复 odom"
 
             # 3. Clean recovery with synced IMU + shuffled JointState at t=2.02s
             names_rec = [CANONICAL_JOINT_NAMES[p] for p in SHUFFLED_PERM]
@@ -345,8 +357,7 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
             st_msg = verifier.status_by_stamp[(2, 20_000_000)][-1]
             assert 0.0 <= st_msg.vector.y <= 1.0 and st_msg.vector.x >= 0.0, f"异常 odom_status: {st_msg.vector}"
 
-            # 4. Codex single-use pairing check: JointState(t=2.04s) arrives BEFORE IMU(t=2.04s) while
-            #    already-consumed IMU(t=2.02s) is within 0.025s -> MUST NOT reuse IMU(t=2.02s)!
+            # 4. A joint packet arriving before this tick's IMU cannot reuse a consumed IMU.
             verifier.publish_joints(2, 40_000_000, names_rec, q_rec, dq_rec)
             verifier.spin_wait(0.12)
             assert (2, 40_000_000) not in verifier.odom_by_stamp, (
@@ -382,6 +393,17 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
                 assert verifier.wait_for_outputs(2, ns_ms), f"(2,{ns_ms}) 同拍 IMU 到达后未恢复正常配对输出"
                 assert len(verifier.odom_by_stamp[(2, ns_ms)]) == 1
 
+            # Check both sides of the 5 ms capture-time tolerance, independent of arrival time.
+            verifier.publish_imu(2, 160_000_000, (0., 0., wz), acc0)
+            verifier.publish_joints(2, 165_000_000, names_rec, q_rec, dq_rec)
+            assert verifier.wait_for_outputs(2, 165_000_000), "5 ms boundary pair rejected"
+            verifier.publish_joints(2, 180_000_000, names_rec, q_rec, dq_rec)
+            verifier.publish_imu(2, 185_000_001, (0., 0., wz), acc0)
+            verifier.spin_wait(.06)
+            assert (2, 185_000_001) not in verifier.odom_by_stamp, "5 ms + 1 ns pair accepted"
+            verifier.publish_joints(2, 185_000_001, names_rec, q_rec, dq_rec)
+            assert verifier.wait_for_outputs(2, 185_000_001), "recovery after unmatched joint"
+
         return {
             "pos": final_pos,
             "quat": final_quat,
@@ -394,11 +416,64 @@ def _run_sequence_on_fresh_node(shuffled_joints: bool, run_fault_suite: bool) ->
         _terminate_process_group(node_proc)
 
 
+def _ros_executable(name: str) -> Path:
+    from ament_index_python.packages import get_package_prefix
+    return Path(get_package_prefix("quad_nav_ros2")) / "lib/quad_nav_ros2" / name
+
+
+def _verify_late_rgb() -> None:
+    with TemporaryDirectory() as tmp:
+        sample = Path(tmp) / "sample.npz"
+        np.savez(sample, timestamps=1. + np.arange(50) * 0.02,
+                 imu_ang_vel=np.zeros((50, 3)), imu_lin_acc=np.zeros((50, 3)),
+                 depth_m=np.ones((50, 8, 8)), K=np.eye(3), rgb=np.zeros((50, 8, 8, 3)))
+        bridge = _ros_executable("sim_to_ros2_bridge.py")
+        node = Node("late_rgb_probe")
+        frames = {topic: [] for topic in ("/imu/data", "/camera/depth/camera_info",
+                                          "/camera/depth/image_rect_raw", "/camera/color/image_raw")}
+
+        def listen(msg_type, topic):
+            node.create_subscription(msg_type, topic, lambda m: frames[topic].append(
+                _stamp_key(m.header.stamp)), qos_profile_sensor_data)
+
+        listen(Imu, "/imu/data")
+        listen(CameraInfo, "/camera/depth/camera_info")
+        listen(Image, "/camera/depth/image_rect_raw")
+        proc = subprocess.Popen([sys.executable, str(bridge), "--npz", str(sample), "--rate", "50"],
+                                start_new_session=True)
+        try:
+            start = time.monotonic()
+            while not node.count_publishers("/camera/color/image_raw"):
+                assert time.monotonic() - start < 5
+                rclpy.spin_once(node, timeout_sec=0.01)
+            late = time.monotonic() + 0.65
+            while time.monotonic() < late:
+                rclpy.spin_once(node, timeout_sec=0.01)
+            listen(Image, "/camera/color/image_raw")
+            while proc.poll() is None:
+                assert time.monotonic() - start < 8
+                rclpy.spin_once(node, timeout_sec=0.01)
+            assert proc.returncode == 0
+            for topic, stamps in frames.items():
+                assert stamps == [(1, i * 20_000_000) for i in range(50)], (topic, len(stamps))
+            print("RGB subscriber delayed by 650 ms: 50/50 on all four streams")
+        finally:
+            _terminate_process_group(proc)
+            node.destroy_node()
+
+
 def main() -> int:
     rclpy.init()
     try:
         res_canon = _run_sequence_on_fresh_node(shuffled_joints=False, run_fault_suite=False)
         res_shuf = _run_sequence_on_fresh_node(shuffled_joints=True, run_fault_suite=True)
+
+        for fault in ("imu", "joints"):
+            result = _run_sequence_on_fresh_node(False, False, fault)
+            for key in ("pos", "quat", "vel", "cov"):
+                np.testing.assert_array_equal(result[key], res_canon[key])
+            print(f"Future malformed {fault}: 25/25, final estimate identical to control")
+        _verify_late_rgb()
 
         pos_diff = float(np.max(np.abs(res_canon["pos"] - res_shuf["pos"])))
         quat_diff = float(np.max(np.abs(res_canon["quat"] - res_shuf["quat"])))

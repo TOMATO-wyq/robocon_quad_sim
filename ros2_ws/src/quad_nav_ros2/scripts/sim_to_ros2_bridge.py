@@ -115,7 +115,7 @@ class SimToRos2BridgeNode(Node):
         )
         self.rgb_pub = (
             self.create_publisher(Image, "/camera/color/image_raw", qos_profile_sensor_data)
-            if self.rgbs is not None
+            if self.rgbs is not None and self.depth_pub is not None
             else None
         )
 
@@ -139,6 +139,8 @@ class SimToRos2BridgeNode(Node):
             pubs.append(self.depth_pub)
         if self.info_pub is not None:
             pubs.append(self.info_pub)
+        if self.rgb_pub is not None:
+            pubs.append(self.rgb_pub)
         return all(p.get_subscription_count() >= 1 for p in pubs)
 
     def _on_timer(self) -> None:
@@ -153,10 +155,11 @@ class SimToRos2BridgeNode(Node):
                     return
             elif now - self._start_monotonic >= self.wait_sub_timeout_s:
                 self.get_logger().warn(
-                    f"No subscriber discovered within {self.wait_sub_timeout_s:.1f}s; starting replay anyway."
+                    f"Not all enabled topics matched within {self.wait_sub_timeout_s:.1f}s; starting replay anyway."
                 )
                 self._subs_ready = True
             else:
+                self._subs_matched_at = None
                 return
 
         if self.idx >= self.num_frames:

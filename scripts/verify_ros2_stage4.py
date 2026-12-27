@@ -18,6 +18,7 @@ ROS 2 Humble 阶段 4 独木桥检测与多帧锁点节点自环回验收脚本�
 """
 from __future__ import annotations
 
+from array import array
 import json
 import math
 import os
@@ -254,15 +255,17 @@ class Stage4LoopbackVerifier(Node):
         msg.width = w
         msg.encoding = encoding
         msg.is_bigendian = 1 if big_endian else 0
+        # Humble copies an array('B') directly. Validating 400k individual Python
+        # integers here can age the matching odometry past its watchdog.
         if encoding == "32FC1":
             arr = np.asarray(depth_m, dtype=">f4" if big_endian else "<f4")
             msg.step = w * 4
-            msg.data = b"\x00\x01" if corrupt_buffer else arr.tobytes()
+            msg.data = b"\x00\x01" if corrupt_buffer else array("B", arr.tobytes())
         elif encoding == "16UC1":
             mm = np.where(np.isfinite(depth_m), np.clip(np.rint(depth_m * 1000.0), 0, 65535), 0)
             arr = mm.astype(">u2" if big_endian else "<u2")
             msg.step = w * 2
-            msg.data = b"\x00\x01" if corrupt_buffer else arr.tobytes()
+            msg.data = b"\x00\x01" if corrupt_buffer else array("B", arr.tobytes())
         else:
             raise ValueError(encoding)
         self.depth_pub.publish(msg)

@@ -208,8 +208,11 @@ std::vector<SliceEdgeSample> extract_longitudinal_slices(
             continue;
         }
         std::sort(tv.begin(), tv.end());
-        // Trim 1 extreme pixel only when slice is very dense (close range, >= 24 pts)
-        const std::size_t trim = (tv.size() >= 24) ? 1 : 0;
+        // A single scan line can already contain 24 pixels. Dropping a full
+        // pixel at each edge there creates a discontinuous width change as the
+        // camera approaches. Trim only when both edges are sampled redundantly.
+        const std::size_t trim = (tv.size() >= 24 && tv[1] - tv[0] <= 0.005 &&
+                                  tv.back() - tv[tv.size() - 2] <= 0.005) ? 1 : 0;
         SliceEdgeSample samp{};
         samp.s = s_min_out + (static_cast<double>(b) + 0.5) * slice_step_m;
         samp.t_right = tv[trim];

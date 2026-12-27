@@ -20,11 +20,11 @@ import json
 import math
 import os
 import signal
-import struct
 import subprocess
 import sys
 import time
 
+import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseStamped, TwistStamped, Vector3Stamped
 from nav_msgs.msg import Odometry
@@ -96,52 +96,36 @@ def _render_synth_bridge_depth(
     z_top = z_gnd + bridge_h
     cy_r, sy_r = math.cos(ryaw), math.sin(ryaw)
     cx, cy_p = 0.5 * img_w, 0.5 * img_h
-    buf = bytearray(img_w * img_h * 4)
     hw = 0.5 * bridge_w
     bx1 = bridge_x0 + bridge_len
     base_z = bridge_h if (bridge_x0 <= rx <= bx1 and abs(ry) <= hw + 0.08) else 0.0
 
-    for v in range(img_h):
-        yn = (v - cy_p) / fy
-        for u in range(img_w):
-            xn = (u - cx) / fx
-            dx_b = -sp * yn + cp
-            dy_b = -xn
-            dz_b = -cp * yn - sp
-            # World ray origin & direction
-            ox = rx + cy_r * cam_x - sy_r * cam_y
-            oy = ry + sy_r * cam_x + cy_r * cam_y
-            oz = cam_z + base_z
-            dx = cy_r * dx_b - sy_r * dy_b
-            dy = sy_r * dx_b + cy_r * dy_b
-            dz = dz_b
+    # Vectorize the same ray intersections so drawing a frame does not
+    # stall the 50 Hz odometry publisher and trigger its 150 ms watchdog.
+    yn = (np.arange(img_h)[:, None] - cy_p) / fy
+    xn = (np.arange(img_w)[None, :] - cx) / fx
+    dx_b, dy_b = -sp * yn + cp, -xn
+    ox = rx + cy_r * cam_x - sy_r * cam_y
+    oy = ry + sy_r * cam_x + cy_r * cam_y
+    oz = cam_z + base_z
+    dx = cy_r * dx_b - sy_r * dy_b
+    dy = sy_r * dx_b + cy_r * dy_b
+    dz = -cp * yn - sp
 
-            best_t = 1e9
-            # Ground plane z = z_gnd
-            if dz < -1e-4:
-                t = (z_gnd - oz) / dz
-                if 0.28 <= t <= 3.50:
-                    best_t = min(best_t, t)
-            # Bridge top deck z = z_top, x in [bridge_x0, bx1], |y| <= hw
-            if dz < -1e-4:
-                t = (z_top - oz) / dz
-                if 0.28 <= t <= 3.50:
-                    px = ox + t * dx
-                    py = oy + t * dy
-                    if bridge_x0 <= px <= bx1 and abs(py) <= hw:
-                        best_t = min(best_t, t)
-            # Bridge front face x = bridge_x0
-            if dx > 1e-4:
-                t = (bridge_x0 - ox) / dx
-                if 0.28 <= t <= 3.50:
-                    py = oy + t * dy
-                    pz = oz + t * dz
-                    if abs(py) <= hw and z_gnd <= pz <= z_top:
-                        best_t = min(best_t, t)
+    def candidate(distance, visible):
+        return np.where(visible & (distance >= 0.28) & (distance <= 3.50), distance, np.inf)
 
-            val = float(best_t) if best_t < 10.0 else float("nan")
-            struct.pack_into("<f", buf, (v * img_w + u) * 4, val)
-    return bytes(buf)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ground = candidate((z_gnd - oz) / dz, dz < -1e-4)
+        t = (z_top - oz) / dz
+        x, y = ox + t * dx, oy + t * dy
+        deck = candidate(t, (dz < -1e-4) & (x >= bridge_x0) & (x <= bx1) & (np.abs(y) <= hw))
+        t = (bridge_x0 - ox) / dx
+        y, z = oy + t * dy, oz + t * dz
+        face = candidate(t, (dx > 1e-4) & (np.abs(y) <= hw) & (z >= z_gnd) & (z <= z_top))
+    depth = np.minimum(ground, np.minimum(deck, face))
+    depth[~np.isfinite(depth)] = np.nan
+    return depth.astype("<f4").tobytes()
 
 
 def _stop_proc_group(proc: subprocess.Popen | None) -> None:
@@ -329,6 +313,7 @@ class Stage5LoopbackVerifier(Node):
 
     def publish_bridge_status(
         self,
+        t_sim: float,
         *,
         width_m: float = 0.40,
         height_m: float = 0.10,
@@ -338,6 +323,7 @@ class Stage5LoopbackVerifier(Node):
     ) -> None:
         msg = String()
         msg.data = json.dumps({
+            "sim_time_s": t_sim,
             "width_m": width_m,
             "height_m": height_m,
             "length_known": length_known,
@@ -374,11 +360,11 @@ def _run_full_crossing_scenario() -> dict:
             node.publish_imu(t_sim)
             if ("SEARCH" in seen_states) and k >= 6 and rx < 1.85:
                 if k % 2 == 0:
-                    node.publish_bridge_status(width_m=0.40, length_known=True, length_m=1.20, vision_valid=True)
+                    node.publish_bridge_status(t_sim, width_m=0.40, length_known=True, length_m=1.20, vision_valid=True)
                     node.publish_bridge_track(t_sim, 1.30, 0.0, 0.0)
             elif rx >= 1.85 and k % 2 == 0:
                 # Forced blind zone before exit (exit at 2.50 m) -> pure odom + FK(q) handover!
-                node.publish_bridge_status(width_m=0.40, length_known=True, length_m=1.20, vision_valid=False)
+                node.publish_bridge_status(t_sim, width_m=0.40, length_known=True, length_m=1.20, vision_valid=False)
 
             t_wait = time.monotonic()
             while time.monotonic() - t_wait < 0.022:
@@ -438,11 +424,11 @@ def _run_early_vision_loss_hold_scenario() -> dict:
             node.publish_joints(t_sim, reversed_order=False)
             node.publish_imu(t_sim)
             if not entered_align:
-                node.publish_bridge_status(width_m=0.40, length_known=False, vision_valid=True)
+                node.publish_bridge_status(t_sim, width_m=0.40, length_known=False, vision_valid=True)
                 node.publish_bridge_track(t_sim, 1.60, 0.0, 0.0)
             else:
                 # Unexpected early vision drop at dist = 1.6 m (> 0.78 m blind window!)
-                node.publish_bridge_status(width_m=0.40, length_known=False, vision_valid=False)
+                node.publish_bridge_status(t_sim, width_m=0.40, length_known=False, vision_valid=False)
 
             t_wait = time.monotonic()
             while time.monotonic() - t_wait < 0.022:

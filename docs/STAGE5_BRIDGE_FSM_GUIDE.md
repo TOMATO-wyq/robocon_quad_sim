@@ -36,8 +36,10 @@ MUJOCO_GL=egl python scripts/run_stage5_demo.py
 ## 3. ROS 2 话题接口 (`bridge_fsm_node`)
 - **订阅**：
   - `/quad_nav/odom` (`nav_msgs/Odometry`，纯整数纳秒时间戳与有限性/协方差校验)
+  - `/quad_nav/odom_status` (`geometry_msgs/Vector3Stamped`，必须与里程计同戳，悬空立即刹停)
   - `/quad_nav/bridge_track` (`geometry_msgs/PoseStamped`，锁定桥入口位姿)
-  - `/quad_nav/bridge_status` (`std_msgs/String`，可选 JSON 宽/长与视觉有效诊断)
+  - `/quad_nav/bridge_status`（`std_msgs/String`，可选。发送时 JSON 需包含采集时间 `sim_time_s` 和布尔值 `vision_valid`，可附桥宽、已知桥长等）
+  - `/camera/depth/camera_info` 和 `/camera/depth/image_rect_raw`（双节点联调时用于桥面观察和出口投票。单帧候选出口不会改写当前路径）
   - `/joint_states` (`sensor_msgs/JointState`，乱序关节名规范映射，实时驱动 `FK(q)`)
   - `/imu/data` (`sensor_msgs/Imu`，去偏航倾角校验)
 - **发布 (50 Hz)**：

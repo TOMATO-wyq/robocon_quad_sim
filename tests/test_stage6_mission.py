@@ -314,6 +314,7 @@ def test_stage6_pre_stage_align_action_request_and_perturbed_adapter() -> None:
         cmd = VelocityCmd(0.0, 0.0, 0.0)
         saw_delayed_stamp = False
         saw_pre_align = False
+        hold_ticks = 0
         saw_cap_hold = False
         saw_complete = False
 
@@ -327,14 +328,20 @@ def test_stage6_pre_stage_align_action_request_and_perturbed_adapter() -> None:
             mout = mgr.step(pkt, ost)
             cmd = mout.cmd
             if mout.mission_state == MissionState.PRE_STAGE_ALIGN:
+                # A completion arriving before the trigger is ready belongs to no active request.
+                mgr.set_action_feedback(ActionFeedback(completed=True))
                 saw_pre_align = True
             if mout.mission_state == MissionState.CAPABILITY_HOLD:
                 saw_cap_hold = True
                 req = mgr.get_action_request()
                 assert req.valid and req.trigger_ready
                 assert req.action_gate == ActionGateLabel.ACTION_CROUCH
-                mgr.set_action_feedback(ActionFeedback(active=False, completed=True, suppress_airborne_estop=False))
+                hold_ticks += 1
+                if hold_ticks == 3:
+                    mgr.set_action_feedback(ActionFeedback(completed=True))
             if mout.mission_state == MissionState.MISSION_COMPLETE:
+                assert hold_ticks == 3, "PRE_STAGE_ALIGN feedback completed a future request"
+                assert not mgr.get_action_request().valid and not mout.trigger_ready
                 saw_complete = True
                 break
 

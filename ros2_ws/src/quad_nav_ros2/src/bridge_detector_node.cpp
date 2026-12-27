@@ -69,6 +69,9 @@ BridgeDetectorNode::BridgeDetectorNode(const rclcpp::NodeOptions& options)
 
     odom_frame_id_ = this->declare_parameter<std::string>("odom_frame_id", "odom");
     base_frame_id_ = this->declare_parameter<std::string>("base_frame_id", "base_link");
+    if (odom_frame_id_.empty() || base_frame_id_.empty()) {
+        throw std::invalid_argument("odom_frame_id and base_frame_id must not be empty");
+    }
 
     max_imu_age_sec_ = this->declare_parameter<double>("max_imu_age_sec", 0.20);
     if (!std::isfinite(max_imu_age_sec_) || max_imu_age_sec_ <= 0.0) {
@@ -168,125 +171,26 @@ void BridgeDetectorNode::on_camera_info(const sensor_msgs::msg::CameraInfo::Shar
     has_camera_info_ = true;
 }
 
-BridgeDetectorNode::PendingOdomSample& BridgeDetectorNode::get_or_create_pending_odom(int64_t stamp_ns) {
-    for (auto& item : pending_odom_buf_) {
-        if (item.stamp_ns == stamp_ns) {
-            return item;
-        }
-    }
-    PendingOdomSample fresh{};
-    fresh.stamp_ns = stamp_ns;
-    pending_odom_buf_.push_back(fresh);
-    while (pending_odom_buf_.size() > kMaxPendingBuf) {
-        pending_odom_buf_.pop_front();
-    }
-    return pending_odom_buf_.back();
-}
-
-void BridgeDetectorNode::try_commit_paired_odom(int64_t stamp_ns) {
-    for (auto it = pending_odom_buf_.begin(); it != pending_odom_buf_.end(); ++it) {
-        if (it->stamp_ns != stamp_ns) {
-            continue;
-        }
-        if (!it->has_odom || !it->has_status) {
-            return;
-        }
-        const PendingOdomSample pair = *it;
-        pending_odom_buf_.erase(pending_odom_buf_.begin(), it + 1);
-
-        if (!pair.odom_valid || !pair.status_valid) {
-            has_fault_odom_stamp_ = true;
-            last_fault_odom_stamp_ns_ = stamp_ns;
-            if (pair.odom_valid && (!has_odom_ || stamp_ns > last_odom_stamp_ns_)) {
-                quad_nav_core::LegOdomState fault_ost = pair.odom;
-                fault_ost.health = quad_nav_core::LegOdomHealth::kFault;
-                fault_ost.confidence = 0.0;
-                fault_ost.active_stance_legs = 0;
-                if (track_bank_.push_odom(fault_ost) == quad_nav_core::Status::kOk) {
-                    has_odom_ = true;
-                    last_odom_stamp_ns_ = stamp_ns;
-                }
-            }
-            return;
-        }
-        if (has_odom_ && stamp_ns <= last_odom_stamp_ns_) {
-            return;
-        }
-
-        quad_nav_core::LegOdomState ost = pair.odom;
-        ost.health = pair.health;
-        ost.confidence = pair.confidence;
-        ost.active_stance_legs = pair.stance_legs;
-        const double max_xy_var = std::max(ost.pose_cov_6x6[0], ost.pose_cov_6x6[7]);
-        if (max_xy_var > max_odom_pos_var_m2_) {
-            ost.health = quad_nav_core::LegOdomHealth::kDegraded;
-            ost.confidence = std::min(ost.confidence, 0.10);
-        }
-        if (track_bank_.push_odom(ost) == quad_nav_core::Status::kOk) {
-            has_odom_ = true;
-            last_odom_stamp_ns_ = stamp_ns;
-        }
-        return;
-    }
-}
-
-bool BridgeDetectorNode::has_unpaired_or_invalid_odom_near(int64_t depth_stamp_ns) const noexcept {
-    constexpr int64_t kGuardWindowNs = 100000000LL;
-    if (has_fault_odom_stamp_ &&
-        last_fault_odom_stamp_ns_ >= last_odom_stamp_ns_ &&
-        std::llabs(depth_stamp_ns - last_fault_odom_stamp_ns_) <= kGuardWindowNs) {
-        return true;
-    }
-    for (const auto& item : pending_odom_buf_) {
-        if (item.stamp_ns <= depth_stamp_ns + 5000000LL &&
-            std::llabs(depth_stamp_ns - item.stamp_ns) <= kGuardWindowNs) {
-            if (!item.has_odom || !item.has_status || !item.odom_valid || !item.status_valid) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 void BridgeDetectorNode::on_odom_status(const geometry_msgs::msg::Vector3Stamped::SharedPtr msg) {
-    int64_t stamp_ns = 0;
-    if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
-        return;
-    }
-    if (msg->header.frame_id != odom_frame_id_) {
-        return;
-    }
-    if (has_seen_status_stamp_ && stamp_ns <= last_seen_status_stamp_ns_) {
-        return;
-    }
-    has_seen_status_stamp_ = true;
-    last_seen_status_stamp_ns_ = stamp_ns;
+    int64_t ns = 0;
+    if (msg->header.frame_id != odom_frame_id_ || !parse_valid_stamp_ns(msg->header.stamp, ns)) return;
+    handle_odom_event(pairs_.status(ns, *msg, track_bank_.config().min_odom_confidence, track_bank_.config().max_odom_age_s));
+}
 
-    auto& pending = get_or_create_pending_odom(stamp_ns);
-    pending.has_status = true;
+void BridgeDetectorNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
+    int64_t ns = 0;
+    if (msg->header.frame_id != odom_frame_id_ || msg->child_frame_id != base_frame_id_ ||
+        !parse_valid_stamp_ns(msg->header.stamp, ns)) return;
+    handle_odom_event(pairs_.odom(ns, *msg, max_odom_pos_var_m2_, track_bank_.config().max_odom_age_s, true));
+}
 
-    if (!std::isfinite(msg->vector.x) || !std::isfinite(msg->vector.y) || !std::isfinite(msg->vector.z) ||
-        msg->vector.y < 0.0 || msg->vector.y > 1.0) {
-        pending.status_valid = false;
-        has_fault_odom_stamp_ = true;
-        last_fault_odom_stamp_ns_ = stamp_ns;
-        try_commit_paired_odom(stamp_ns);
-        return;
+void BridgeDetectorNode::handle_odom_event(OdomPairBuffer::Event event) {
+    if (event == OdomPairBuffer::Event::kFault) {
+        track_bank_.reset();
+        has_odom_ = false;
+    } else if (event == OdomPairBuffer::Event::kReady) {
+        has_odom_ = track_bank_.push_odom(pairs_.state()) == quad_nav_core::Status::kOk;
     }
-    const long long iv = std::llround(msg->vector.x);
-    if (iv < 0 || iv > 4 || std::abs(msg->vector.x - static_cast<double>(iv)) > 1e-3) {
-        pending.status_valid = false;
-        has_fault_odom_stamp_ = true;
-        last_fault_odom_stamp_ns_ = stamp_ns;
-        try_commit_paired_odom(stamp_ns);
-        return;
-    }
-
-    pending.status_valid = true;
-    pending.health = static_cast<quad_nav_core::LegOdomHealth>(iv);
-    pending.confidence = msg->vector.y;
-    pending.stance_legs = static_cast<int32_t>(std::llround(msg->vector.z));
-    try_commit_paired_odom(stamp_ns);
 }
 
 void BridgeDetectorNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
@@ -326,91 +230,6 @@ void BridgeDetectorNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
     latest_imu_quat_wxyz_ = tilt_wxyz;
     last_imu_stamp_ns_ = stamp_ns;
     has_imu_ = true;
-}
-
-void BridgeDetectorNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
-    int64_t stamp_ns = 0;
-    if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
-        RCLCPP_WARN_THROTTLE(
-            this->get_logger(), *this->get_clock(), 1000,
-            "Ignoring Odometry with invalid timestamp.");
-        return;
-    }
-    if (msg->header.frame_id != odom_frame_id_ || msg->child_frame_id != base_frame_id_) {
-        return;
-    }
-    if (has_seen_odom_stamp_ && stamp_ns <= last_seen_odom_stamp_ns_) {
-        RCLCPP_WARN_THROTTLE(
-            this->get_logger(), *this->get_clock(), 1000,
-            "Ignoring duplicate or regressing Odometry timestamp.");
-        return;
-    }
-    has_seen_odom_stamp_ = true;
-    last_seen_odom_stamp_ns_ = stamp_ns;
-
-    auto& pending = get_or_create_pending_odom(stamp_ns);
-    pending.has_odom = true;
-    pending.odom_valid = false;
-
-    const auto& pos = msg->pose.pose.position;
-    const auto& ori = msg->pose.pose.orientation;
-    const auto& lin = msg->twist.twist.linear;
-    const auto& ang = msg->twist.twist.angular;
-    if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
-        !std::isfinite(ori.w) || !std::isfinite(ori.x) || !std::isfinite(ori.y) || !std::isfinite(ori.z) ||
-        !std::isfinite(lin.x) || !std::isfinite(lin.y) || !std::isfinite(lin.z) ||
-        !std::isfinite(ang.x) || !std::isfinite(ang.y) || !std::isfinite(ang.z)) {
-        has_fault_odom_stamp_ = true;
-        last_fault_odom_stamp_ns_ = stamp_ns;
-        try_commit_paired_odom(stamp_ns);
-        return;
-    }
-    const double qn = std::sqrt(ori.w * ori.w + ori.x * ori.x + ori.y * ori.y + ori.z * ori.z);
-    if (!std::isfinite(qn) || qn < 1e-6) {
-        has_fault_odom_stamp_ = true;
-        last_fault_odom_stamp_ns_ = stamp_ns;
-        try_commit_paired_odom(stamp_ns);
-        return;
-    }
-    for (double c : msg->pose.covariance) {
-        if (!std::isfinite(c)) {
-            has_fault_odom_stamp_ = true;
-            last_fault_odom_stamp_ns_ = stamp_ns;
-            try_commit_paired_odom(stamp_ns);
-            return;
-        }
-    }
-    for (double c : msg->twist.covariance) {
-        if (!std::isfinite(c)) {
-            has_fault_odom_stamp_ = true;
-            last_fault_odom_stamp_ns_ = stamp_ns;
-            try_commit_paired_odom(stamp_ns);
-            return;
-        }
-    }
-    if (msg->pose.covariance[0] < 0.0 || msg->pose.covariance[7] < 0.0 ||
-        msg->pose.covariance[14] < 0.0 || msg->pose.covariance[35] < 0.0) {
-        has_fault_odom_stamp_ = true;
-        last_fault_odom_stamp_ns_ = stamp_ns;
-        try_commit_paired_odom(stamp_ns);
-        return;
-    }
-
-    quad_nav_core::LegOdomState ost{};
-    ost.sim_time_s = static_cast<double>(stamp_ns) * 1e-9;
-    ost.initialized = true;
-    ost.pos_odom = {pos.x, pos.y, pos.z};
-    ost.quat_odom_body_wxyz = {ori.w / qn, ori.x / qn, ori.y / qn, ori.z / qn};
-    ost.vel_body = {lin.x, lin.y, lin.z};
-    ost.ang_vel_body = {ang.x, ang.y, ang.z};
-    for (std::size_t i = 0; i < 36; ++i) {
-        ost.pose_cov_6x6[i] = msg->pose.covariance[i];
-        ost.twist_cov_6x6[i] = msg->twist.covariance[i];
-    }
-
-    pending.odom_valid = true;
-    pending.odom = ost;
-    try_commit_paired_odom(stamp_ns);
 }
 
 void BridgeDetectorNode::publish_markers(
@@ -572,7 +391,7 @@ void BridgeDetectorNode::publish_status_json(
     bool vision_valid) {
     std_msgs::msg::String msg;
     std::ostringstream oss;
-    oss << std::fixed << std::setprecision(5);
+    oss << std::fixed << std::setprecision(9);
     oss << "{"
         << "\"sim_time_s\":" << det.sim_time_s << ","
         << "\"vision_valid\":" << (vision_valid ? "true" : "false") << ","
@@ -634,7 +453,7 @@ void BridgeDetectorNode::on_depth_image(const sensor_msgs::msg::Image::SharedPtr
 
     // Require fresh IMU and available odom
     const bool imu_fresh = has_imu_ && (std::llabs(stamp_ns - last_imu_stamp_ns_) <= max_imu_age_ns_);
-    if (!imu_fresh || !has_odom_) {
+    if (!imu_fresh || !has_odom_ || !pairs_.valid_capture(stamp_ns)) {
         RCLCPP_WARN_THROTTLE(
             this->get_logger(), *this->get_clock(), 1000,
             "Skipping bridge detection: waiting for fresh IMU and /quad_nav/odom.");
@@ -716,10 +535,6 @@ void BridgeDetectorNode::on_depth_image(const sensor_msgs::msg::Image::SharedPtr
     const auto det_st = detector_.detect(view, latest_imu_quat_wxyz_, det_res);
     if (det_st != quad_nav_core::Status::kOk) {
         return;
-    }
-
-    if (has_unpaired_or_invalid_odom_near(stamp_ns)) {
-        det_res.verdict = quad_nav_core::EvidenceStatus::kReject;
     }
 
     quad_nav_core::BridgeTrackState track_st{};

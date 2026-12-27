@@ -1637,6 +1637,85 @@ void test_stage6_detectors_skills_mission_and_abi_v8() {
               "gait_capability_gap",
           "Stage6 attribution string");
 
+    // On an incline the odometry can pass the predicted exit before the body does.
+    // On a short landing, start braking as the body reaches the last stair.
+    for (auto type : {ObstacleType::kRamp, ObstacleType::kStairs}) {
+        RampStairsFsmConfig cfg{};
+        cfg.target_type = type;
+        cfg.nominal_length_m = type == ObstacleType::kRamp ? 1.0 : 0.8;
+        RampStairsSkillFSM skill(cfg);
+        RampStairsDetectionResult det{};
+        det.verdict = EvidenceStatus::kPass;
+        det.detected_type = type;
+        det.entrance_bg = {cfg.approach_offset_m, 0., 0.};
+        det.slope_deg = 20.0;
+        LegOdomState odom{};
+        odom.initialized = true;
+        odom.health = LegOdomHealth::kHealthy;
+        odom.active_stance_legs = 4;
+        odom.confidence = 0.9;
+        const std::array<double, 12> stand = {
+            0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44};
+        RampStairsFsmOutput out{};
+        auto tick = [&](double x, double pitch, bool detect) {
+            odom.sim_time_s += 0.02;
+            odom.pos_odom[0] = x;
+            odom.quat_odom_body_wxyz = {std::cos(pitch/2), 0., std::sin(pitch/2), 0.};
+            det.sim_time_s = odom.sim_time_s;
+            check(skill.step(odom.sim_time_s, odom, 0., stand, detect ? &det : nullptr, out) == Status::kOk,
+                  "Stage6 landing update");
+        };
+        for (int i = 0; i < cfg.min_lock_votes; ++i) tick(0., 0., true);
+        check(out.state == BridgeFsmState::kCross, "Stage6 landing approach");
+        const double edge = cfg.approach_offset_m + cfg.nominal_length_m;
+        for (int i = 0; i < 20; ++i) tick(edge - 0.3, 0., false);
+        if (type == ObstacleType::kStairs) {
+            tick(edge + 0.01, 0., false);
+            check(out.vx_cmd > 0.0 && out.vx_cmd <= 0.22, "Stage6 brake on the top landing");
+        } else {
+            for (int i = 0; i < 10; ++i) tick(edge + 0.4, -0.17, false);
+            check(out.state == BridgeFsmState::kVerify && !out.skill_completed,
+                  "Stage6 slope must not be mistaken for the top landing");
+        }
+        for (int i = 0; i < 8; ++i) tick(edge + 0.42, 0., false);
+        check(out.state == BridgeFsmState::kNext && out.skill_completed, "Stage6 level landing verified");
+    }
+
+    // A straight rough traversal has a planned run-out beyond the nominal exit.
+    // FK alone can report clearance early when the feet slip on the approach.
+    {
+        RoughPitFsmConfig cfg{};
+        RoughPitSkillFSM skill(cfg);
+        RoughPitDetectionResult det{};
+        det.verdict = EvidenceStatus::kPass;
+        det.entrance_bg = {1.0, 0., 0.};
+        LegOdomState odom{};
+        odom.initialized = true;
+        odom.health = LegOdomHealth::kHealthy;
+        odom.active_stance_legs = 4;
+        odom.confidence = 0.9;
+        odom.quat_odom_body_wxyz = {1., 0., 0., 0.};
+        const std::array<double, 12> stand = {
+            0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44};
+        RoughPitFsmOutput out{};
+        auto tick = [&](double x, bool detect) {
+            odom.sim_time_s += 0.02;
+            odom.pos_odom[0] = x;
+            det.sim_time_s = odom.sim_time_s;
+            check(skill.step(odom.sim_time_s, odom, 0., stand, detect ? &det : nullptr, out) == Status::kOk,
+                  "Stage6 straight pit update");
+        };
+        for (int i = 0; i < cfg.min_lock_votes; ++i) tick(0., true);
+        const double edge = det.entrance_bg[0] + cfg.arm1_length_m;
+        for (int i = 0; i < 10; ++i) tick(edge + 0.40, false);
+        check(out.rear_foot_min_s_past_exit_m >= cfg.rear_foot_clear_margin_m &&
+              out.state == BridgeFsmState::kCross && !out.skill_completed,
+              "Stage6 straight pit needs the run-out even after FK clearance");
+        for (int i = 0; i < 10; ++i) tick(edge + cfg.exit_clear_extra_m, false);
+        check(out.state == BridgeFsmState::kNext && out.skill_completed,
+              "Stage6 straight pit completed after run-out and settled clearance");
+    }
+
     // 2. MissionManager airborne e-stop & multi-stage config validation
     {
         MissionCourseConfig mcfg{};

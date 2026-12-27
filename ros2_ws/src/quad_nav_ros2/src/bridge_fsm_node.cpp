@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include <Eigen/Core>
+#include <nlohmann/json.hpp>
 #include <Eigen/Geometry>
 
 #include "quad_nav_core/depth_projection.hpp"
@@ -68,53 +69,6 @@ bool quat_to_yaw(double w, double x, double y, double z, double& yaw_out) noexce
     return std::isfinite(yaw_out);
 }
 
-bool extract_json_number(const std::string& json, const std::string& key, double& val_out) noexcept {
-    const std::string needle = "\"" + key + "\":";
-    const std::size_t pos = json.find(needle);
-    if (pos == std::string::npos) {
-        return false;
-    }
-    std::size_t i = pos + needle.size();
-    while (i < json.size() && (json[i] == ' ' || json[i] == '\t')) {
-        ++i;
-    }
-    if (i >= json.size() || json.compare(i, 4, "null") == 0) {
-        return false;
-    }
-    try {
-        std::size_t consumed = 0;
-        const double v = std::stod(json.substr(i), &consumed);
-        if (consumed > 0 && std::isfinite(v)) {
-            val_out = v;
-            return true;
-        }
-    } catch (...) {
-        return false;
-    }
-    return false;
-}
-
-bool extract_json_bool(const std::string& json, const std::string& key, bool& val_out) noexcept {
-    const std::string needle = "\"" + key + "\":";
-    const std::size_t pos = json.find(needle);
-    if (pos == std::string::npos) {
-        return false;
-    }
-    std::size_t i = pos + needle.size();
-    while (i < json.size() && (json[i] == ' ' || json[i] == '\t')) {
-        ++i;
-    }
-    if (json.compare(i, 4, "true") == 0) {
-        val_out = true;
-        return true;
-    }
-    if (json.compare(i, 5, "false") == 0) {
-        val_out = false;
-        return true;
-    }
-    return false;
-}
-
 geometry_msgs::msg::Point make_pt(double x, double y, double z) {
     geometry_msgs::msg::Point p;
     p.x = x;
@@ -142,6 +96,9 @@ BridgeFsmNode::BridgeFsmNode(const rclcpp::NodeOptions& options)
 
     odom_frame_id_ = this->declare_parameter<std::string>("odom_frame_id", "odom");
     base_frame_id_ = this->declare_parameter<std::string>("base_frame_id", "base_link");
+    if (odom_frame_id_.empty() || base_frame_id_.empty()) {
+        throw std::invalid_argument("odom_frame_id and base_frame_id must not be empty");
+    }
 
     control_rate_hz_ = this->declare_parameter<double>("control_rate_hz", 50.0);
     if (!std::isfinite(control_rate_hz_) || control_rate_hz_ <= 0.0 || control_rate_hz_ > 500.0) {
@@ -262,6 +219,10 @@ void BridgeFsmNode::on_camera_info(const sensor_msgs::msg::CameraInfo::SharedPtr
     if (st != quad_nav_core::Status::kOk) {
         return;
     }
+    if (intr.width != cam_intrinsics_.width || intr.height != cam_intrinsics_.height ||
+        cam_frame_id_ != msg->header.frame_id) {
+        pending_depth_ = false;
+    }
     cam_intrinsics_ = intr;
     cam_frame_id_ = msg->header.frame_id;
     has_cam_info_ = true;
@@ -275,7 +236,8 @@ void BridgeFsmNode::on_depth_image(const sensor_msgs::msg::Image::SharedPtr msg)
     if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
         return;
     }
-    if (last_depth_stamp_ns_ > 0 && stamp_ns <= last_depth_stamp_ns_) {
+    if (std::llabs(stamp_ns - last_imu_stamp_ns_) > 200000000LL ||
+        stamp_ns <= last_depth_stamp_ns_) {
         return;
     }
     if (!cam_frame_id_.empty() && msg->header.frame_id != cam_frame_id_) {
@@ -334,221 +296,39 @@ void BridgeFsmNode::on_depth_image(const sensor_msgs::msg::Image::SharedPtr msg)
     pending_depth_ = true;
 }
 
-BridgeFsmNode::PendingOdomSample& BridgeFsmNode::get_or_create_pending_odom(int64_t stamp_ns) {
-    for (auto& item : pending_odom_buf_) {
-        if (item.stamp_ns == stamp_ns) {
-            return item;
-        }
-    }
-    PendingOdomSample fresh{};
-    fresh.stamp_ns = stamp_ns;
-    pending_odom_buf_.push_back(fresh);
-    while (pending_odom_buf_.size() > kMaxPendingBuf) {
-        pending_odom_buf_.pop_front();
-    }
-    return pending_odom_buf_.back();
-}
-
-void BridgeFsmNode::try_commit_paired_odom(int64_t stamp_ns) {
-    for (auto it = pending_odom_buf_.begin(); it != pending_odom_buf_.end(); ++it) {
-        if (it->stamp_ns != stamp_ns) {
-            continue;
-        }
-        if (!it->has_odom || !it->has_status) {
-            return;
-        }
-        const PendingOdomSample pair = *it;
-        pending_odom_buf_.erase(pending_odom_buf_.begin(), it + 1);
-
-        if (!pair.odom_valid || !pair.status_valid) {
-            if (has_odom_) {
-                latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-                latest_odom_.confidence = 0.0;
-                publish_cmd(0.0, 0.0, 0.0);
-            }
-            return;
-        }
-        if (has_odom_ && stamp_ns <= last_odom_stamp_ns_) {
-            return;
-        }
-
-        quad_nav_core::LegOdomState st = pair.odom;
-        const double xy_var = st.pose_cov_6x6[0] + st.pose_cov_6x6[7];
-        if (xy_var > max_pos_var_m2_) {
-            st.health = quad_nav_core::LegOdomHealth::kDegraded;
-            st.confidence = 0.0;
-        } else {
-            st.health = pair.health;
-            st.confidence = pair.confidence;
-        }
-        st.active_stance_legs = pair.stance_legs;
-
-        has_odom_ = true;
-        last_odom_stamp_ns_ = stamp_ns;
-        last_odom_rx_steady_ = std::chrono::steady_clock::now();
-        latest_odom_ = st;
-
-        if (st.health != quad_nav_core::LegOdomHealth::kHealthy) {
-            publish_cmd(0.0, 0.0, 0.0);
-        }
-        return;
-    }
-}
-
 void BridgeFsmNode::on_odom_status(const geometry_msgs::msg::Vector3Stamped::SharedPtr msg) {
-    int64_t stamp_ns = 0;
-    if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
-        return;
-    }
-    if (msg->header.frame_id != odom_frame_id_) {
-        return;
-    }
-    if (has_seen_status_stamp_ && stamp_ns <= last_seen_status_stamp_ns_) {
-        return;
-    }
-    has_seen_status_stamp_ = true;
-    last_seen_status_stamp_ns_ = stamp_ns;
-
-    auto& pending = get_or_create_pending_odom(stamp_ns);
-    pending.has_status = true;
-
-    if (!std::isfinite(msg->vector.x) || !std::isfinite(msg->vector.y) || !std::isfinite(msg->vector.z) ||
-        msg->vector.y < 0.0 || msg->vector.y > 1.0) {
-        pending.status_valid = false;
-        if (has_odom_) {
-            latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-            latest_odom_.confidence = 0.0;
-            publish_cmd(0.0, 0.0, 0.0);
-        }
-        return;
-    }
-    const long long iv = std::llround(msg->vector.x);
-    if (iv < 0 || iv > 4 || std::abs(msg->vector.x - static_cast<double>(iv)) > 1e-3) {
-        pending.status_valid = false;
-        if (has_odom_) {
-            latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-            latest_odom_.confidence = 0.0;
-            publish_cmd(0.0, 0.0, 0.0);
-        }
-        return;
-    }
-
-    pending.status_valid = true;
-    pending.health = static_cast<quad_nav_core::LegOdomHealth>(iv);
-    pending.confidence = msg->vector.y;
-    pending.stance_legs = static_cast<int32_t>(std::llround(msg->vector.z));
-
-    if (pending.health != quad_nav_core::LegOdomHealth::kHealthy ||
-        pending.confidence < fsm_.config().min_odom_confidence_cross) {
-        if (has_odom_ && stamp_ns >= last_odom_stamp_ns_) {
-            latest_odom_.health = pending.health;
-            latest_odom_.confidence = pending.confidence;
-            latest_odom_.active_stance_legs = pending.stance_legs;
-        }
-        publish_cmd(0.0, 0.0, 0.0);
-    }
-
-    try_commit_paired_odom(stamp_ns);
+    int64_t ns = 0;
+    if (msg->header.frame_id != odom_frame_id_ || !parse_valid_stamp_ns(msg->header.stamp, ns)) return;
+    handle_odom_event(pairs_.status(ns, *msg, fsm_.config().min_odom_confidence_cross, odom_timeout_sec_, true));
 }
 
 void BridgeFsmNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
-    int64_t stamp_ns = 0;
-    if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
-        return;
-    }
-    if (msg->header.frame_id != odom_frame_id_ || msg->child_frame_id != base_frame_id_) {
-        return;
-    }
-    if (has_seen_odom_stamp_ && stamp_ns <= last_seen_odom_stamp_ns_) {
-        return;
-    }
-    has_seen_odom_stamp_ = true;
-    last_seen_odom_stamp_ns_ = stamp_ns;
+    int64_t ns = 0;
+    if (msg->header.frame_id != odom_frame_id_ || msg->child_frame_id != base_frame_id_ ||
+        !parse_valid_stamp_ns(msg->header.stamp, ns)) return;
+    handle_odom_event(pairs_.odom(ns, *msg, max_pos_var_m2_, odom_timeout_sec_));
+}
 
-    auto& pending = get_or_create_pending_odom(stamp_ns);
-    pending.has_odom = true;
-    pending.odom_valid = false;
-
-    const auto& pos = msg->pose.pose.position;
-    const auto& ori = msg->pose.pose.orientation;
-    const auto& lin = msg->twist.twist.linear;
-    const auto& ang = msg->twist.twist.angular;
-    if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
-        !std::isfinite(ori.w) || !std::isfinite(ori.x) || !std::isfinite(ori.y) || !std::isfinite(ori.z) ||
-        !std::isfinite(lin.x) || !std::isfinite(lin.y) || !std::isfinite(lin.z) ||
-        !std::isfinite(ang.x) || !std::isfinite(ang.y) || !std::isfinite(ang.z)) {
-        if (has_odom_) {
-            latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-            latest_odom_.confidence = 0.0;
-            publish_cmd(0.0, 0.0, 0.0);
-        }
+void BridgeFsmNode::handle_odom_event(OdomPairBuffer::Event event) {
+    if (event == OdomPairBuffer::Event::kReady) {
+        latest_odom_ = pairs_.state();
+        last_odom_rx_steady_ = pairs_.received();
+        has_odom_ = true;
+        if (latest_odom_.health == quad_nav_core::LegOdomHealth::kHealthy) return;
+    } else if (event == OdomPairBuffer::Event::kWaiting) {
+        if (has_odom_ && pairs_.skewed()) publish_cmd(0.0, 0.0, 0.0);
         return;
+    } else {
+        const bool valid_status = event == OdomPairBuffer::Event::kStopStatus;
+        latest_odom_.health = valid_status ? pairs_.stop_health() : quad_nav_core::LegOdomHealth::kFault;
+        latest_odom_.confidence = valid_status ? pairs_.stop_confidence() : 0.0;
     }
-    const double qn = std::sqrt(ori.w * ori.w + ori.x * ori.x + ori.y * ori.y + ori.z * ori.z);
-    if (!std::isfinite(qn) || qn < 1e-6) {
-        if (has_odom_) {
-            latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-            latest_odom_.confidence = 0.0;
-            publish_cmd(0.0, 0.0, 0.0);
-        }
-        return;
-    }
-    for (double c : msg->pose.covariance) {
-        if (!std::isfinite(c)) {
-            if (has_odom_) {
-                latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-                latest_odom_.confidence = 0.0;
-                publish_cmd(0.0, 0.0, 0.0);
-            }
-            return;
-        }
-    }
-    for (double c : msg->twist.covariance) {
-        if (!std::isfinite(c)) {
-            if (has_odom_) {
-                latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-                latest_odom_.confidence = 0.0;
-                publish_cmd(0.0, 0.0, 0.0);
-            }
-            return;
-        }
-    }
-    if (msg->pose.covariance[0] < 0.0 || msg->pose.covariance[7] < 0.0 ||
-        msg->pose.covariance[14] < 0.0 || msg->pose.covariance[35] < 0.0) {
-        if (has_odom_) {
-            latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-            latest_odom_.confidence = 0.0;
-            publish_cmd(0.0, 0.0, 0.0);
-        }
-        return;
-    }
-
-    const Eigen::Quaterniond q_ob(ori.w / qn, ori.x / qn, ori.y / qn, ori.z / qn);
-    const Eigen::Vector3d v_body(lin.x, lin.y, lin.z);
-    const Eigen::Vector3d v_odom = q_ob.toRotationMatrix() * v_body;
-
-    quad_nav_core::LegOdomState st{};
-    st.sim_time_s = static_cast<double>(stamp_ns) * 1e-9;
-    st.initialized = true;
-    st.pos_odom = {pos.x, pos.y, pos.z};
-    st.quat_odom_body_wxyz = {q_ob.w(), q_ob.x(), q_ob.y(), q_ob.z()};
-    st.vel_body = {v_body.x(), v_body.y(), v_body.z()};
-    st.vel_odom = {v_odom.x(), v_odom.y(), v_odom.z()};
-    st.ang_vel_body = {ang.x, ang.y, ang.z};
-    for (std::size_t i = 0; i < 36; ++i) {
-        st.pose_cov_6x6[i] = msg->pose.covariance[i];
-        st.twist_cov_6x6[i] = msg->twist.covariance[i];
-    }
-
-    pending.odom_valid = true;
-    pending.odom = st;
-    try_commit_paired_odom(stamp_ns);
-
-    if (has_odom_ && (stamp_ns - last_odom_stamp_ns_) > 45000000LL) {
-        latest_odom_.health = quad_nav_core::LegOdomHealth::kFault;
-        latest_odom_.confidence = 0.0;
-        publish_cmd(0.0, 0.0, 0.0);
-    }
+    pending_depth_ = false;
+    has_track_ = false;
+    status_length_known_ = false;
+    pending_vision_valid_ = false;
+    pending_new_vision_ = false;
+    publish_cmd(0.0, 0.0, 0.0);
 }
 
 void BridgeFsmNode::on_bridge_track(const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
@@ -559,7 +339,7 @@ void BridgeFsmNode::on_bridge_track(const geometry_msgs::msg::PoseStamped::Share
     if (msg->header.frame_id != odom_frame_id_) {
         return;
     }
-    if (has_track_ && stamp_ns <= last_track_stamp_ns_) {
+    if (!pairs_.valid_capture(stamp_ns) || stamp_ns <= last_track_stamp_ns_) {
         return;
     }
     const auto& p = msg->pose.position;
@@ -595,36 +375,29 @@ void BridgeFsmNode::on_bridge_track(const geometry_msgs::msg::PoseStamped::Share
 }
 
 void BridgeFsmNode::on_bridge_status(const std_msgs::msg::String::SharedPtr msg) {
-    const std::string& s = msg->data;
-    double w = 0.0, h = 0.0, L = 0.0;
-    bool len_known = false;
-    bool is_locked = false;
-    bool vis_valid = true;
-
-    if (extract_json_number(s, "width_m", w) && w > 0.10 && w < 2.0) {
-        status_width_m_ = w;
+    const auto data = nlohmann::json::parse(msg->data, nullptr, false);
+    if (!data.is_object() || !has_odom_) return;
+    const auto number = [&](const char* key) {
+        auto it = data.find(key);
+        return it != data.end() && it->is_number() ? it->get<double>() : std::numeric_limits<double>::quiet_NaN();
+    };
+    const double capture = number("sim_time_s");
+    if (!std::isfinite(capture) || capture <= 0 || capture >= 2147483648.0) return;
+    const int64_t ns = std::llround(capture * 1e9);
+    if (ns <= last_status_stamp_ns_ || !pairs_.valid_capture(ns)) return;
+    if (!data.contains("vision_valid") || !data["vision_valid"].is_boolean()) return;
+    last_status_stamp_ns_ = ns;
+    const double width = number("width_m"), height = number("height_m"), length = number("length_m");
+    if (width > 0.10 && width < 2.0) status_width_m_ = width;
+    if (height > 0.01 && height < 0.8) status_height_m_ = height;
+    status_length_known_ = data.contains("length_known") && data["length_known"] == true &&
+        length > 0.30 && length < 8.0;
+    if (status_length_known_) status_length_m_ = length;
+    pending_new_vision_ = true;
+    pending_vision_valid_ = data["vision_valid"].get<bool>();
+    if (!pending_vision_valid_ || (data.contains("is_locked") && data["is_locked"] == false)) {
+        latest_track_.is_locked = false;
     }
-    if (extract_json_number(s, "height_m", h) && h > 0.01 && h < 0.8) {
-        status_height_m_ = h;
-    }
-    if (extract_json_bool(s, "length_known", len_known)) {
-        status_length_known_ = len_known;
-        if (len_known && extract_json_number(s, "length_m", L) && L > 0.30 && L < 8.0) {
-            status_length_m_ = L;
-        }
-    }
-    if (extract_json_bool(s, "vision_valid", vis_valid)) {
-        pending_new_vision_ = true;
-        pending_vision_valid_ = vis_valid;
-        if (!vis_valid) {
-            latest_track_.is_locked = false;
-        }
-    } else if (extract_json_bool(s, "is_locked", is_locked)) {
-        if (!is_locked) {
-            latest_track_.is_locked = false;
-        }
-    }
-    has_status_msg_ = true;
 }
 
 void BridgeFsmNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr msg) {
@@ -707,7 +480,8 @@ void BridgeFsmNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
 }
 
 void BridgeFsmNode::on_timer() {
-    if (!has_odom_ || !has_joints_) {
+    if (!has_odom_ || !has_joints_ ||
+        (pairs_.skewed() && latest_odom_.health == quad_nav_core::LegOdomHealth::kHealthy)) {
         publish_cmd(0.0, 0.0, 0.0);
         return;
     }
@@ -720,13 +494,16 @@ void BridgeFsmNode::on_timer() {
         return;
     }
 
-    // Advance strictly monotonic FSM clock aligned with odom or wall dt
+    // Never count a second wall timer tick as a new capture. Slow camera
+    // processing must not advance settle counters, ALIGN or the blind budget.
     const double cand_t = latest_odom_.sim_time_s;
-    if (cand_t > fsm_sim_time_s_ + 1e-6) {
-        fsm_sim_time_s_ = cand_t;
-    } else {
-        fsm_sim_time_s_ += control_dt_s_;
+    if (cand_t <= fsm_sim_time_s_ && odom_age_s <= odom_timeout_sec_ &&
+        latest_odom_.health == quad_nav_core::LegOdomHealth::kHealthy) {
+        publish_cmd(last_cmd_[0], last_cmd_[1], last_cmd_[2]);
+        return;
     }
+    // A fault can arrive without a new pose. Deliver the stop to the FSM too.
+    fsm_sim_time_s_ = std::max(cand_t, fsm_sim_time_s_ + 1e-6);
 
     const quad_nav_core::BridgeTrackState* tr_ptr =
         (has_track_ && latest_track_.is_locked) ? &latest_track_ : nullptr;
@@ -737,6 +514,7 @@ void BridgeFsmNode::on_timer() {
     // On-deck visual observer during CROSS / ALIGN when live depth stream is subscribed!
     quad_nav_core::BridgeDeckAheadObs deck_obs{};
     const quad_nav_core::BridgeDeckAheadObs* deck_obs_ptr = nullptr;
+    if (pending_depth_ && !pairs_.valid_capture(last_depth_stamp_ns_)) pending_depth_ = false;
     if (pending_depth_ && has_cam_info_) {
         const bool depth_valid = (pending_depth_valid_ratio_ >= 0.05);
         const auto st_cur = fsm_.state();
@@ -786,7 +564,7 @@ void BridgeFsmNode::on_timer() {
         out);
     last_fsm_out_ = out;
 
-    if (st != quad_nav_core::Status::kOk ||
+    if (st != quad_nav_core::Status::kOk || latest_odom_.health != quad_nav_core::LegOdomHealth::kHealthy ||
         !std::isfinite(out.vx_cmd) || !std::isfinite(out.vy_cmd) || !std::isfinite(out.wz_cmd)) {
         publish_cmd(0.0, 0.0, 0.0);
     } else {
@@ -797,6 +575,7 @@ void BridgeFsmNode::on_timer() {
 }
 
 void BridgeFsmNode::publish_cmd(double vx, double vy, double wz) {
+    last_cmd_ = {vx, vy, wz};
     geometry_msgs::msg::TwistStamped msg;
     msg.header.stamp = this->get_clock()->now();
     msg.header.frame_id = base_frame_id_;

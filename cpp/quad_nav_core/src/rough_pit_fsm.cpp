@@ -384,7 +384,11 @@ Status RoughPitSkillFSM::step(
         out.vy_cmd = tout.vy_cmd;
         out.wz_cmd = tout.wz_cmd;
 
-        if (last_rear_foot_past_exit_ >= cfg_.rear_foot_clear_margin_m || tout.reached) {
+        // Loose footing can advance FK odometry while the body is still in the pit.
+        // On a straight traversal, keep the planned run-out up to the tracker goal.
+        // A turn uses the second arm's exit line, which can move with wall observations.
+        const bool turning = cfg_.arm2_length_m > 0.2 && std::abs(cfg_.l_turn_deg) > 10.0;
+        if (tout.reached || (turning && last_rear_foot_past_exit_ >= cfg_.rear_foot_clear_margin_m)) {
             state_ = BridgeFsmState::kVerify;
             verify_settled_ticks_ = 0;
         }
