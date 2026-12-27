@@ -1,0 +1,132 @@
+{
+  "stage": 2,
+  "mode": "full_acceptance",
+  "all_passed": true,
+  "non_ros2_passed": true,
+  "checks": {
+    "standing_30s_pass": true,
+    "four_motions_pass": true,
+    "airborne_degradation_pass": true,
+    "truth_isolation_pass": true,
+    "cpp_speed_pass": true,
+    "ros2_status": "passed",
+    "ros2_pass": true
+  },
+  "standing_30s": {
+    "steps": 1500,
+    "duration_s": 29.999999999998316,
+    "final_drift_cm": 0.6173945932482753,
+    "max_drift_cm": 0.6173945932482753,
+    "threshold_cm": 2.0
+  },
+  "cpp_latency_1500_steps": {
+    "mean_us": 164.53583689872175,
+    "p99_us": 252.90441670222208
+  },
+  "motions": {
+    "fwd": {
+      "label": "Forward (vx=0.50)",
+      "pass": true,
+      "window_0_41m": {
+        "num_windows": 549,
+        "trans_3d_p95_cm": 0.9713166938362627,
+        "trans_3d_max_cm": 1.5284486237610129,
+        "trans_2d_p95_cm": 0.6625053730695358,
+        "yaw_p95_deg": 0.042585104729372984,
+        "yaw_max_deg": 0.09059344740175469
+      },
+      "window_0_90m": {
+        "num_windows": 501,
+        "trans_3d_p95_cm": 1.587786243606137,
+        "trans_3d_max_cm": 1.8540414348176506,
+        "trans_2d_p95_cm": 0.9047564430876445,
+        "yaw_p95_deg": 0.051870018280261554,
+        "yaw_max_deg": 0.08696570525844334
+      }
+    },
+    "lat": {
+      "label": "Lateral (vy=0.35)",
+      "pass": true,
+      "window_0_41m": {
+        "num_windows": 524,
+        "trans_3d_p95_cm": 1.8235024907622344,
+        "trans_3d_max_cm": 2.085634034651496,
+        "trans_2d_p95_cm": 1.572941257241256,
+        "yaw_p95_deg": 0.03201345978638096,
+        "yaw_max_deg": 0.04898247771535363
+      },
+      "window_0_90m": {
+        "num_windows": 447,
+        "trans_3d_p95_cm": 3.7587994067348633,
+        "trans_3d_max_cm": 4.161701493610729,
+        "trans_2d_p95_cm": 3.1186264522107896,
+        "yaw_p95_deg": 0.03862925734144749,
+        "yaw_max_deg": 0.06160739166402105
+      }
+    },
+    "turn": {
+      "label": "Turn+Fwd (vx=0.45, wz=0.40)",
+      "pass": true,
+      "window_0_41m": {
+        "num_windows": 545,
+        "trans_3d_p95_cm": 1.2250941220220548,
+        "trans_3d_max_cm": 1.3468870778664144,
+        "trans_2d_p95_cm": 1.1597186650784004,
+        "yaw_p95_deg": 0.049342800241578395,
+        "yaw_max_deg": 0.08073036038536849
+      },
+      "window_0_90m": {
+        "num_windows": 490,
+        "trans_3d_p95_cm": 2.046779828297531,
+        "trans_3d_max_cm": 2.148239802382504,
+        "trans_2d_p95_cm": 1.9926277824093193,
+        "yaw_p95_deg": 0.07945618160882896,
+        "yaw_max_deg": 0.12556905234338367
+      }
+    },
+    "diag": {
+      "label": "Diagonal (vx=0.40, vy=0.25)",
+      "pass": true,
+      "window_0_41m": {
+        "num_windows": 544,
+        "trans_3d_p95_cm": 1.3102936199691952,
+        "trans_3d_max_cm": 1.620935553382407,
+        "trans_2d_p95_cm": 0.5486522020574855,
+        "yaw_p95_deg": 0.07908414176906214,
+        "yaw_max_deg": 0.10018519192672076
+      },
+      "window_0_90m": {
+        "num_windows": 490,
+        "trans_3d_p95_cm": 2.2971436344601157,
+        "trans_3d_max_cm": 2.955241906640265,
+        "trans_2d_p95_cm": 0.9291759778296075,
+        "yaw_p95_deg": 0.13932263511492743,
+        "yaw_max_deg": 0.16041242192048932
+      }
+    }
+  },
+  "airborne_degradation": {
+    "pass": true,
+    "ground_confidence": 0.9936038257086781,
+    "airborne_min_confidence": 0.05000000201884296,
+    "ground_pos_cov_trace": 0.00016070050184148902,
+    "airborne_max_pos_cov_trace": 1.9358749716282218,
+    "cov_inflation_ratio": 12046.477449944248,
+    "saw_airborne_or_degraded_health": true
+  },
+  "truth_isolation": {
+    "pass": true,
+    "steps": 100,
+    "bit_exact": true
+  },
+  "ros2_verification": {
+    "status": "PASS",
+    "pass": true,
+    "returncode": 0,
+    "detail": "[PASS] ROS 2 Humble leg_odom_node full regression passed | shuffled_joint_diff=(pos=0.0e+00, quat=0.0e+00, vel=0.0e+00) | yaw_err=0.0094deg | odom_tf_path_sync=EXACT | fault_injection_and_recovery=SAFE"
+  },
+  "artifacts": {
+    "overview_png": "/tmp/quad-codex-26.iWRWodG0/end2/stage2_odom_overview.png",
+    "ros2_sample_npz": "/tmp/quad-codex-26.iWRWodG0/end2/stage2_ros2_sample.npz"
+  }
+}

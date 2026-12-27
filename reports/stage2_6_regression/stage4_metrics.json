@@ -1,0 +1,88 @@
+{
+  "mode": "full_acceptance",
+  "ros2_status": "passed",
+  "non_ros2_passed": true,
+  "all_passed": true,
+  "total_runtime_s": 23.210729822021676,
+  "gates": {
+    "pos_lock_rate_ge_95_of_100": true,
+    "pos_lon_p95_le_4cm": true,
+    "pos_lat_p95_le_2cm": true,
+    "pos_yaw_p95_le_2deg": true,
+    "exit_occluded_length_unknown": true,
+    "neg_false_locks_eq_0_of_100": true,
+    "truth_isolation_bit_exact": true,
+    "cpp_mean_lt_5ms": true,
+    "ros2_stage4_passed": true
+  },
+  "positive_100": {
+    "total_trials": 100,
+    "locked_in_window_count": 100,
+    "lock_rate": 1.0,
+    "lon_p95_cm": 0.5674195349413409,
+    "lon_max_cm": 0.9010851657604352,
+    "lon_mean_cm": 0.49840776655837793,
+    "lat_p95_cm": 0.1439333176604101,
+    "lat_max_cm": 0.269174575292177,
+    "lat_mean_cm": 0.05041228748409585,
+    "yaw_p95_deg": 0.23273169057166826,
+    "yaw_max_deg": 0.351134735863315,
+    "yaw_mean_deg": 0.10776981992057276,
+    "width_p95_cm": 1.1581421127358251,
+    "height_p95_cm": 0.007573896944523539
+  },
+  "exit_occluded": {
+    "locked": true,
+    "length_known_at_lock": false,
+    "all_3m_unseen_length_unknown": true,
+    "passed": true
+  },
+  "negative_100": {
+    "total_trials": 100,
+    "false_locks": 0,
+    "by_group": {
+      "G1_Flat_Frustum": {
+        "trials": 25,
+        "false_locks": 0,
+        "false_pass_frames": 0
+      },
+      "G2_0.8m_Platform": {
+        "trials": 25,
+        "false_locks": 0,
+        "false_pass_frames": 0
+      },
+      "G3_LPit_Rough": {
+        "trials": 25,
+        "false_locks": 0,
+        "false_pass_frames": 0
+      },
+      "G4_NaN_Occlusion": {
+        "trials": 25,
+        "false_locks": 0,
+        "false_pass_frames": 0
+      }
+    }
+  },
+  "truth_isolation": {
+    "bit_exact": true,
+    "digest_count": 120
+  },
+  "cpp_speed_450_frames": {
+    "num_frames": 450,
+    "mean_ms": 2.4436686530114256,
+    "median_ms": 2.4392240011366084,
+    "p95_ms": 2.565678114478942,
+    "p99_ms": 2.661060189420823,
+    "max_ms": 2.787748002447188
+  },
+  "ros2_stage4": {
+    "passed": true,
+    "returncode": 0,
+    "duration_s": 3.9754423559934366,
+    "stdout": "[PASS] ROS 2 Humble bridge_detector_node + TF tree (odom->base_link->base_gravity 25/25) passed | neg_false_locks=0 | fault_rejection=SAFE | pos_lock_err=(lon=0.00cm, lat=0.01cm, yaw=0.01deg) | length_known=False (no fabrication) | markers=6",
+    "stderr": "",
+    "skipped": false,
+    "status": "passed"
+  },
+  "preview_image": "../../../../tmp/quad-codex-26.iWRWodG0/end4/stage4_bridge_overview.png"
+}

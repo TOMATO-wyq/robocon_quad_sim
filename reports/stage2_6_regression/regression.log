@@ -1,0 +1,401 @@
+[ad7db9b · Stage 2 · default, skip ROS and retained file]
+NameError: name 'math' is not defined. Did you mean: 'Path'?
+NameError: name 'math' is not defined. Did you mean: 'Path'?
+{
+  "stage": 2,
+  "mode": "full_acceptance",
+  "all_passed": true,
+  "non_ros2_passed": true,
+
+[ad7db9b · control, bad IMU, oversized joints and late RGB]
+control 25 /25
+imu 0 /25
+joints 0 /25
+AssertionError: ('/camera/color/image_raw', 25)
+
+[ad7db9b · stages 3–6 · interleaved faults and late pairs]
+AssertionError: [('tracker', "['airborne', 'nan', 'inf', 'stale status', 'stale odom', 'expired single packet', 'expired single packet']"), ('conf', "('conf', 1.12)"), ('x', "('x', 1.12)"), (-1, '(-1, 1.12)'), (5, '(5, 1.12)'), (1.5, '(1.5, 1.12)'), ('bridge_fsm_node', 'late status renewed stale odometry'), ('mission_manager_node', 'late status renewed stale odometry')]
+
+[Stage 6 · premature action feedback before guard]
+E                   AssertionError: PRE_STAGE_ALIGN feedback completed a future request
+FAILED tests/test_stage6_mission.py::test_stage6_pre_stage_align_action_request_and_perturbed_adapter
+
+[Stages 5–6 · intermediate regression before transient recovery fix]
+mission_manager_node transient degradation latched a fault
+
+[Stage 4 · 450 frames, mean and P95 in milliseconds]
+final4 {"num_frames": 450, "mean_ms": 2.4601222306955606, "median_ms": 2.4538214929634705, "p95_ms": 2.569818578194827, "p99_ms": 2.6907707221107557, "max_ms": 3.2222980225924402}
+re4 {"num_frames": 450, "mean_ms": 6.040653724339791, "median_ms": 5.790650480776094, "p95_ms": 7.668421750713603, "p99_ms": 11.16971295065012, "max_ms": 16.047807002905756}
+end4 {"num_frames": 450, "mean_ms": 2.4436686530114256, "median_ms": 2.4392240011366084, "p95_ms": 2.565678114478942, "p99_ms": 2.661060189420823, "max_ms": 2.787748002447188}
+
+[Stage 5 · reference versus vectorized depth]
+60/60 depth frames byte-identical
+
+[Stage 6 · s6 · intermediate three-stage run, missed exits]
+{"trials": 100, "passed": 92, "pass_rate": 0.92, "falls": 0, "wrong_order_count": 0, "missed_stage_count": 4, "attributions": {"none": 92, "vision_fail": 0, "odom_drift": 1, "tracker_sat": 3, "gait_capability_gap": 0, "gait_fail": 0, "timeout": 0, "exit_mismatch": 4, "order_error": 0}, "elapsed_s": 162.7}
+{"trial": 48, "order": ["l_piles_slalom", "ramp", "stairs"], "exit_checks": [{"type": "l_piles_slalom", "position": [5.604007560169504, 2.125229646297052, 0.3034563391209781], "past_exit_m": 0.3701454400313615, "lateral_m": 0.09572355463898585, "reached": true}, {"type": "ramp", "position": [5.4853907861423, 4.5447997511678935, 0.6052386036793709], "past_exit_m": -0.02414373707640516, "lateral_m": -0.029407567893735803, "reached": false}, {"type": "stairs", "position": [5.391870220525045, 7.77608319304939, 1.0194261233758868], "past_exit_m": 0.530548679728661, "lateral_m": 0.011291368639125138, "reached": true}]}
+{"trial": 56, "order": ["ramp", "stairs", "narrow_bridge"], "exit_checks": [{"type": "ramp", "position": [3.2682875454896245, 0.0003561240065120918, 0.5927006192703973], "past_exit_m": -0.11043964708587406, "lateral_m": -0.052313267416367625, "reached": false}, {"type": "stairs", "position": [6.363879962911825, 0.11175034440371602, 1.0193612733941346], "past_exit_m": 0.4871448150106735, "lateral_m": -0.008141876815484297, "reached": true}, {"type": "narrow_bridge", "position": [11.147457103959823, 0.17800067707232242, 1.024191940376987], "past_exit_m": 0.39270156045702476, "lateral_m": -0.017266815698862133, "reached": true}]}
+{"trial": 89, "order": ["l_piles_slalom", "narrow_bridge", "ramp"], "exit_checks": [{"type": "l_piles_slalom", "position": [5.653020273593252, 2.173071456033776, 0.3046699527144207], "past_exit_m": 0.3444578347244769, "lateral_m": 0.09963196886189252, "reached": true}, {"type": "narrow_bridge", "position": [5.578711522991174, 6.737372730184843, 0.31153091875323885], "past_exit_m": 0.38379421678630643, "lateral_m": -0.01388317428862404, "reached": true}, {"type": "ramp", "position": [5.678948683461953, 8.881386384438256, 0.613707696272411], "past_exit_m": -0.01479279667738631, "lateral_m": 0.016492245556939178, "reached": false}]}
+{"trial": 96, "order": ["l_piles_slalom", "ramp", "rough_pit"], "exit_checks": [{"type": "l_piles_slalom", "position": [5.556875557179255, 2.1174488223248793, 0.3030304320822504], "past_exit_m": 0.3491749040251786, "lateral_m": 0.10813761320325543, "reached": true}, {"type": "ramp", "position": [5.463909313052982, 4.752437478612754, 0.6112888066347011], "past_exit_m": -0.014481212752342931, "lateral_m": -0.0476057757531084, "reached": false}, {"type": "rough_pit", "position": [5.403930487878986, 8.289190007709777, 0.6744528884402066], "past_exit_m": 0.0610316832141784, "lateral_m": -0.025812597291385103, "reached": true}]}
+
+[Stage 6 · final6 · intermediate three-stage run, missed exits]
+{"trials": 100, "passed": 94, "pass_rate": 0.94, "falls": 0, "wrong_order_count": 0, "missed_stage_count": 1, "attributions": {"none": 94, "vision_fail": 0, "odom_drift": 1, "tracker_sat": 4, "gait_capability_gap": 0, "gait_fail": 0, "timeout": 0, "exit_mismatch": 1, "order_error": 0}, "elapsed_s": 140.1}
+{"trial": 83, "order": ["l_piles_slalom", "ramp", "rough_pit"], "exit_checks": [{"type": "l_piles_slalom", "position": [5.448550573390657, 2.1773214640870853, 0.30639524437675436], "past_exit_m": 0.3730779132092541, "lateral_m": 0.1041678460852653, "reached": true}, {"type": "ramp", "position": [5.389964631829816, 4.905629652748967, 0.6357006221518832], "past_exit_m": 0.11142314092512684, "lateral_m": -0.05885320418429018, "reached": true}, {"type": "rough_pit", "position": [5.323105385723112, 8.138535481820481, 0.6782922041049414], "past_exit_m": -0.035974395284894545, "lateral_m": -0.047458266677808406, "reached": false}]}
+
+[Stage 6 · straight pit trial 83, before and after full run-out]
+[{'type': 'l_piles_slalom', 'position': [5.448550573390657, 2.1773214640870853, 0.30639524437675436], 'past_exit_m': 0.3730779132092541, 'lateral_m': 0.1041678460852653, 'reached': True}, {'type': 'ramp', 'position': [5.389964631829816, 4.905629652748967, 0.6357006221518832], 'past_exit_m': 0.11142314092512684, 'lateral_m': -0.05885320418429018, 'reached': True}, {'type': 'rough_pit', 'position': [5.323105385723112, 8.138535481820481, 0.6782922041049414], 'past_exit_m': -0.035974395284894545, 'lateral_m': -0.047458266677808406, 'reached': False}]
+[{'type': 'l_piles_slalom', 'position': [5.448550573390657, 2.1773214640870853, 0.30639524437675436], 'past_exit_m': 0.3730779132092541, 'lateral_m': 0.1041678460852653, 'reached': True}, {'type': 'ramp', 'position': [5.389964631829816, 4.905629652748967, 0.6357006221518832], 'past_exit_m': 0.11142314092512684, 'lateral_m': -0.05885320418429018, 'reached': True}, {'type': 'rough_pit', 'position': [5.298628397802086, 8.266523722579086, 0.6835807246161787], 'past_exit_m': 0.09201384547370983, 'lateral_m': -0.022981278756782575, 'reached': True}]
+
+[Stage 6 · L pit · index, x at y=0.45, x at reported clear, in lane at line]
+line 50 -5.7583 -5.6486 True
+line 65 -5.8035 -5.5946 True
+line 66 -5.6591 -5.5673 False
+line 70 -5.3161 -5.2573 False
+line 72 -5.6529 -5.611 False
+line 84 -5.458 -5.3137 False
+line 98 -5.6368 -5.5339 False
+
+[finish_release.log]
+1/1 Test #1: test_quad_nav_core ...............   Passed    0.10 sec
+100% tests passed, 0 tests failed out of 1
+Total Test time (real) =   0.11 sec
+
+[finish_ubsan.log]
+1/1 Test #1: test_quad_nav_core ...............   Passed    0.32 sec
+100% tests passed, 0 tests failed out of 1
+Total Test time (real) =   0.32 sec
+
+[finish_ros.log]
+Summary: 1 package finished [3.24s]
+[OK] Built quad_nav_ros2 in /home/tomato/code/robocon_quad_sim/ros2_ws
+
+[finish_py.log]
+110 passed, 30 warnings in 117.81s (0:01:57)
+
+[archive_release.log]
+1/1 Test #1: test_quad_nav_core ...............   Passed    0.13 sec
+100% tests passed, 0 tests failed out of 1
+Total Test time (real) =   0.13 sec
+
+[archive_pytest.log]
+99 passed, 30 warnings in 103.89s (0:01:43)
+
+[archive_ros.log]
+Summary: 1 package finished [3.30s]
+[OK] Built quad_nav_ros2 in /tmp/quad-codex-26.iWRWodG0/clean_final/ros2_ws
+
+[archive_timing.log]
+PASS tracker
+PASS conf
+PASS x
+PASS -1
+PASS 5
+PASS 1.5
+PASS bridge_fsm_node
+PASS mission_manager_node
+
+[Stage 1 · Humble · 1/5]
+[PASS] ROS 2 Humble depth_pointcloud_node full regression passed | pts=58293 | z_bg_err_p95=0.00003mm max=0.00003mm | big_endian_32FC1_16UC1=OK | u16_280_3500_exact=2100 | stamp_2_0_0_neg=SAFE | imu_cov_neg1_ooo_stale=SAFE | static_tf=(0.2800,0.0000,0.1050)
+
+[Stage 1 · Humble · 2/5]
+[PASS] ROS 2 Humble depth_pointcloud_node full regression passed | pts=58293 | z_bg_err_p95=0.00003mm max=0.00003mm | big_endian_32FC1_16UC1=OK | u16_280_3500_exact=2100 | stamp_2_0_0_neg=SAFE | imu_cov_neg1_ooo_stale=SAFE | static_tf=(0.2800,0.0000,0.1050)
+
+[Stage 1 · Humble · 3/5]
+[PASS] ROS 2 Humble depth_pointcloud_node full regression passed | pts=58293 | z_bg_err_p95=0.00003mm max=0.00003mm | big_endian_32FC1_16UC1=OK | u16_280_3500_exact=2100 | stamp_2_0_0_neg=SAFE | imu_cov_neg1_ooo_stale=SAFE | static_tf=(0.2800,0.0000,0.1050)
+
+[Stage 1 · Humble · 4/5]
+[PASS] ROS 2 Humble depth_pointcloud_node full regression passed | pts=58293 | z_bg_err_p95=0.00003mm max=0.00003mm | big_endian_32FC1_16UC1=OK | u16_280_3500_exact=2100 | stamp_2_0_0_neg=SAFE | imu_cov_neg1_ooo_stale=SAFE | static_tf=(0.2800,0.0000,0.1050)
+
+[Stage 1 · Humble · 5/5]
+[PASS] ROS 2 Humble depth_pointcloud_node full regression passed | pts=58293 | z_bg_err_p95=0.00003mm max=0.00003mm | big_endian_32FC1_16UC1=OK | u16_280_3500_exact=2100 | stamp_2_0_0_neg=SAFE | imu_cov_neg1_ooo_stale=SAFE | static_tf=(0.2800,0.0000,0.1050)
+
+[Stage 2 · Humble · 1/5]
+Future malformed imu: 25/25, final estimate identical to control
+Future malformed joints: 25/25, final estimate identical to control
+RGB subscriber delayed by 650 ms: 50/50 on all four streams
+[PASS] ROS 2 Humble leg_odom_node full regression passed | shuffled_joint_diff=(pos=0.0e+00, quat=0.0e+00, vel=0.0e+00) | yaw_err=0.0094deg | odom_tf_path_sync=EXACT | fault_injection_and_recovery=SAFE
+
+[Stage 2 · Humble · 2/5]
+Future malformed imu: 25/25, final estimate identical to control
+Future malformed joints: 25/25, final estimate identical to control
+RGB subscriber delayed by 650 ms: 50/50 on all four streams
+[PASS] ROS 2 Humble leg_odom_node full regression passed | shuffled_joint_diff=(pos=0.0e+00, quat=0.0e+00, vel=0.0e+00) | yaw_err=0.0094deg | odom_tf_path_sync=EXACT | fault_injection_and_recovery=SAFE
+
+[Stage 2 · Humble · 3/5]
+Future malformed imu: 25/25, final estimate identical to control
+Future malformed joints: 25/25, final estimate identical to control
+RGB subscriber delayed by 650 ms: 50/50 on all four streams
+[PASS] ROS 2 Humble leg_odom_node full regression passed | shuffled_joint_diff=(pos=0.0e+00, quat=0.0e+00, vel=0.0e+00) | yaw_err=0.0094deg | odom_tf_path_sync=EXACT | fault_injection_and_recovery=SAFE
+
+[Stage 2 · Humble · 4/5]
+Future malformed imu: 25/25, final estimate identical to control
+Future malformed joints: 25/25, final estimate identical to control
+RGB subscriber delayed by 650 ms: 50/50 on all four streams
+[PASS] ROS 2 Humble leg_odom_node full regression passed | shuffled_joint_diff=(pos=0.0e+00, quat=0.0e+00, vel=0.0e+00) | yaw_err=0.0094deg | odom_tf_path_sync=EXACT | fault_injection_and_recovery=SAFE
+
+[Stage 2 · Humble · 5/5]
+Future malformed imu: 25/25, final estimate identical to control
+Future malformed joints: 25/25, final estimate identical to control
+RGB subscriber delayed by 650 ms: 50/50 on all four streams
+[PASS] ROS 2 Humble leg_odom_node full regression passed | shuffled_joint_diff=(pos=0.0e+00, quat=0.0e+00, vel=0.0e+00) | yaw_err=0.0094deg | odom_tf_path_sync=EXACT | fault_injection_and_recovery=SAFE
+
+[Stage 3 · Humble · 1/5]
+[PASS] ROS 2 Humble path_tracker_node full regression passed | scurve_peak=(vx=0.380, vy=0.127, wz=0.180) | fault_rejection=SAFE | odom_timeout_estop=ZERO | goal_stop=ZERO
+
+[Stage 3 · Humble · 2/5]
+[PASS] ROS 2 Humble path_tracker_node full regression passed | scurve_peak=(vx=0.380, vy=0.127, wz=0.180) | fault_rejection=SAFE | odom_timeout_estop=ZERO | goal_stop=ZERO
+
+[Stage 3 · Humble · 3/5]
+[PASS] ROS 2 Humble path_tracker_node full regression passed | scurve_peak=(vx=0.380, vy=0.127, wz=0.180) | fault_rejection=SAFE | odom_timeout_estop=ZERO | goal_stop=ZERO
+
+[Stage 3 · Humble · 4/5]
+[PASS] ROS 2 Humble path_tracker_node full regression passed | scurve_peak=(vx=0.380, vy=0.127, wz=0.181) | fault_rejection=SAFE | odom_timeout_estop=ZERO | goal_stop=ZERO
+
+[Stage 3 · Humble · 5/5]
+[PASS] ROS 2 Humble path_tracker_node full regression passed | scurve_peak=(vx=0.380, vy=0.127, wz=0.180) | fault_rejection=SAFE | odom_timeout_estop=ZERO | goal_stop=ZERO
+
+[Stage 4 · Humble · 1/5]
+[PASS] ROS 2 Humble bridge_detector_node + TF tree (odom->base_link->base_gravity 25/25) passed | neg_false_locks=0 | fault_rejection=SAFE | pos_lock_err=(lon=0.00cm, lat=0.01cm, yaw=0.01deg) | length_known=False (no fabrication) | markers=6
+
+[Stage 4 · Humble · 2/5]
+[PASS] ROS 2 Humble bridge_detector_node + TF tree (odom->base_link->base_gravity 25/25) passed | neg_false_locks=0 | fault_rejection=SAFE | pos_lock_err=(lon=0.00cm, lat=0.01cm, yaw=0.01deg) | length_known=False (no fabrication) | markers=6
+
+[Stage 4 · Humble · 3/5]
+[PASS] ROS 2 Humble bridge_detector_node + TF tree (odom->base_link->base_gravity 25/25) passed | neg_false_locks=0 | fault_rejection=SAFE | pos_lock_err=(lon=0.00cm, lat=0.01cm, yaw=0.01deg) | length_known=False (no fabrication) | markers=6
+
+[Stage 4 · Humble · 4/5]
+[PASS] ROS 2 Humble bridge_detector_node + TF tree (odom->base_link->base_gravity 25/25) passed | neg_false_locks=0 | fault_rejection=SAFE | pos_lock_err=(lon=0.00cm, lat=0.01cm, yaw=0.01deg) | length_known=False (no fabrication) | markers=6
+
+[Stage 4 · Humble · 5/5]
+[PASS] ROS 2 Humble bridge_detector_node + TF tree (odom->base_link->base_gravity 25/25) passed | neg_false_locks=0 | fault_rejection=SAFE | pos_lock_err=(lon=0.00cm, lat=0.01cm, yaw=0.01deg) | length_known=False (no fabrication) | markers=6
+
+[Stage 5 · Humble · 1/5]
+[PASS] Stage 5 ROS 2 bridge_fsm_node + dual-node 3.0m integration verified!
+  full_crossing: {"seen_states": ["ALIGN", "CROSS", "LOCK", "NEXT", "SEARCH", "VERIFY"], "final_x": 2.803, "rear_foot_past_exit_m": 0.0432, "marker_namespaces": ["clearance_corridor", "entrance_edge", "exit_edge", "fk_feet", "frozen_entrance_edge", "fsm_hud", "fsm_path"]}
+  early_loss_hold: {"hold_reason": "UNEXPECTED_EARLY_VISION_LOSS", "stop_x": 0.012}
+  dual_node_3m: {"seen_states": ["ALIGN", "CROSS", "LOCK", "NEXT", "SEARCH", "VERIFY"], "final_x": 6.513, "bridge_length_m": 2.975, "rear_foot_past_exit_m": 0.048}
+
+[Stage 5 · Humble · 2/5]
+[PASS] Stage 5 ROS 2 bridge_fsm_node + dual-node 3.0m integration verified!
+  full_crossing: {"seen_states": ["ALIGN", "CROSS", "LOCK", "NEXT", "SEARCH", "VERIFY"], "final_x": 2.803, "rear_foot_past_exit_m": 0.0432, "marker_namespaces": ["clearance_corridor", "entrance_edge", "exit_edge", "fk_feet", "frozen_entrance_edge", "fsm_hud", "fsm_path"]}
+  early_loss_hold: {"hold_reason": "UNEXPECTED_EARLY_VISION_LOSS", "stop_x": 0.012}
+  dual_node_3m: {"seen_states": ["ALIGN", "CROSS", "NEXT", "SEARCH", "VERIFY"], "final_x": 6.509, "bridge_length_m": 2.976, "rear_foot_past_exit_m": 0.0422}
+
+[Stage 5 · Humble · 3/5]
+[PASS] Stage 5 ROS 2 bridge_fsm_node + dual-node 3.0m integration verified!
+  full_crossing: {"seen_states": ["ALIGN", "CROSS", "LOCK", "NEXT", "SEARCH", "VERIFY"], "final_x": 2.803, "rear_foot_past_exit_m": 0.043, "marker_namespaces": ["clearance_corridor", "entrance_edge", "exit_edge", "fk_feet", "frozen_entrance_edge", "fsm_hud", "fsm_path"]}
+  early_loss_hold: {"hold_reason": "UNEXPECTED_EARLY_VISION_LOSS", "stop_x": 0.012}
+  dual_node_3m: {"seen_states": ["ALIGN", "CROSS", "NEXT", "SEARCH", "VERIFY"], "final_x": 6.516, "bridge_length_m": 2.982, "rear_foot_past_exit_m": 0.0433}
+
+[Stage 5 · Humble · 4/5]
+[PASS] Stage 5 ROS 2 bridge_fsm_node + dual-node 3.0m integration verified!
+  full_crossing: {"seen_states": ["ALIGN", "CROSS", "LOCK", "NEXT", "SEARCH", "VERIFY"], "final_x": 2.803, "rear_foot_past_exit_m": 0.0432, "marker_namespaces": ["clearance_corridor", "entrance_edge", "exit_edge", "fk_feet", "frozen_entrance_edge", "fsm_hud", "fsm_path"]}
+  early_loss_hold: {"hold_reason": "UNEXPECTED_EARLY_VISION_LOSS", "stop_x": 0.012}
+  dual_node_3m: {"seen_states": ["ALIGN", "CROSS", "LOCK", "NEXT", "SEARCH", "VERIFY"], "final_x": 6.518, "bridge_length_m": 2.986, "rear_foot_past_exit_m": 0.0418}
+
+[Stage 5 · Humble · 5/5]
+[PASS] Stage 5 ROS 2 bridge_fsm_node + dual-node 3.0m integration verified!
+  full_crossing: {"seen_states": ["ALIGN", "CROSS", "LOCK", "NEXT", "SEARCH", "VERIFY"], "final_x": 2.803, "rear_foot_past_exit_m": 0.0432, "marker_namespaces": ["clearance_corridor", "entrance_edge", "exit_edge", "fk_feet", "frozen_entrance_edge", "fsm_hud", "fsm_path"]}
+  early_loss_hold: {"hold_reason": "UNEXPECTED_EARLY_VISION_LOSS", "stop_x": 0.012}
+  dual_node_3m: {"seen_states": ["ALIGN", "CROSS", "LOCK", "NEXT", "SEARCH", "VERIFY"], "final_x": 6.52, "bridge_length_m": 2.99, "rear_foot_past_exit_m": 0.0401}
+
+[Stage 6 · Humble · 1/5]
+[PASS] Stage 6 ROS 2 mission_manager_node loopback & 3-node TF verified!
+  multistage_gate: {"seen_stages": [0, 1], "seen_states": ["CAPABILITY_HOLD", "MISSION_COMPLETE", "PRE_STAGE_ALIGN", "RUNNING_STAGE"], "action_gate": "ACTION_CROUCH", "action_req_count": 156, "mission_complete_after_fb": true, "rejected_invalid_feedback": true, "marker_ns": ["mission_anchor", "mission_hud", "mission_path"]}
+  airborne_3node_tf: {"tf_parents": {"base_link": ["odom"], "base_gravity": ["base_link"]}, "airborne_hold_triggered": true}
+
+[Stage 6 · Humble · 2/5]
+[PASS] Stage 6 ROS 2 mission_manager_node loopback & 3-node TF verified!
+  multistage_gate: {"seen_stages": [0, 1], "seen_states": ["CAPABILITY_HOLD", "MISSION_COMPLETE", "PRE_STAGE_ALIGN", "RUNNING_STAGE"], "action_gate": "ACTION_CROUCH", "action_req_count": 155, "mission_complete_after_fb": true, "rejected_invalid_feedback": true, "marker_ns": ["mission_anchor", "mission_hud", "mission_path"]}
+  airborne_3node_tf: {"tf_parents": {"base_link": ["odom"], "base_gravity": ["base_link"]}, "airborne_hold_triggered": true}
+
+[Stage 6 · Humble · 3/5]
+[PASS] Stage 6 ROS 2 mission_manager_node loopback & 3-node TF verified!
+  multistage_gate: {"seen_stages": [0, 1], "seen_states": ["CAPABILITY_HOLD", "MISSION_COMPLETE", "PRE_STAGE_ALIGN", "RUNNING_STAGE"], "action_gate": "ACTION_CROUCH", "action_req_count": 155, "mission_complete_after_fb": true, "rejected_invalid_feedback": true, "marker_ns": ["mission_anchor", "mission_hud", "mission_path"]}
+  airborne_3node_tf: {"tf_parents": {"base_link": ["odom"], "base_gravity": ["base_link"]}, "airborne_hold_triggered": true}
+
+[Stage 6 · Humble · 4/5]
+[PASS] Stage 6 ROS 2 mission_manager_node loopback & 3-node TF verified!
+  multistage_gate: {"seen_stages": [0, 1], "seen_states": ["CAPABILITY_HOLD", "MISSION_COMPLETE", "PRE_STAGE_ALIGN", "RUNNING_STAGE"], "action_gate": "ACTION_CROUCH", "action_req_count": 156, "mission_complete_after_fb": true, "rejected_invalid_feedback": true, "marker_ns": ["mission_anchor", "mission_hud", "mission_path"]}
+  airborne_3node_tf: {"tf_parents": {"base_link": ["odom"], "base_gravity": ["base_link"]}, "airborne_hold_triggered": true}
+
+[Stage 6 · Humble · 5/5]
+[PASS] Stage 6 ROS 2 mission_manager_node loopback & 3-node TF verified!
+  multistage_gate: {"seen_stages": [0, 1], "seen_states": ["CAPABILITY_HOLD", "MISSION_COMPLETE", "PRE_STAGE_ALIGN", "RUNNING_STAGE"], "action_gate": "ACTION_CROUCH", "action_req_count": 156, "mission_complete_after_fb": true, "rejected_invalid_feedback": true, "marker_ns": ["mission_anchor", "mission_hud", "mission_path"]}
+  airborne_3node_tf: {"tf_parents": {"base_gravity": ["base_link"], "base_link": ["odom"]}, "airborne_hold_triggered": true}
+
+[Timing · Humble · 1/5]
+PASS tracker
+PASS conf
+PASS x
+PASS -1
+PASS 5
+PASS 1.5
+PASS bridge_fsm_node
+PASS mission_manager_node
+
+[Timing · Humble · 2/5]
+PASS tracker
+PASS conf
+PASS x
+PASS -1
+PASS 5
+PASS 1.5
+PASS bridge_fsm_node
+PASS mission_manager_node
+
+[Timing · Humble · 3/5]
+PASS tracker
+PASS conf
+PASS x
+PASS -1
+PASS 5
+PASS 1.5
+PASS bridge_fsm_node
+PASS mission_manager_node
+
+[Timing · Humble · 4/5]
+PASS tracker
+PASS conf
+PASS x
+PASS -1
+PASS 5
+PASS 1.5
+PASS bridge_fsm_node
+PASS mission_manager_node
+
+[Timing · Humble · 5/5]
+PASS tracker
+PASS conf
+PASS x
+PASS -1
+PASS 5
+PASS 1.5
+PASS bridge_fsm_node
+PASS mission_manager_node
+
+[end6 · interrupted, excluded from scores]
+{"mode":"incomplete","stage":6,"all_passed":false}
+
+[alternate6 · interrupted, excluded from scores]
+{"mode":"incomplete","stage":6,"all_passed":false}
+
+[3796e78 · earlier score before adding substep contact checks]
+[l_piles_slalom ] 100/100 (100.0%) | falls=0 | attrs={} | 117.7s
+  [Three-stage] 94/100 (94.0%) | falls=0 wrong_order=0 missed=0 | attrs={'none': 94, 'vision_fail': 0, 'odom_drift': 2, 'tracker_sat': 4, 'gait_capability_gap': 0, 'gait_fail': 0, 'timeout': 0, 'exit_mismatch': 0, 'order_error': 0} | 137.9s
+
+[3796e78 · contact point samples before the navigation fix]
+[{'trial': 5, 'substeps': 5864, 'pole_contacts': 338, 'hit': ['L_pile_corner', 'L_pile_negX1', 'L_pile_negX2', 'L_pile_negX3', 'L_pile_posY1', 'L_pile_posY2'], 'position': [6.10786321093801, 0.16137384160767018, 0.30320856343740654]}, {'trial': 56, 'substeps': 5576, 'pole_contacts': 263, 'hit': ['L_pile_corner', 'L_pile_negX1', 'L_pile_negX2', 'L_pile_negX3', 'L_pile_posY1', 'L_pile_posY2'], 'position': [6.11111474850958, 0.14681179375025666, 0.3037958379618945]}]
+
+[b66c31b · superseded run stopped after slalom]
+[l_piles_slalom ]  98/100 ( 98.0%) | falls=0 | attrs={'pole_contact': 2} | 174.7s
+hit L_pile_posY1 5875 [ 5.779 -0.76 ]
+hit L_pile_corner 4849 [ 6.242 -1.678]
+
+[Centred crossing · pilot]
+flatcross single 60 True 1774 {'physics_steps': 7096, 'contact_steps': 0, 'hit_poles': []} none
+flatcross single 69 True 1786 {'physics_steps': 7144, 'contact_steps': 0, 'hit_poles': []} none
+flatcross single 42 True 1766 {'physics_steps': 7064, 'contact_steps': 0, 'hit_poles': []} none
+flatcross single 56 True 1769 {'physics_steps': 7076, 'contact_steps': 0, 'hit_poles': []} none
+flatcross single 5 True 1856 {'physics_steps': 7424, 'contact_steps': 0, 'hit_poles': []} none
+
+[Model path and reduced sample]
+{"policy": "/tmp/quad-codex-26.iWRWodG0/retest_model.onnx", "policy_sha256": "6e5560628a4d5bb48144b9d52b3304f18aac08e9323304bda75165969d00c6cb", "mode": "debug_skip_ros2", "full_sample": false, "benchmark_passed": false, "all_gates_passed": false, "ros2_stage6": {"status": "skipped", "skipped": true, "passed": null}}
+TP Obstacles OK=True | Negatives OK=True
+  [narrow_bridge  ]   1/1 (100.0%) | falls=0 | attrs={} | 8.3s
+  [l_piles_slalom ]   1/1 (100.0%) | falls=0 | attrs={} | 12.4s
+  [ramp           ]   1/1 (100.0%) | falls=0 | attrs={} | 4.5s
+  [stairs         ]   1/1 (100.0%) | falls=0 | attrs={} | 2.9s
+  [rough_pit      ]   0/1 (  0.0%) | falls=0 | attrs={'timeout': 1} | 10.3s
+  [Three-stage] 1/1 (100.0%) | falls=0 wrong_order=0 missed=0 | attrs={'none': 1, 'vision_fail': 0, 'odom_drift': 0, 'tracker_sat': 0, 'gait_capability_gap': 0, 'gait_fail': 0, 'timeout': 0, 'exit_mismatch': 0, 'order_error': 0, 'pole_contact': 0} | 6.2s
+  [baseline          ]  1/1 (100.0%) | holds=0 falls=0
+  [vision_delay_80ms ]  1/1 (100.0%) | holds=0 falls=0
+  [burst_drop_3f     ]  0/1 (  0.0%) | holds=1 falls=0
+  [depth_holes_edge  ]  1/1 (100.0%) | holds=0 falls=0
+  [imu_bias_cmd_lag  ]  1/1 (100.0%) | holds=0 falls=0
+  [friction_low_045  ]  1/1 (100.0%) | holds=0 falls=0
+  [friction_high_105 ]  1/1 (100.0%) | holds=0 falls=0
+  [PASS] all_10_obstacles_tp_pass
+  [PASS] all_4_cross_confusion_negatives_rejected
+  [PASS] all_requested_trials_present
+  [PASS] narrow_bridge_ge_95pct
+  [PASS] l_piles_slalom_ge_95pct
+  [PASS] zero_slalom_contacts
+  [PASS] ramp_ge_95pct
+  [PASS] stairs_ge_95pct
+  [PASS] rough_pit_all_trials_scored_no_falls
+  [PASS] five_capability_stops_and_stairs_to_gap
+  [PASS] seven_layers_complete_or_safe_hold
+  [PASS] random_three_stage_courses_ge_90pct
+  [PASS] truth_isolation_bit_exact
+  [PASS] course_video_completed
+  [SKIP] ros2_stage6_passed
+
+[Stage 6 · complete run · exit 1]
+TP Obstacles OK=True | Negatives OK=True
+  [narrow_bridge  ] 100/100 (100.0%) | falls=0 | attrs={} | 82.7s
+  [l_piles_slalom ]  99/100 ( 99.0%) | falls=0 | attrs={'pole_contact': 1} | 167.0s
+  [ramp           ] 100/100 (100.0%) | falls=0 | attrs={} | 36.5s
+  [stairs         ]  96/100 ( 96.0%) | falls=0 | attrs={'odom_drift': 1, 'timeout': 3} | 25.8s
+  [rough_pit      ]  16/100 ( 16.0%) | falls=0 | attrs={'timeout': 77, 'exit_mismatch': 7} | 114.6s
+  [Three-stage] 90/100 (90.0%) | falls=0 wrong_order=0 missed=0 | attrs={'none': 90, 'vision_fail': 0, 'odom_drift': 2, 'tracker_sat': 3, 'gait_capability_gap': 0, 'gait_fail': 0, 'timeout': 0, 'exit_mismatch': 0, 'order_error': 0, 'pole_contact': 5} | 151.9s
+  [baseline          ] 20/20 (100.0%) | holds=0 falls=0
+  [vision_delay_80ms ] 20/20 (100.0%) | holds=0 falls=0
+  [burst_drop_3f     ] 17/20 ( 85.0%) | holds=3 falls=0
+  [depth_holes_edge  ] 20/20 (100.0%) | holds=0 falls=0
+  [imu_bias_cmd_lag  ] 20/20 (100.0%) | holds=0 falls=0
+  [friction_low_045  ] 20/20 (100.0%) | holds=0 falls=0
+  [friction_high_105 ] 20/20 (100.0%) | holds=0 falls=0
+  TruthIso bit_exact=True | C++ latency mean=1.31ms P95=5.293ms max=5.71ms
+  Video: completed=True fell=False frames=1068 size=9.63 MB
+  ROS 2 Stage 6: status=passed
+  [PASS] all_10_obstacles_tp_pass
+  [PASS] all_4_cross_confusion_negatives_rejected
+  [PASS] all_requested_trials_present
+  [PASS] narrow_bridge_ge_95pct
+  [PASS] l_piles_slalom_ge_95pct
+  [FAIL] zero_slalom_contacts
+  [PASS] ramp_ge_95pct
+  [PASS] stairs_ge_95pct
+  [PASS] rough_pit_all_trials_scored_no_falls
+  [PASS] five_capability_stops_and_stairs_to_gap
+  [PASS] seven_layers_complete_or_safe_hold
+  [PASS] random_three_stage_courses_ge_90pct
+  [PASS] truth_isolation_bit_exact
+  [PASS] course_video_completed
+  [PASS] ros2_stage6_passed
+  BENCHMARK FAILED
+  Real course completed: False | all gates passed: False
+  Required crossings not demonstrated: ['high_wall', 'platform_gap']
+  Optional crossings: ['limit_frame', 'stepping_stones', 'tire_array']
+  Total Time : 699.24 s
+
+[Archived contact audit · single, three-stage and demonstration]
+{"replays": 164, "physics_steps": 1416848, "contact_steps": 96, "single_hits": [95], "course_hits": [11, 22, 47, 75, 92]}
+
+[ac9d343 · exact replay of contact failures]
+Checking [95]
+Trace [7017, 7018, 7019, 7020, 7021, 7022] bodies ['RL_shank_link'] dt 0.005
+Matched 95 {'physics_steps': 7160, 'contact_steps': 6, 'hit_poles': ['L_pile_posY2']}
+Checking [11, 22, 47, 75, 92]
+Trace [10371, 10372, 10373, 10374, 10375, 10376, 10377, 10378, 10383, 10399, 10400, 10401, 10402, 10403, 10404, 10405, 10406, 10407, 10408, 10411, 10412, 10413, 10414, 10415, 10417, 10419, 10420, 10421, 10423, 10425, 10426, 10428, 10430, 10432, 10433, 10448, 10449, 10450] bodies ['RL_shank_link'] dt 0.005
+Trace [10581] bodies ['RL_shank_link'] dt 0.005
+Trace [8570, 8571, 8572, 8573, 8574, 8575, 8576, 8577, 8578, 8579, 8580, 8581, 8582, 8583, 8584, 8585, 8586, 8587, 8588, 8589, 8590, 8591, 8592, 8593, 8594, 8595] bodies ['RL_shank_link'] dt 0.005
+Trace [11335, 11336, 11337, 11338, 11339, 11340] bodies ['RL_shank_link'] dt 0.005
+Trace [10851, 10852, 10853, 10854, 10855, 10856, 10857, 10858, 10859, 10860, 10861, 10862, 10863, 10864, 10865, 10866, 10867, 10868, 10869] bodies ['RL_shank_link'] dt 0.005
+Matched 11 {'physics_steps': 10524, 'contact_steps': 38, 'hit_poles': ['terrain0_c6_c_13']}
+Matched 22 {'physics_steps': 10684, 'contact_steps': 1, 'hit_poles': ['terrain0_c6_c_130']}
+Matched 47 {'physics_steps': 10284, 'contact_steps': 26, 'hit_poles': ['terrain0_c6_c_9']}
+Matched 75 {'physics_steps': 11420, 'contact_steps': 6, 'hit_poles': ['terrain0_c6_c_12']}
+Matched 92 {'physics_steps': 10972, 'contact_steps': 19, 'hit_poles': ['terrain0_c6_c_129']}
+
+[Separate, unscored exit approach pilot · six failures and three controls]
+exit_aligned single 95 True 1866 {'physics_steps': 7464, 'contact_steps': 0, 'hit_poles': []} none
+exit_aligned single 60 True 1835 {'physics_steps': 7340, 'contact_steps': 0, 'hit_poles': []} none
+exit_aligned single 69 True 1822 {'physics_steps': 7288, 'contact_steps': 0, 'hit_poles': []} none
+exit_aligned single 5 True 1904 {'physics_steps': 7616, 'contact_steps': 0, 'hit_poles': []} none
+exit_aligned course 11 True 2666 {'physics_steps': 10664, 'contact_steps': 0, 'hit_poles': []} none
+exit_aligned course 22 True 2720 {'physics_steps': 10880, 'contact_steps': 0, 'hit_poles': []} none
+exit_aligned course 47 True 2587 {'physics_steps': 10348, 'contact_steps': 0, 'hit_poles': []} none
+exit_aligned course 75 True 2902 {'physics_steps': 11608, 'contact_steps': 0, 'hit_poles': []} none
+exit_aligned course 92 True 2790 {'physics_steps': 11160, 'contact_steps': 0, 'hit_poles': []} none
