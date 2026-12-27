@@ -66,7 +66,7 @@ from quad_nav import (
     VelocityCmd,
 )
 from quad_nav.adapters import PerturbationConfig, PerturbedSensorAdapter, SimSensorAdapter
-from quad_nav.eval.mission_metrics import arena_exit_reached, course_exit_checks
+from quad_nav.eval.mission_metrics import PoleContactReplay, arena_exit_reached, course_exit_checks
 from quad_nav.eval import TruthLogger, is_robot_fallen
 from quad_sim.runner import MuJoCoSim2SimRunner
 from quad_sim.scene_manager import register_terrain_extension
@@ -91,6 +91,7 @@ ATTRIBUTION_KEYS = [
     "timeout",
     "exit_mismatch",
     "order_error",
+    "pole_contact",
 ]
 
 
@@ -275,6 +276,7 @@ def _run_single_stage_chunk(args_tuple: tuple) -> list[dict]:
             fell = False
             completed = False
             mout = None
+            replay = PoleContactReplay(runner, procedural=False) if pole_centers is not None else None
             min_pole_dist = 9.9
             min_circle_dist = {"A": 9.9, "C": 9.9, "B": 9.9}
 
@@ -283,7 +285,8 @@ def _run_single_stage_chunk(args_tuple: tuple) -> list[dict]:
                 ost = odom.update(ProprioPacket.from_sensor_packet(pkt))
                 rec = truth.record_from_runner(runner)
                 fell |= bool(is_robot_fallen(rec.pos_world_m, rec.rpy_rad))
-                if pole_centers is not None:
+                if replay is not None:
+                    replay.record(runner)
                     d_p = float(np.min(np.linalg.norm(pole_centers - rec.pos_world_m[:2], axis=1)))
                     min_pole_dist = min(min_pole_dist, d_p)
                 if req_circles is not None:
@@ -302,6 +305,7 @@ def _run_single_stage_chunk(args_tuple: tuple) -> list[dict]:
 
             exit_reached = arena_exit_reached(obstacle_key, rec.pos_world_m)
             passed = bool(completed and not fell and exit_reached)
+            contacts = replay.score(runner) if replay is not None else None
             if obstacle_key == "l_piles_slalom" and passed:
                 # Verify all 3 required circles A/C/B were genuinely visited within reasonable body overlap (<= 0.35 m)
                 circles_ok = all(d <= 0.35 for d in min_circle_dist.values())
@@ -309,6 +313,10 @@ def _run_single_stage_chunk(args_tuple: tuple) -> list[dict]:
             attr = "none" if passed else _attribute_failure(mout, fell, not completed)
             if completed and not fell and not passed:
                 attr = "exit_mismatch"
+            if contacts and contacts["contact_steps"]:
+                passed = False
+                if not fell:
+                    attr = "pole_contact"
             lg = mgr.get_stage_logs()[0]
             results.append(
                 {
@@ -324,6 +332,7 @@ def _run_single_stage_chunk(args_tuple: tuple) -> list[dict]:
                     "attribution": attr,
                     "steps": int(k + 1),
                     "lock_dist_m": round(float(lg.first_lock_dist_m), 3),
+                    "pole_replay": contacts,
                     "min_pole_dist_m": round(min_pole_dist, 3) if pole_centers is not None else None,
                     "circle_dists_m": {ck: round(v, 3) for ck, v in min_circle_dist.items()} if req_circles else None,
                 }
@@ -574,10 +583,14 @@ def _run_random_course_worker(args_tuple: tuple) -> list[dict]:
             wrong_order = False
             last_stage_idx = 0
             clears = []
+            has_poles = any(sp["type"] == "l_piles_slalom" for sp in perm_specs)
+            replay = PoleContactReplay(runner, procedural=True) if has_poles else None
             max_steps = 3600
 
             for k in range(max_steps):
                 pkt = adapter.step(VelocityCmd(0.0, 0.0, 0.0) if k < 20 else cmd)
+                if replay is not None:
+                    replay.record(runner)
                 ost = odom.update(ProprioPacket.from_sensor_packet(pkt))
                 rec = truth.record_from_runner(runner)
                 fell |= bool(is_robot_fallen(rec.pos_world_m, rec.rpy_rad))
@@ -614,11 +627,17 @@ def _run_random_course_worker(args_tuple: tuple) -> list[dict]:
             attr = "none" if passed else _attribute_failure(mout, fell, not completed)
             if not fell and (wrong_order or missed_stage):
                 attr = "order_error" if wrong_order else "exit_mismatch"
+            contacts = replay.score(runner) if replay is not None else None
+            if contacts and contacts["contact_steps"]:
+                passed = False
+                if not (fell or wrong_order or missed_stage):
+                    attr = "pole_contact"
             results.append(
                 {
                     "trial": int(tid),
                     "order": [sp["type"] for sp in perm_specs],
                     "layout": perm_specs,
+                    "pole_replay": contacts,
                     "exit_checks": checks,
                     "completed": completed,
                     "passed": passed,
@@ -628,7 +647,7 @@ def _run_random_course_worker(args_tuple: tuple) -> list[dict]:
                     "completed_stages": int(mout.completed_stages) if mout else 0,
                     "num_stages": len(stage_specs),
                     "attribution": attr,
-                    "failed_stage_type": next(
+                    "failed_stage_type": "l_piles_slalom" if attr == "pole_contact" else next(
                         (check["type"] for check in checks if not check["reached"]),
                         perm_specs[min(mout.active_stage_index, len(perm_specs) - 1)]["type"]
                         if not passed and mout is not None else None),
@@ -866,8 +885,10 @@ def _record_course_video(video_path: Path) -> dict:
         cmd = VelocityCmd(0.0, 0.0, 0.0)
         mout = None
 
+        replay = PoleContactReplay(runner, procedural=True)
         for k in range(3800):
             pkt = adapter.step(VelocityCmd(0.0, 0.0, 0.0) if k < 20 else cmd)
+            replay.record(runner)
             ost = odom.update(ProprioPacket.from_sensor_packet(pkt))
             rec = truth.record_from_runner(runner)
             if is_robot_fallen(rec.pos_world_m, rec.rpy_rad):
@@ -918,6 +939,7 @@ def _record_course_video(video_path: Path) -> dict:
                 break
             if mout is not None and mout.mission_state in (MissionState.SAFETY_HOLD, MissionState.FAILED):
                 break
+        contacts = replay.score(runner)
     finally:
         writer.release()
         bird_renderer.close()
@@ -931,7 +953,9 @@ def _record_course_video(video_path: Path) -> dict:
         "scope": "Procedural four-stage demonstration, no platform gap",
         "fsm_completed": completed,
         "exit_checks": checks,
-        "completed": completed and len(checks) == len(perm_specs) and all(c["reached"] for c in checks),
+        "pole_replay": contacts,
+        "completed": (completed and len(checks) == len(perm_specs) and all(c["reached"] for c in checks)
+                      and not contacts["contact_steps"]),
         "fell": fell,
         "frames": frames_written,
         "size_mb": round(video_path.stat().st_size / (1024 * 1024), 2) if video_path.is_file() else 0.0,
@@ -985,9 +1009,9 @@ def _plot_stage6_overview(
 
     # Panel 2: 100 Random Course Permutations Attribution Matrix
     ax2 = fig.add_subplot(gs[0, 1], facecolor="#1e293b")
-    attr_labels = ["passed\n(none)", "vision\nfail", "odom\ndrift", "tracker\nsat", "cap\ngap", "gait\nfail", "timeout", "exit", "order"]
+    attr_labels = ["passed\n(none)", "vision\nfail", "odom\ndrift", "tracker\nsat", "cap\ngap", "gait\nfail", "timeout", "exit", "order", "pole"]
     attr_vals = [course_stats["attributions"].get(k, 0) for k in ATTRIBUTION_KEYS]
-    a_cols = ["#22c55e", "#f43f5e", "#fb923c", "#facc15", "#a855f7", "#ef4444", "#64748b", "#dc2626", "#be123c"]
+    a_cols = ["#22c55e", "#f43f5e", "#fb923c", "#facc15", "#a855f7", "#ef4444", "#64748b", "#dc2626", "#be123c", "#f97316"]
     abars = ax2.bar(np.arange(len(ATTRIBUTION_KEYS)), attr_vals, color=a_cols, width=0.62)
     for b, v in zip(abars, attr_vals):
         ax2.text(b.get_x() + b.get_width() / 2.0, v + 1.2, str(v), ha="center", va="bottom", color="#f8fafc", fontsize=9.2, fontweight="bold")
@@ -1235,6 +1259,11 @@ def main() -> int:
             [t["trial"] for t in course_trials] == list(range(args.course_trials))),
         "narrow_bridge_ge_95pct": single_stats["narrow_bridge"]["passed"] >= req_95 and single_stats["narrow_bridge"]["falls"] == 0,
         "l_piles_slalom_ge_95pct": single_stats["l_piles_slalom"]["passed"] >= req_95 and single_stats["l_piles_slalom"]["falls"] == 0,
+        "zero_slalom_contacts": (
+            all(t["pole_replay"]["contact_steps"] == 0 for t in single_stats["l_piles_slalom"]["trial_log"])
+            and all(t["pole_replay"]["contact_steps"] == 0 for t in course_trials if "l_piles_slalom" in t["order"])
+            and video_info["pole_replay"]["contact_steps"] == 0
+        ),
         "ramp_ge_95pct": single_stats["ramp"]["passed"] >= req_95 and single_stats["ramp"]["falls"] == 0,
         "stairs_ge_95pct": single_stats["stairs"]["passed"] >= req_95 and single_stats["stairs"]["falls"] == 0,
         "rough_pit_all_trials_scored_no_falls": (single_stats["rough_pit"]["trials"] == args.single_trials

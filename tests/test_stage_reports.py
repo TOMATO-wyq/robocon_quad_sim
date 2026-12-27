@@ -1,12 +1,14 @@
-"""Offline scoring and report integrity regressions, without starting ROS."""
+"""MuJoCo replay, offline scoring and report integrity regressions."""
 import json
 import math
 import sys
+from types import SimpleNamespace
 
+import mujoco
 import numpy as np
 import pytest
 
-from quad_nav.eval.mission_metrics import arena_exit_reached, course_exit_checks
+from quad_nav.eval.mission_metrics import PoleContactReplay, arena_exit_reached, course_exit_checks
 
 
 @pytest.mark.parametrize("mode", [[], ["--skip-ros2"]])
@@ -49,3 +51,48 @@ def test_three_stage_score_tracks_rotated_exits_and_detects_early_clear():
     checks = course_exit_checks(route, positions)
     assert [c["reached"] for c in checks] == [True, False, True]
     assert math.isclose(checks[1]["past_exit_m"], -.05)
+
+
+@pytest.mark.parametrize(("prefix", "procedural"), [("L_pile_", False), ("c6_c_", True)])
+def test_offline_pole_replay_finds_transient_contact_without_mutating_simulation(prefix, procedural):
+    # This fixture starts in contact and separates before the first 50 Hz sample.
+    poles = "".join(
+        f'<geom name="{prefix}{i}" type="cylinder" size=".05 .05" pos="{i} 0 .05"/>'
+        for i in range(6)
+    )
+    model = mujoco.MjModel.from_xml_string(
+        '<mujoco><option timestep=".005" gravity="0 0 0"/><worldbody>' + poles +
+        '<body pos="0 0 .12"><freejoint/><geom type="sphere" size=".03"/></body>'
+        '</worldbody></mujoco>'
+    )
+    data = mujoco.MjData(model)
+    data.qvel[2] = 3.
+    runner = SimpleNamespace(model=model, data=data, control_decimation=4)
+    replay = PoleContactReplay(runner, procedural=procedural)
+    for _ in range(4):
+        mujoco.mj_step(model, data)
+    assert not data.ncon
+    replay.record(runner)
+    qpos, qvel = data.qpos.copy(), data.qvel.copy()
+    score = replay.score(runner)
+    assert score == {"physics_steps": 4, "contact_steps": 1, "hit_poles": [prefix + "0"]}
+    assert np.array_equal(qpos, data.qpos) and np.array_equal(qvel, data.qvel)
+    data.qpos[0] += .001
+    with pytest.raises(RuntimeError, match="does not match"):
+        replay.score(runner)
+    with pytest.raises(ValueError, match="six slalom poles"):
+        PoleContactReplay(runner, procedural=not procedural)
+
+
+def test_stage6_slalom_replay_checks_all_six_poles_and_required_circles():
+    from scripts.run_stage6_demo import _run_single_stage_chunk
+
+    # The body crossed A, C and B while the feet struck all six poles in this case.
+    trial, = _run_single_stage_chunk(("l_piles_slalom", [5], 202706))
+    assert trial["passed"] and trial["exit_reached"] and not trial["fell"]
+    assert all(trial["circle_dists_m"][k] <= .35 for k in ("A", "C", "B"))
+    assert trial["pole_replay"] == {
+        "physics_steps": trial["steps"] * 4,
+        "contact_steps": 0,
+        "hit_poles": [],
+    }

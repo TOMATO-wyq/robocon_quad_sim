@@ -35,7 +35,7 @@ struct PoleSlalomFsmConfig {
     bool entry_from_short_arm = false;
     // Damped look-ahead heading gain & corner pre-yaw to keep P4 inside D435i 44.4 deg half-FOV
     double heading_tangent_gain = 0.35;
-    double heading_max_dev_deg = 18.0;
+    double heading_max_dev_deg = 0.0;
     double corner_pre_yaw_dist_m = 0.65;
     double corner_pre_yaw_deg = 30.0;
 
@@ -54,7 +54,13 @@ struct PoleSlalomFsmConfig {
     double verify_max_speed_m_s = 0.22;
     int32_t verify_settle_ticks = 4;
 
-    PathTrackerConfig tracker{};
+    // The slalom moves sideways between posts. Keep the existing 0.30 m/s
+    // lateral command limit and leave 0.02 m/s for tracking correction.
+    PathTrackerConfig tracker = [] {
+        PathTrackerConfig cfg{};
+        cfg.max_vy_ff_m_s = 0.28;
+        return cfg;
+    }();
 };
 
 struct PoleSlalomFsmOutput {

@@ -2672,6 +2672,7 @@ void qnc_default_pole_slalom_fsm_config(qnc_pole_slalom_fsm_config_t* out_cfg) {
     out_cfg->verify_max_speed_m_s = d.verify_max_speed_m_s;
     out_cfg->verify_settle_ticks = d.verify_settle_ticks;
     qnc_default_path_tracker_config(&out_cfg->tracker);
+    out_cfg->tracker.max_vy_ff_m_s = d.tracker.max_vy_ff_m_s;
 }
 
 qnc_pole_slalom_fsm_t* qnc_pole_slalom_fsm_create(const qnc_pole_slalom_fsm_config_t* cfg) {

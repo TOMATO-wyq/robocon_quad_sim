@@ -9,6 +9,7 @@ namespace quad_nav_core {
 
 namespace {
 
+constexpr double kExitBrakeWindowM = 0.14;
 constexpr double kPi = 3.14159265358979323846;
 
 double wrap_angle(double a) noexcept {
@@ -373,7 +374,7 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     // Smooth Catmull-Rom control waypoints:
     // Start -> Circle A -> weave P0, P1, P2 -> outside corner P3 through Circle C -> weave P4, P5 -> Circle B
     std::vector<Eigen::Vector2d> wps;
-    wps.reserve(16);
+    wps.reserve(28);
     if (!preserve_progress && (r_pos - ca).norm() > 0.12) {
         wps.push_back(r_pos);
     }
@@ -392,20 +393,35 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     const Eigen::Vector2d wp10 = 0.5 * (p4 + p5);
     const Eigen::Vector2d wp11 = p5 - s_short * w * n_short;
 
-    wps.push_back(wp1);
+    // Preserve clearance for the swept foot envelope on both sides of each post.
+    // Defer the lateral switch to the middle of the gap so the trailing
+    // shank clears the current post before the leading foot crosses over.
+    const double along = cfg_.pole_pitch_m * 0.36;
+    constexpr double kShoulderFraction = 0.82;
+    auto weave = [&](const Eigen::Vector2d& pole, const Eigen::Vector2d& peak,
+                     const Eigen::Vector2d& tangent) {
+        const Eigen::Vector2d shoulder = pole + kShoulderFraction * (peak - pole);
+        wps.push_back(shoulder - along * tangent);
+        wps.push_back(peak);
+        wps.push_back(shoulder + along * tangent);
+    };
+    weave(p0, wp1, u_long);
     wps.push_back(wp2);
-    wps.push_back(wp3);
+    weave(p1, wp3, u_long);
     wps.push_back(wp4);
-    wps.push_back(wp5);
+    weave(p2, wp5, u_long);
     wps.push_back(wp6);
+    wps.push_back(p3 - along * u_long - s_long * kShoulderFraction * w * n_long);
     wps.push_back(wp_c_in);
     wps.push_back(cc);
     wps.push_back(wp_c_out);
+    wps.push_back(p3 + along * u_short + kShoulderFraction * w * u_long);
     wps.push_back(wp8);
-    wps.push_back(wp9);
+    weave(p4, wp9, u_short);
     wps.push_back(wp10);
-    wps.push_back(wp11);
-    wps.push_back(cb);
+    weave(p5, wp11, u_short);
+    // Centre the final 14 cm braking window on B, away from the last pole.
+    wps.push_back(cb + 0.5 * kExitBrakeWindowM * u_short);
 
     Path2D spline{};
     const Status st = generate_catmull_rom_path(
@@ -415,7 +431,8 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     }
 
     // Assign camera-forward omnidirectional heading schedule with damped tangent lead + corner pre-yaw:
-    // - Straight arms: arm_yaw + clamp(0.35 * tangent_rel_yaw, -18 deg, +18 deg) to cut peak lateral velocity
+    // - Keep the body parallel to each arm by default. Rotating during a lateral switch
+    //   sweeps the opposite pair of legs into the posts. Allow explicit heading overrides.
     // - Pre-yaw 25..35 deg toward short arm starting 0.65 m before corner P3 so P4 stays inside 44.4 deg half-FOV!
     double s_corner = 0.5 * spline.total_length;
     double best_c_d = 1e9;
@@ -642,7 +659,7 @@ Status PoleSlalomSkillFSM::step(
         out.vy_cmd = tout.vy_cmd;
         out.wz_cmd = tout.wz_cmd;
 
-        if (tout.reached || (circle_b_reached_ && tout.dist_to_goal_m <= 0.14)) {
+        if (tout.reached || (circle_b_reached_ && tout.dist_to_goal_m <= kExitBrakeWindowM)) {
             circle_b_reached_ = true;
             state_ = BridgeFsmState::kVerify;
             verify_settled_ticks_ = 0;

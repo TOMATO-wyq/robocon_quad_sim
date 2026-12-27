@@ -1,10 +1,11 @@
 """Offline checks of reported clears against the arena and generated three-stage layouts.
 
-The controller never receives these positions. This is a body-centre check, separate
-from the stage 5 rear-foot clearance metric.
+Exit checks use the body centre. Pole contacts are scored separately at physics
+frequency in an isolated replay. Neither measurement goes to the controller.
 """
 import math
 
+import mujoco
 import numpy as np
 
 
@@ -61,3 +62,44 @@ def course_exit_checks(plan: list[dict], clears: list[list[float]]) -> list[dict
         origin += rotation @ advance
         yaw += angle
     return checks
+
+
+class PoleContactReplay:
+    """Replay recorded actuator targets after a trial to check every physics substep."""
+
+    def __init__(self, runner, *, procedural: bool) -> None:
+        model = runner.model
+        prefix = "c6_c_" if procedural else "L_pile_"
+        self._poles = {i: model.geom(i).name for i in range(model.ngeom)
+                       if prefix in model.geom(i).name}
+        if len(self._poles) != 6:
+            raise ValueError(f"Expected six slalom poles, found {len(self._poles)}")
+        self._initial = mujoco.MjData(model)
+        mujoco.mj_copyData(self._initial, model, runner.data)
+        self._controls = []
+
+    def record(self, runner) -> None:
+        self._controls.append(runner.data.ctrl.copy())
+
+    def score(self, runner) -> dict:
+        model = runner.model
+        data = mujoco.MjData(model)
+        mujoco.mj_copyData(data, model, self._initial)
+        hits = set()
+        contact_steps = 0
+        for ctrl in self._controls:
+            data.ctrl[:] = ctrl
+            for _ in range(runner.control_decimation):
+                mujoco.mj_step(model, data)
+                contacts = self._poles.keys() & set(data.contact.geom.ravel())
+                if contacts:
+                    hits.update(contacts)
+                    contact_steps += 1
+        if (not self._controls or not np.array_equal(data.qpos, runner.data.qpos)
+                or not np.array_equal(data.qvel, runner.data.qvel) or data.time != runner.data.time):
+            raise RuntimeError("Slalom replay does not match the recorded simulation")
+        return {
+            "physics_steps": len(self._controls) * runner.control_decimation,
+            "contact_steps": contact_steps,
+            "hit_poles": sorted(self._poles[i] for i in hits),
+        }
