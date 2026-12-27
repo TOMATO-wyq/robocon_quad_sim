@@ -1,0 +1,27 @@
+{
+  "name": "bridge_east_to_L",
+  "frame": "bridge_entrance_x_forward_y_left",
+  "start": [-0.80, 0.0, 0.0],
+  "layout_error_m": 0.06,
+  "bounds": [-3.5, -5.0, 10.5, 1.0],
+  "steps": [
+    {"id":"deck", "type":"narrow_bridge", "next":"weave", "direction":1,
+     "entry":[0,0,0], "exit":[3,0,0], "width":0.40, "height":0.10},
+    {"id":"weave", "type":"l_piles_slalom", "next":null, "direction":1,
+     "entry":[6.35,-4.0,0], "exit":[9.50,-1.75,90], "pitch":0.90, "diameter":0.10, "height":0.10}
+  ],
+  "observation_route": [[3.69,0.0],[3.95,-1.54],[5.92,-1.93],[6.68,-2.46]],
+  "staging_distance_m": 0.59,
+  "occupied": [
+    {"type":"rough_pit", "rect":[-3.2,-1.55,-1.20,0.45], "reason":"L exit not repeatable"},
+    {"type":"high_wall", "rect":[4.66,-0.4,4.74,0.4], "reason":"ACTION_JUMP unavailable"},
+    {"type":"stepping_stones", "rect":[6.32,-0.4,9.83,0.4], "reason":"ACTION_FOOTHOLD unavailable"},
+    {"type":"limit_frame", "rect":[4.06,-4.46,4.94,-3.54], "reason":"ACTION_CROUCH unavailable"},
+    {"type":"tire_array", "rect":[0.1,-4.7,3.2,-3.3], "reason":"ACTION_FOOTHOLD unavailable"},
+    {"type":"platform_gap", "rect":[-2.3,-4.4,-1.94,-3.6], "reason":"ACTION_JUMP unavailable"},
+    {"type":"stairs", "rect":[-1.94,-4.4,-0.50,-3.6], "reason":"off route"},
+    {"type":"ramp", "rect":[-3.1,-4.4,-2.30,-2.57], "reason":"off route"}
+  ],
+  "no_turn":[[-0.1,-0.3,3.04,0.3]],
+  "budget":{"timeout_s":180,"search_s":12,"scan_deg":225,"retries":2,"relocations":3}
+}
