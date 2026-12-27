@@ -427,8 +427,11 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     wps.push_back(wp10);
     wps.push_back(wp10 + cross_offset);
     weave(p5, wp11, u_short);
-    // Centre the final 14 cm braking window on B, away from the last pole.
-    wps.push_back(cb + 0.5 * kExitBrakeWindowM * u_short);
+    // Stay outboard until the trailing leg has passed the last post.
+    // Centre the braking window on B with a transverse final approach.
+    const Eigen::Vector2d goal = cb + 0.5 * kExitBrakeWindowM * u_short;
+    wps.push_back(goal + kShoulderFraction * (wp11 - p5));
+    wps.push_back(goal);
 
     Path2D spline{};
     const Status st = generate_catmull_rom_path(

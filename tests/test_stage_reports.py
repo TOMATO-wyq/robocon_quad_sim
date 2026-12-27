@@ -84,11 +84,12 @@ def test_offline_pole_replay_finds_transient_contact_without_mutating_simulation
         PoleContactReplay(runner, procedural=not procedural)
 
 
-@pytest.mark.parametrize("trial_id", [5, 60, 69])
+@pytest.mark.parametrize("trial_id", [5, 60, 69, 95])
 def test_stage6_slalom_replay_checks_all_six_poles_and_required_circles(trial_id):
     from scripts.run_stage6_demo import _run_single_stage_chunk
 
     # The original path hit all six poles on trial 5. Trials 60 and 69 cover short-arm transitions.
+    # Trial 95 caught the left rear shank when recentering before the last pole.
     trial, = _run_single_stage_chunk(("l_piles_slalom", [trial_id], 202706))
     assert trial["passed"] and trial["exit_reached"] and not trial["fell"]
     assert all(trial["circle_dists_m"][k] <= .35 for k in ("A", "C", "B"))
