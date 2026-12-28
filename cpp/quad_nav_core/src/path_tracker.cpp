@@ -314,15 +314,21 @@ Status PathTracker::track(
     }
 
     // 3. Whitelist LegOdomState finiteness & health/confidence validation
-    if (!std::isfinite(odom_state.sim_time_s) ||
-        !std::isfinite(odom_state.confidence) ||
-        !std::isfinite(odom_state.pos_odom[0]) || !std::isfinite(odom_state.pos_odom[1]) ||
-        !std::isfinite(odom_state.vel_odom[0]) || !std::isfinite(odom_state.vel_odom[1]) ||
-        !std::isfinite(odom_state.ang_vel_body[2])) {
+    const auto finite = [](const auto& values) {
+        return std::all_of(values.begin(), values.end(), [](double v) { return std::isfinite(v); });
+    };
+    if (!std::isfinite(odom_state.sim_time_s) || !std::isfinite(odom_state.confidence) ||
+        !finite(odom_state.pos_odom) || !finite(odom_state.quat_odom_body_wxyz) ||
+        !finite(odom_state.vel_odom) || !finite(odom_state.vel_body) || !finite(odom_state.ang_vel_body) ||
+        !finite(odom_state.gyro_bias) || !finite(odom_state.acc_bias) || !finite(odom_state.stance_prob) ||
+        !finite(odom_state.pose_cov_6x6) || !finite(odom_state.twist_cov_6x6)) {
         emit_safety_stop(TrackerStatus::kSafetyStopInvalidInput, out);
         return Status::kNonFiniteValue;
     }
-    if (odom_state.confidence < 0.0 || odom_state.confidence > 1.0) {
+    if (odom_state.confidence < 0.0 || odom_state.confidence > 1.0 ||
+        odom_state.active_stance_legs < 0 || odom_state.active_stance_legs > 4 ||
+        std::any_of(odom_state.stance_prob.begin(), odom_state.stance_prob.end(),
+                    [](double p) { return p < 0.0 || p > 1.0; })) {
         emit_safety_stop(TrackerStatus::kSafetyStopInvalidInput, out);
         return Status::kInvalidArgument;
     }
@@ -333,10 +339,10 @@ Status PathTracker::track(
         return Status::kInvalidQuaternion;
     }
 
-    if (!odom_state.initialized ||
-        odom_state.health == LegOdomHealth::kUninitialized ||
-        odom_state.health == LegOdomHealth::kAirborne ||
-        odom_state.health == LegOdomHealth::kFault ||
+    // Confidence is filtered. On the first two unsupported ticks it can
+    // remain high even though no leg contributed to the current estimate.
+    if (!odom_state.initialized || odom_state.active_stance_legs == 0 ||
+        (odom_state.health != LegOdomHealth::kHealthy && odom_state.health != LegOdomHealth::kDegraded) ||
         odom_state.confidence < cfg_.min_confidence) {
         emit_safety_stop(TrackerStatus::kSafetyStopLowConfidence, out);
         return Status::kOk;

@@ -144,6 +144,10 @@ def _fill_c_odom_state(st: LegOdomState, c: _QncLegOdomState) -> None:
     ctypes.memmove(c.vel_odom, vo.ctypes.data, 24)
     ctypes.memmove(c.vel_body, vb.ctypes.data, 24)
     ctypes.memmove(c.ang_vel_body, wb.ctypes.data, 24)
+    for name in ("gyro_bias", "acc_bias", "pose_cov_6x6", "twist_cov_6x6", "stance_prob"):
+        target = getattr(c, name)
+        values = np.ascontiguousarray(getattr(st, name), dtype=np.float64).reshape(len(target))
+        ctypes.memmove(target, values.ctypes.data, values.nbytes)
     c.active_stance_legs = int(st.active_stance_legs)
     c.zupt_active = 1 if st.zupt_active else 0
 

@@ -421,6 +421,64 @@ def _ros_executable(name: str) -> Path:
     return Path(get_package_prefix("quad_nav_ros2")) / "lib/quad_nav_ros2" / name
 
 
+def _delayed_pairs(late: str, delay_ms: int, gaps=False) -> list[Odometry]:
+    """Transport delay is independent from the acquisition-time skew."""
+    proc = subprocess.Popen([str(_ros_executable("leg_odom_node"))], start_new_session=True)
+    v = Stage2LoopbackVerifier()
+    try:
+        until = time.monotonic() + 6
+        while not (v.imu_pub.get_subscription_count() and v.joint_pub.get_subscription_count() and
+                   v.count_publishers("/quad_nav/odom") and v.count_publishers("/quad_nav/odom_status")
+                   and v.count_publishers("/tf") and v.count_publishers("/quad_nav/odom_path")):
+            assert time.monotonic() < until, "late-pair discovery"
+            rclpy.spin_once(v, timeout_sec=.01)
+        v.spin_wait(.12)
+
+        def publish(i, topic):
+            ns = i * 20_000_000
+            if topic == "imu":
+                if gaps and i == 11:
+                    v.publish_imu(1, 950_000_000, (0., 0., 0.), (0., 0., 9.81), gyro_cov0=-1.)
+                if gaps and i == 8:
+                    ns += 5_000_001
+                v.publish_imu(1, ns, (0., 0., .01*i), (0., 0., 9.81))
+            else:
+                if gaps and i == 19:
+                    ns += 5_000_001
+                v.publish_joints(1, ns, CANONICAL_JOINT_NAMES, [0., .72+.0001*i, -1.44]*4, [0.]*12)
+
+        publish(0, "imu")
+        publish(0, "joints")
+        assert v.wait_for_outputs(1, 0)
+        omitted = {(4, "imu"), (15, "joints")} if gaps else set()
+        events = sorted((20*i + (delay_ms if topic == late else 0), i, topic)
+                        for i in range(1, 26) for topic in ("imu", "joints")
+                        if (i, topic) not in omitted)
+        start = time.monotonic()
+        for offset, i, topic in events:
+            target = start + offset*.001
+            while time.monotonic() < target:
+                rclpy.spin_once(v, timeout_sec=max(0., min(.002, target-time.monotonic())))
+            publish(i, topic)
+        v.spin_wait(.18)
+        keys = [(1, i*20_000_000) for i in range(26) if not gaps or i not in (4, 8, 15, 19)]
+        print(f"Transport {late} +{delay_ms}ms gaps={gaps}: {len(v.odom_by_stamp)-1}/{len(keys)-1}")
+        for series in (v.odom_by_stamp, v.status_by_stamp, v.tf_by_stamp, v.path_by_stamp):
+            assert list(series) == keys and all(len(x) == 1 for x in series.values()), list(series)
+        return [v.odom_by_stamp[k][0] for k in keys]
+    finally:
+        v.destroy_node()
+        _terminate_process_group(proc)
+
+
+def _verify_delayed_pairs():
+    reference = _delayed_pairs("none", 0)
+    for topic, delay in (("joints", 25), ("imu", 15), ("imu", 25)):
+        assert _delayed_pairs(topic, delay) == reference
+    for topic in ("imu", "joints"):
+        _delayed_pairs(topic, 25, gaps=True)
+
+
 def _verify_late_rgb() -> None:
     with TemporaryDirectory() as tmp:
         sample = Path(tmp) / "sample.npz"
@@ -473,6 +531,7 @@ def main() -> int:
             for key in ("pos", "quat", "vel", "cov"):
                 np.testing.assert_array_equal(result[key], res_canon[key])
             print(f"Future malformed {fault}: 25/25, final estimate identical to control")
+        _verify_delayed_pairs()
         _verify_late_rgb()
 
         pos_diff = float(np.max(np.abs(res_canon["pos"] - res_shuf["pos"])))

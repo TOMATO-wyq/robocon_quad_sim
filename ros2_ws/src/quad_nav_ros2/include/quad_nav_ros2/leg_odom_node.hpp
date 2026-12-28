@@ -44,7 +44,7 @@ private:
 
     void on_imu(const sensor_msgs::msg::Imu::SharedPtr msg);
     void on_joint_states(const sensor_msgs::msg::JointState::SharedPtr msg);
-    void try_fuse_latest();
+    void fuse_pending();
     void publish_outputs(
         const builtin_interfaces::msg::Time& stamp,
         const quad_nav_core::LegOdomState& state);
@@ -63,12 +63,6 @@ private:
     int64_t last_imu_stamp_ns_ = 0;
     bool has_last_joints_ = false;
     int64_t last_joints_stamp_ns_ = 0;
-    bool has_last_fused_ = false;
-    int64_t last_fused_stamp_ns_ = 0;
-    bool has_last_fused_imu_ = false;
-    int64_t last_fused_imu_stamp_ns_ = 0;
-    bool has_last_fused_joint_ = false;
-    int64_t last_fused_joint_stamp_ns_ = 0;
 
     std::deque<StampedImu> imu_buffer_;
     std::deque<StampedJoints> joint_buffer_;

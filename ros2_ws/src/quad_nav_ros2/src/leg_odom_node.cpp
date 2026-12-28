@@ -150,7 +150,7 @@ void LegOdomNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
         imu_buffer_.pop_front();
     }
 
-    try_fuse_latest();
+    fuse_pending();
 }
 
 void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr msg) {
@@ -242,72 +242,47 @@ void LegOdomNode::on_joint_states(const sensor_msgs::msg::JointState::SharedPtr 
         joint_buffer_.pop_front();
     }
 
-    try_fuse_latest();
+    fuse_pending();
 }
 
-void LegOdomNode::try_fuse_latest() {
-    if (imu_buffer_.empty() || joint_buffer_.empty()) {
-        return;
-    }
-
-    // Strict single-use pairing: each IMU sample and each JointState sample may be consumed AT MOST ONCE.
-    // Never fuse a newly arrived JointState with an already-consumed IMU from the previous tick!
-    const StampedJoints& latest_j = joint_buffer_.back();
-    if (has_last_fused_joint_ && latest_j.stamp_ns <= last_fused_joint_stamp_ns_) {
-        return;
-    }
-
-    const StampedImu* best_imu = nullptr;
-    int64_t best_diff = max_sync_diff_ns_ + 1;
-
-    for (auto it = imu_buffer_.rbegin(); it != imu_buffer_.rend(); ++it) {
-        if (has_last_fused_imu_ && it->stamp_ns <= last_fused_imu_stamp_ns_) {
-            break;  // imu_buffer_ is strictly monotonic, older entries are also already consumed
+void LegOdomNode::fuse_pending() {
+    // Both validated input streams are strictly increasing. When the oldest
+    // samples are outside tolerance, only the earlier one can no longer match.
+    // Arrival order across topics is independent of the capture order.
+    while (!imu_buffer_.empty() && !joint_buffer_.empty()) {
+        const auto skew = imu_buffer_.front().stamp_ns - joint_buffer_.front().stamp_ns;
+        if (skew < -max_sync_diff_ns_) {
+            imu_buffer_.pop_front();
+            continue;
         }
-        const int64_t diff = std::llabs(it->stamp_ns - latest_j.stamp_ns);
-        if (diff < best_diff) {
-            best_diff = diff;
-            best_imu = &(*it);
+        if (skew > max_sync_diff_ns_) {
+            joint_buffer_.pop_front();
+            continue;
         }
+        const auto imu = imu_buffer_.front();
+        const auto joint = joint_buffer_.front();
+        imu_buffer_.pop_front();
+        joint_buffer_.pop_front();
+
+        // Popping both fronts makes each capture single-use. Their maxima
+        // increase strictly, even if the later topic alternates every tick.
+        quad_nav_core::ProprioPacket pkt{};
+        pkt.sim_time_s = static_cast<double>(std::max(imu.stamp_ns, joint.stamp_ns)) * 1e-9;
+        pkt.gyro_body = imu.gyro_body;
+        pkt.acc_body = imu.acc_body;
+        pkt.q = joint.q;
+        pkt.dq = joint.dq;
+        quad_nav_core::LegOdomState state{};
+        const auto st = estimator_.update(pkt, state);
+        if (st != quad_nav_core::Status::kOk) {
+            RCLCPP_WARN_THROTTLE(
+                this->get_logger(), *this->get_clock(), 1000,
+                "quad_nav_core LegOdomEstimator::update failed: %s",
+                quad_nav_core::status_to_string(st));
+            continue;
+        }
+        publish_outputs(skew >= 0 ? imu.stamp_msg : joint.stamp_msg, state);
     }
-
-    if (best_imu == nullptr || best_diff > max_sync_diff_ns_) {
-        return;
-    }
-
-    // Use the newer of the two paired stamps (exact match when synced) and require strict monotonicity
-    const int64_t pair_stamp_ns = std::max(latest_j.stamp_ns, best_imu->stamp_ns);
-    const builtin_interfaces::msg::Time pair_stamp_msg =
-        (latest_j.stamp_ns >= best_imu->stamp_ns) ? latest_j.stamp_msg : best_imu->stamp_msg;
-
-    if (has_last_fused_ && pair_stamp_ns <= last_fused_stamp_ns_) {
-        return;
-    }
-
-    quad_nav_core::ProprioPacket pkt{};
-    pkt.sim_time_s = static_cast<double>(pair_stamp_ns) * 1e-9;
-    pkt.gyro_body = best_imu->gyro_body;
-    pkt.acc_body = best_imu->acc_body;
-    pkt.q = latest_j.q;
-    pkt.dq = latest_j.dq;
-
-    quad_nav_core::LegOdomState state{};
-    const auto st = estimator_.update(pkt, state);
-    if (st != quad_nav_core::Status::kOk) {
-        RCLCPP_WARN_THROTTLE(
-            this->get_logger(), *this->get_clock(), 1000,
-            "quad_nav_core LegOdomEstimator::update failed: %s",
-            quad_nav_core::status_to_string(st));
-        return;
-    }
-
-    has_last_fused_ = true;
-    last_fused_stamp_ns_ = pair_stamp_ns;
-    has_last_fused_imu_ = true;
-    last_fused_imu_stamp_ns_ = best_imu->stamp_ns;
-    has_last_fused_joint_ = true;
-    last_fused_joint_stamp_ns_ = latest_j.stamp_ns;
-    publish_outputs(pair_stamp_msg, state);
 }
 
 void LegOdomNode::publish_outputs(

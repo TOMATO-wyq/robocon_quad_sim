@@ -1117,13 +1117,13 @@ int32_t qnc_path_tracker_track(
     double dt,
     double odom_age_s,
     qnc_tracker_output_t* out_cmd) {
-    if (tracker == nullptr || odom_state == nullptr || out_cmd == nullptr) {
+    if (!out_cmd || out_cmd->struct_size != sizeof(*out_cmd))
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
-    }
-    if (odom_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t))) {
-        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
-    }
-    if (out_cmd->struct_size != static_cast<uint32_t>(sizeof(qnc_tracker_output_t))) {
+    if (!tracker || !odom_state || odom_state->struct_size != sizeof(*odom_state)) {
+        quad_nav_core::TrackerOutput stop{};
+        stop.tracker_status = quad_nav_core::TrackerStatus::kSafetyStopInvalidInput;
+        to_c_tracker_output(stop, *out_cmd);
+        if (tracker) tracker->impl.reset();
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
     quad_nav_core::TrackerOutput cpp_out{};

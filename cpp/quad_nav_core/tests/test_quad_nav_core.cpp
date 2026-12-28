@@ -541,6 +541,74 @@ void test_stage2_leg_odom_static_airborne_and_faults() {
 #endif
 }
 
+void test_stage3_support_and_input_safety() {
+    Path2D path;
+    PathTracker tracker;
+    LegOdomEstimator estimator;
+    check(generate_straight_path({0.,0.},{2.,0.},.02,path)==Status::kOk &&
+          tracker.set_path(path)==Status::kOk,"2 m safety fixture");
+    ProprioPacket pkt{};
+    pkt.acc_body={0.,0.,9.81};
+    LegOdomState s{},good{};
+    TrackerOutput out{};
+    auto stopped = [&] { return out.vx_cmd==0. && out.vy_cmd==0. && out.wz_cmd==0. &&
+                                 !out.reached && !out.saturated; };
+    auto resume = [&] {
+        check(tracker.track(good,.02,out)==Status::kOk && out.vx_cmd>0. &&
+              out.vx_cmd<=.02*tracker.config().max_ax_m_s2+1e-9,
+              "healthy recovery uses the first acceleration step, no stale command");
+    };
+    for (int k=1;k<=32;++k) {
+        pkt.sim_time_s=k*.02;
+        for (int leg=0;leg<4;++leg) {
+            pkt.q[3*leg+1]=.72;
+            pkt.q[3*leg+2]=-1.44+.1*std::max(0,k-30);
+            pkt.dq[3*leg+2]=k>30?5.:0.;
+        }
+        check(estimator.update(pkt,s)==Status::kOk,"stance data accepted");
+        const auto result=tracker.track(s,.02,out);
+        if (k==30) {
+            good=s;
+            check(result==Status::kOk && s.health==LegOdomHealth::kHealthy && out.vx_cmd>0.,"moving at tick 30");
+        } else if (k>30) {
+            std::cout<<"support tick "<<k<<" legs="<<s.active_stance_legs<<" conf="<<s.confidence
+                     <<" vx="<<out.vx_cmd<<" vy="<<out.vy_cmd<<" wz="<<out.wz_cmd<<"\n";
+            check(s.health==LegOdomHealth::kDegraded && s.active_stance_legs==0 && stopped(),
+                  "exact stop during zero-stance confidence lag");
+        }
+    }
+    good.sim_time_s=.66;
+    resume();
+    auto supported=good;
+    supported.health=LegOdomHealth::kDegraded;
+    supported.active_stance_legs=1;
+    check(tracker.track(supported,.02,out)==Status::kOk && out.vx_cmd>0.,
+          "supported degradation above threshold remains available");
+    for (double bad : {std::numeric_limits<double>::quiet_NaN(),
+                       std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity()}) {
+        auto corrupt=[&](auto field) {
+            for (std::size_t i=0;i<(good.*field).size();++i) {
+                auto fault=good;
+                (fault.*field)[i]=bad;
+                const auto result=tracker.track(fault,.02,out);
+                check(result!=Status::kOk && stopped(),"nonfinite odometry forces immediate zero on all axes");
+                good.sim_time_s+=.02;
+                resume();
+            }
+        };
+        corrupt(&LegOdomState::pos_odom);
+        corrupt(&LegOdomState::vel_body);
+        corrupt(&LegOdomState::vel_odom);
+        corrupt(&LegOdomState::ang_vel_body);
+        corrupt(&LegOdomState::quat_odom_body_wxyz);
+        corrupt(&LegOdomState::gyro_bias);
+        corrupt(&LegOdomState::acc_bias);
+        corrupt(&LegOdomState::stance_prob);
+        corrupt(&LegOdomState::pose_cov_6x6);
+        corrupt(&LegOdomState::twist_cov_6x6);
+    }
+}
+
 void test_stage3_path_generator_and_tracker() {
     // 1. Straight path generation + invalid input rejection
     Path2D straight{};
@@ -628,6 +696,7 @@ void test_stage3_path_generator_and_tracker() {
     odom.initialized = true;
     odom.health = LegOdomHealth::kHealthy;
     odom.confidence = 0.95;
+    odom.active_stance_legs = 4;
     odom.pos_odom = {0.0, -0.05, 0.0};  // 5 cm to right of straight line
     odom.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
     odom.vel_odom = {0.0, 0.0, 0.0};
@@ -748,6 +817,7 @@ void test_stage3_path_generator_and_tracker() {
     c_odom.initialized = 1;
     c_odom.health = static_cast<int32_t>(LegOdomHealth::kHealthy);
     c_odom.confidence = 0.95;
+    c_odom.active_stance_legs = 4;
     c_odom.quat_odom_body_wxyz[0] = 1.0;
 
     qnc_tracker_output_t c_out{};
@@ -758,6 +828,8 @@ void test_stage3_path_generator_and_tracker() {
     c_odom.struct_size = 8;
     check(qnc_path_tracker_track(c_tr, &c_odom, 0.02, 0.0, &c_out) != 0,
           "C API tracker rejects bad odom struct_size");
+    check(c_out.vx_cmd == 0.0 && c_out.vy_cmd == 0.0 && c_out.wz_cmd == 0.0,
+          "C API must not return a previous command for a bad odometry packet");
     qnc_path_tracker_destroy(c_tr);
 #endif
 }
@@ -1069,6 +1141,7 @@ void test_stage5_bridge_fsm_and_c_abi_v6() {
         st.initialized = true;
         st.health = LegOdomHealth::kHealthy;
         st.confidence = conf;
+        st.active_stance_legs = 4;
         st.pos_odom = {x, y, 0.0};
         st.quat_odom_body_wxyz = {std::cos(0.5 * yaw), 0.0, 0.0, std::sin(0.5 * yaw)};
         st.pose_cov_6x6[0] = var_xy;
@@ -1928,6 +2001,7 @@ int main() {
     test_stage2_kinematics_and_finite_diff();
     test_stage2_leg_odom_static_airborne_and_faults();
     test_stage3_path_generator_and_tracker();
+    test_stage3_support_and_input_safety();
     test_stage4_bridge_detector_and_track_bank();
     test_stage5_bridge_fsm_and_c_abi_v6();
     test_codex_hardening_regressions();
