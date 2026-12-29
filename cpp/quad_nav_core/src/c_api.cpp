@@ -1006,6 +1006,10 @@ void qnc_default_path_tracker_config(qnc_path_tracker_config_t* out_cfg) {
     if (out_cfg == nullptr) {
         return;
     }
+    if (out_cfg->struct_size != 0U &&
+        out_cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_path_tracker_config_t))) {
+        return;
+    }
     const quad_nav_core::PathTrackerConfig def{};
     out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_path_tracker_config_t));
     out_cfg->cruise_speed_m_s = def.cruise_speed_m_s;
@@ -1046,6 +1050,15 @@ void qnc_default_path_tracker_config(qnc_path_tracker_config_t* out_cfg) {
     out_cfg->max_tilt_stop_rad = def.max_tilt_stop_rad;
     out_cfg->brief_flight_max_ticks = def.brief_flight_max_ticks;
     out_cfg->brief_flight_min_speed_m_s = def.brief_flight_min_speed_m_s;
+}
+
+int32_t qnc_default_path_tracker_config_checked(qnc_path_tracker_config_t* out_cfg, uint32_t out_size) {
+    if (out_cfg == nullptr || out_size != static_cast<uint32_t>(sizeof(qnc_path_tracker_config_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    out_cfg->struct_size = 0U;
+    qnc_default_path_tracker_config(out_cfg);
+    return static_cast<int32_t>(quad_nav_core::Status::kOk);
 }
 
 qnc_path_tracker_t* qnc_path_tracker_create(const qnc_path_tracker_config_t* cfg) {
@@ -1842,6 +1855,10 @@ void qnc_default_bridge_fsm_config(qnc_bridge_fsm_config_t* out_cfg) {
     if (out_cfg == nullptr) {
         return;
     }
+    if (out_cfg->struct_size != 0U &&
+        out_cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_bridge_fsm_config_t))) {
+        return;
+    }
     const quad_nav_core::BridgeFsmConfig def{};
     out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_bridge_fsm_config_t));
     out_cfg->search_speed_m_s = def.search_speed_m_s;
@@ -1904,7 +1921,17 @@ void qnc_default_bridge_fsm_config(qnc_bridge_fsm_config_t* out_cfg) {
     out_cfg->verify_settle_ticks = def.verify_settle_ticks;
     out_cfg->align_flythrough_ext_m = def.align_flythrough_ext_m;
     out_cfg->verify_enter_before_exit_m = def.verify_enter_before_exit_m;
+    out_cfg->tracker.struct_size = 0U;
     qnc_default_path_tracker_config(&out_cfg->tracker);
+}
+
+int32_t qnc_default_bridge_fsm_config_checked(qnc_bridge_fsm_config_t* out_cfg, uint32_t out_size) {
+    if (out_cfg == nullptr || out_size != static_cast<uint32_t>(sizeof(qnc_bridge_fsm_config_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    out_cfg->struct_size = 0U;
+    qnc_default_bridge_fsm_config(out_cfg);
+    return static_cast<int32_t>(quad_nav_core::Status::kOk);
 }
 
 qnc_bridge_fsm_t* qnc_bridge_fsm_create(const qnc_bridge_fsm_config_t* cfg) {
@@ -2647,6 +2674,8 @@ int32_t qnc_pole_slalom_detector_detect(
 
 void qnc_default_pole_slalom_fsm_config(qnc_pole_slalom_fsm_config_t* out_cfg) {
     if (out_cfg == nullptr) return;
+    if (out_cfg->struct_size != 0U &&
+        out_cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_pole_slalom_fsm_config_t))) return;
     quad_nav_core::PoleSlalomFsmConfig d{};
     std::memset(out_cfg, 0, sizeof(*out_cfg));
     out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_pole_slalom_fsm_config_t));
@@ -2847,6 +2876,8 @@ int32_t qnc_ramp_stairs_detector_detect(
 
 void qnc_default_ramp_stairs_fsm_config(qnc_ramp_stairs_fsm_config_t* out_cfg) {
     if (out_cfg == nullptr) return;
+    if (out_cfg->struct_size != 0U &&
+        out_cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_ramp_stairs_fsm_config_t))) return;
     quad_nav_core::RampStairsFsmConfig d{};
     std::memset(out_cfg, 0, sizeof(*out_cfg));
     out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_ramp_stairs_fsm_config_t));
@@ -3036,6 +3067,8 @@ int32_t qnc_rough_pit_detector_detect(
 
 void qnc_default_rough_pit_fsm_config(qnc_rough_pit_fsm_config_t* out_cfg) {
     if (out_cfg == nullptr) return;
+    if (out_cfg->struct_size != 0U &&
+        out_cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_rough_pit_fsm_config_t))) return;
     quad_nav_core::RoughPitFsmConfig d{};
     std::memset(out_cfg, 0, sizeof(*out_cfg));
     out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_rough_pit_fsm_config_t));
@@ -3236,6 +3269,8 @@ int32_t qnc_ext_obstacle_detector_detect(
 
 void qnc_default_mission_course_config(qnc_mission_course_config_t* out_cfg) {
     if (out_cfg == nullptr) return;
+    if (out_cfg->struct_size != 0U &&
+        out_cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_mission_course_config_t))) return;
     std::memset(out_cfg, 0, sizeof(*out_cfg));
     out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_mission_course_config_t));
     out_cfg->num_stages = 1;

@@ -27,7 +27,7 @@ from .types import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB_PATH = REPO_ROOT / "cpp" / "quad_nav_core" / "build" / "libquad_nav_core_c.so"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_cpp_core.sh"
-EXPECTED_ABI_VERSION = 8
+EXPECTED_ABI_VERSION = 9
 
 
 class _QncPointCloudConfig(ctypes.Structure):
@@ -1296,6 +1296,11 @@ def get_core_lib() -> ctypes.CDLL:
 
     lib.qnc_default_path_tracker_config.argtypes = [ctypes.POINTER(_QncPathTrackerConfig)]
     lib.qnc_default_path_tracker_config.restype = None
+    lib.qnc_default_path_tracker_config_checked.argtypes = [
+        ctypes.POINTER(_QncPathTrackerConfig),
+        ctypes.c_uint32,
+    ]
+    lib.qnc_default_path_tracker_config_checked.restype = ctypes.c_int32
 
     lib.qnc_path_tracker_create.argtypes = [ctypes.POINTER(_QncPathTrackerConfig)]
     lib.qnc_path_tracker_create.restype = ctypes.c_void_p
@@ -1418,6 +1423,11 @@ def get_core_lib() -> ctypes.CDLL:
 
     lib.qnc_default_bridge_fsm_config.argtypes = [ctypes.POINTER(_QncBridgeFsmConfig)]
     lib.qnc_default_bridge_fsm_config.restype = None
+    lib.qnc_default_bridge_fsm_config_checked.argtypes = [
+        ctypes.POINTER(_QncBridgeFsmConfig),
+        ctypes.c_uint32,
+    ]
+    lib.qnc_default_bridge_fsm_config_checked.restype = ctypes.c_int32
     lib.qnc_bridge_fsm_create.argtypes = [ctypes.POINTER(_QncBridgeFsmConfig)]
     lib.qnc_bridge_fsm_create.restype = ctypes.c_void_p
     lib.qnc_bridge_fsm_destroy.argtypes = [ctypes.c_void_p]

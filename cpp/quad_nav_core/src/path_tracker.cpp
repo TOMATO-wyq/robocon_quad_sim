@@ -129,7 +129,8 @@ Status validate_path_tracker_config(const PathTrackerConfig& cfg) noexcept {
         cfg.max_vy_m_s > 1.0 ||
         cfg.max_wz_rad_s > 1.0 ||
         cfg.brief_flight_max_ticks < 0 ||
-        cfg.brief_flight_max_ticks > 3) {
+        cfg.brief_flight_max_ticks > 3 ||
+        (cfg.brief_flight_max_ticks > 0 && cfg.brief_flight_min_speed_m_s <= 0.0)) {
         return Status::kInvalidArgument;
     }
     return Status::kOk;
@@ -225,7 +226,11 @@ void PathTracker::emit_safety_stop(TrackerStatus reason, TrackerOutput& out) noe
     prev_vx_cmd_ = 0.0;
     prev_vy_cmd_ = 0.0;
     prev_wz_cmd_ = 0.0;
-    brief_flight_streak_ = 0;
+    // CRITICAL: Do NOT reset brief_flight_streak_ here!
+    // Clearing the streak on a safety stop while the robot is still unsupported
+    // (active_stance_legs == 0) would grant a fresh debounce budget on the next tick
+    // and cause a sawtooth stop/restart cycle. The streak is cleared ONLY upon real
+    // foot contact (active_stance_legs > 0 && health != kAirborne) or explicit reset()/set_path().
 }
 
 double PathTracker::project_monotonic(const Path2D& path, double px, double py) noexcept {
@@ -400,6 +405,9 @@ Status PathTracker::track(
             brief_flight_streak_ < cfg_.brief_flight_max_ticks) {
             ++brief_flight_streak_;
         } else {
+            // Saturate streak while still unsupported so subsequent unsupported ticks
+            // stay strictly at zero velocity until genuine touchdown resets the streak.
+            brief_flight_streak_ = std::max(brief_flight_streak_, cfg_.brief_flight_max_ticks);
             emit_safety_stop(TrackerStatus::kSafetyStopLowConfidence, out);
             return Status::kOk;
         }

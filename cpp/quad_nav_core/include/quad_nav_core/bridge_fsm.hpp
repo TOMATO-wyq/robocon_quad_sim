@@ -122,7 +122,7 @@ struct BridgeFsmConfig {
     //   configs/bridge_fsm.yaml enables 0.60 m for seamless full-speed gate entry while keeping
     //   all clearance-gate and min_pre_entry_standoff safety checks active.
     // - verify_enter_before_exit_m: distance before bridge exit P4 where CROSS switches to VERIFY.
-    //   Default 0.34 m preserves legacy unit-test contract; configs/bridge_fsm.yaml sets 0.08 m
+    //   Default 0.34 m preserves legacy unit-test contract; configs/bridge_fsm.yaml sets 0.05 m
     //   to avoid decelerating 34 cm early on the bridge deck.
     double align_flythrough_ext_m = 0.0;
     double verify_enter_before_exit_m = 0.34;

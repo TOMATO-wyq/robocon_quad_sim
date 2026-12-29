@@ -637,18 +637,37 @@ def test_stage3_configurable_brief_flight_debounce() -> None:
         for k in range(20):
             out = tr_en.track(_mk_odom(0.02 * (k + 1), 0.01 * k, 0.62, 2, LegOdomHealth.HEALTHY, 0.90), path, dt=0.02)
         assert out.vx_cmd > 0.50
-        out1 = tr_en.track(_mk_odom(0.42, 0.22, 0.62, 0, LegOdomHealth.AIRBORNE, 0.42), path, dt=0.02)
-        out2 = tr_en.track(_mk_odom(0.44, 0.23, 0.62, 0, LegOdomHealth.AIRBORNE, 0.22), path, dt=0.02)
-        out3 = tr_en.track(_mk_odom(0.46, 0.24, 0.62, 0, LegOdomHealth.AIRBORNE, 0.18), path, dt=0.02)
+        out1 = tr_en.track(_mk_odom(0.42, 0.22, 0.62, 0, LegOdomHealth.HEALTHY, 0.45), path, dt=0.02)
+        out2 = tr_en.track(_mk_odom(0.44, 0.23, 0.62, 0, LegOdomHealth.HEALTHY, 0.45), path, dt=0.02)
         assert out1.tracker_status == TrackerStatus.TRACKING and out1.vx_cmd > 0.50
         assert out2.tracker_status == TrackerStatus.TRACKING and out2.vx_cmd > 0.50
-        assert out3.tracker_status == TrackerStatus.SAFETY_STOP_LOW_CONFIDENCE and out3.vx_cmd == 0.0
+        # Sustained zero-support ticks 3..10 (HEALTHY, conf=0.45, vx=0.62):
+        # MUST remain strictly 0.0 m/s with zero sawtooth restart until touchdown!
+        for s_tick in range(3, 11):
+            out_s = tr_en.track(
+                _mk_odom(0.40 + 0.02 * s_tick, 0.21 + 0.01 * s_tick, 0.62, 0, LegOdomHealth.HEALTHY, 0.45),
+                path,
+                dt=0.02,
+            )
+            assert out_s.tracker_status == TrackerStatus.SAFETY_STOP_LOW_CONFIDENCE
+            assert out_s.vx_cmd == 0.0 and out_s.vy_cmd == 0.0 and out_s.wz_cmd == 0.0
 
-        # Recover then verify true suspension (conf=0.05) stops on tick 1
+        # Recover on real touchdown (active_stance_legs > 0), then verify true suspension (conf=0.05) stops on tick 1
         for k in range(15):
-            out = tr_en.track(_mk_odom(0.48 + 0.02 * k, 0.30 + 0.01 * k, 0.62, 2, LegOdomHealth.HEALTHY, 0.90), path, dt=0.02)
+            out = tr_en.track(_mk_odom(0.62 + 0.02 * k, 0.32 + 0.01 * k, 0.62, 2, LegOdomHealth.HEALTHY, 0.90), path, dt=0.02)
         assert out.vx_cmd > 0.50
-        out_air = tr_en.track(_mk_odom(0.80, 0.46, 0.62, 0, LegOdomHealth.AIRBORNE, 0.05), path, dt=0.02)
+        out_air = tr_en.track(_mk_odom(0.94, 0.48, 0.62, 0, LegOdomHealth.AIRBORNE, 0.05), path, dt=0.02)
         assert out_air.tracker_status == TrackerStatus.SAFETY_STOP_LOW_CONFIDENCE and out_air.vx_cmd == 0.0
+
+        # Enabling brief_flight_max_ticks > 0 with min_speed <= 0 MUST be rejected
+        bad_min_spd = PathTrackerConfig(
+            **{
+                **def_fast.__dict__,
+                "brief_flight_max_ticks": 2,
+                "brief_flight_min_speed_m_s": 0.0,
+            }
+        )
+        with pytest.raises((ValueError, RuntimeError)):
+            CppPathTracker(bad_min_spd)
     finally:
         tr_en.close()

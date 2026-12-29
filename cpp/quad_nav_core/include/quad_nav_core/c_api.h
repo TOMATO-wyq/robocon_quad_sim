@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define QUAD_NAV_CORE_ABI_VERSION 8U
+#define QUAD_NAV_CORE_ABI_VERSION 9U
 
 typedef struct qnc_pointcloud_config_t {
     uint32_t struct_size;
@@ -1137,6 +1137,7 @@ int32_t qnc_generate_catmull_rom_path(
     double* out_total_length);
 
 void qnc_default_path_tracker_config(qnc_path_tracker_config_t* out_cfg);
+int32_t qnc_default_path_tracker_config_checked(qnc_path_tracker_config_t* out_cfg, uint32_t out_size);
 qnc_path_tracker_t* qnc_path_tracker_create(const qnc_path_tracker_config_t* cfg);
 void qnc_path_tracker_destroy(qnc_path_tracker_t* tracker);
 void qnc_path_tracker_reset(qnc_path_tracker_t* tracker);
@@ -1207,6 +1208,7 @@ int32_t qnc_obstacle_track_bank_predict_for_odom(
 
 // Stage 5: Single-stage autonomous BridgeSkillFSM, clearance gate & blind-zone handover
 void qnc_default_bridge_fsm_config(qnc_bridge_fsm_config_t* out_cfg);
+int32_t qnc_default_bridge_fsm_config_checked(qnc_bridge_fsm_config_t* out_cfg, uint32_t out_size);
 qnc_bridge_fsm_t* qnc_bridge_fsm_create(const qnc_bridge_fsm_config_t* cfg);
 void qnc_bridge_fsm_destroy(qnc_bridge_fsm_t* fsm);
 void qnc_bridge_fsm_reset(qnc_bridge_fsm_t* fsm);

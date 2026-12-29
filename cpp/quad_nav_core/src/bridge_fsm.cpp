@@ -1476,9 +1476,9 @@ Status BridgeSkillFSM::step(
     if (state_ == BridgeFsmState::kCross || state_ == BridgeFsmState::kVerify) {
         project_robot_into_h(rx, ry, yaw, x_h, y_h, yaw_h);
 
-        // Note: true airborne (health == kAirborne && confidence <= 0.10) already triggered
-        // 1-tick immediate HOLD above. Brief 1-3 tick 0.10 m step-up/step-down flight phases
-        // retain confidence ~0.119-0.391 (> 0.10) and are bounded by max_low_conf_cross_ticks.
+        // Note: severe airborne/low-confidence (confidence <= 0.052, or (0.052, 0.060] with tilt
+        // or persisting >= 2 ticks) already triggered HOLD above. Brief 1-3 tick 0.10 m step-up /
+        // step-down flight phases retain higher confidence and remain bounded by max_low_conf_cross_ticks.
         if (odom_state.confidence < cfg_.min_odom_confidence_cross ||
             odom_state.health == LegOdomHealth::kAirborne) {
             ++low_conf_cross_ticks_;

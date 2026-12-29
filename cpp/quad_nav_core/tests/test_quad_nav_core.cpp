@@ -851,6 +851,9 @@ void test_stage3_path_generator_and_tracker() {
         bad_cfg.brief_flight_max_ticks = 2;
         bad_cfg.brief_flight_min_speed_m_s = -0.1;
         check(validate_path_tracker_config(bad_cfg) == Status::kInvalidArgument, "Reject negative min speed");
+        bad_cfg.brief_flight_min_speed_m_s = 0.0;
+        check(validate_path_tracker_config(bad_cfg) == Status::kInvalidArgument,
+              "Reject brief_flight_min_speed_m_s == 0 when debounce enabled");
 
         // Helper for high-speed cruising odom
         auto make_cruise_odom = [](double t, double x, double vx, int32_t stance, LegOdomHealth h, double conf, double pitch_rad = 0.0) {
@@ -908,33 +911,59 @@ void test_stage3_path_generator_and_tracker() {
               "en_cfg flight tick 2");
         check(out.tracker_status == TrackerStatus::kTracking && out.vx_cmd > 0.50,
               "Enabled debounce keeps speed on flight tick 2");
-        // Tick 3 of consecutive flight (>= 3 ticks): IMMEDIATE safety stop!
-        check(tr_en.track(make_cruise_odom(0.46, 0.24, 0.62, 0, LegOdomHealth::kAirborne, 0.18), 0.02, out) == Status::kOk,
-              "en_cfg flight tick 3");
-        check(out.tracker_status == TrackerStatus::kSafetyStopLowConfidence &&
-              out.vx_cmd == 0.0 && out.vy_cmd == 0.0 && out.wz_cmd == 0.0,
-              "Enabled debounce stops IMMEDIATELY on tick 3 (>= 3 unsupported ticks)");
+        // Tick 3..10 of sustained zero-support (even HEALTHY, conf=0.45, vx=0.62):
+        // MUST stay strictly at 0.0 m/s with ZERO sawtooth restart until genuine touchdown!
+        for (int s_tick = 3; s_tick <= 10; ++s_tick) {
+            check(tr_en.track(
+                      make_cruise_odom(0.40 + 0.02 * s_tick, 0.21 + 0.01 * s_tick, 0.62, 0, LegOdomHealth::kHealthy, 0.45),
+                      0.02, out) == Status::kOk,
+                  "en_cfg sustained zero-support tick");
+            check(out.tracker_status == TrackerStatus::kSafetyStopLowConfidence &&
+                  out.vx_cmd == 0.0 && out.vy_cmd == 0.0 && out.wz_cmd == 0.0,
+                  "Sustained zero-support ticks 3..10 MUST stay strictly zero without sawtooth restart");
+        }
 
-        // Touchdown resets streak; true suspension (collapsed conf=0.05) stops on tick 1!
+        // Touchdown (active_stance_legs > 0) resets streak; verify clean recovery AND true suspension (conf=0.05) stops on tick 1!
         for (int k = 0; k < 15; ++k) {
-            check(tr_en.track(make_cruise_odom(0.48 + 0.02 * k, 0.30 + 0.01 * k, 0.62, 2, LegOdomHealth::kHealthy, 0.90), 0.02, out) == Status::kOk,
+            check(tr_en.track(make_cruise_odom(0.62 + 0.02 * k, 0.32 + 0.01 * k, 0.62, 2, LegOdomHealth::kHealthy, 0.90), 0.02, out) == Status::kOk,
                   "en_cfg re-accel");
         }
         check(out.vx_cmd > 0.50, "en_cfg back at speed");
-        check(tr_en.track(make_cruise_odom(0.80, 0.46, 0.62, 0, LegOdomHealth::kAirborne, 0.05), 0.02, out) == Status::kOk,
+        check(tr_en.track(make_cruise_odom(0.94, 0.48, 0.62, 0, LegOdomHealth::kAirborne, 0.05), 0.02, out) == Status::kOk,
               "en_cfg true suspension");
         check(out.tracker_status == TrackerStatus::kSafetyStopLowConfidence && out.vx_cmd == 0.0,
               "True suspension (conf=0.05) stops immediately on tick 1 even with debounce enabled");
 
         // Abnormal tilt during brief flight stops immediately on tick 1!
         for (int k = 0; k < 15; ++k) {
-            check(tr_en.track(make_cruise_odom(0.82 + 0.02 * k, 0.50 + 0.01 * k, 0.62, 2, LegOdomHealth::kHealthy, 0.90), 0.02, out) == Status::kOk,
+            check(tr_en.track(make_cruise_odom(0.96 + 0.02 * k, 0.50 + 0.01 * k, 0.62, 2, LegOdomHealth::kHealthy, 0.90), 0.02, out) == Status::kOk,
                   "en_cfg re-accel tilt");
         }
-        check(tr_en.track(make_cruise_odom(1.14, 0.66, 0.62, 0, LegOdomHealth::kAirborne, 0.42, 0.30), 0.02, out) == Status::kOk,
+        check(tr_en.track(make_cruise_odom(1.28, 0.66, 0.62, 0, LegOdomHealth::kAirborne, 0.42, 0.30), 0.02, out) == Status::kOk,
               "en_cfg tilted flight");
         check(out.tracker_status == TrackerStatus::kSafetyStopLowConfidence && out.vx_cmd == 0.0,
               "Tilted unsupported tick stops immediately on tick 1");
+
+        // ABI v9 & checked default-config size protection (prevents stale ABI v8 buffer overrun)
+        check(quad_nav_abi_version() == 9U, "ABI version bumped to 9");
+        qnc_path_tracker_config_t tr_c{};
+        check(qnc_default_path_tracker_config_checked(&tr_c, 296U) != 0,
+              "Checked tracker default writer rejects stale v8 size 296");
+        check(qnc_default_path_tracker_config_checked(&tr_c, static_cast<uint32_t>(sizeof(tr_c))) == 0 &&
+              tr_c.struct_size == sizeof(tr_c) && tr_c.brief_flight_max_ticks == 0,
+              "Checked tracker default writer succeeds on exact v9 size");
+        qnc_path_tracker_config_t stale_tr{};
+        stale_tr.struct_size = 296U;
+        stale_tr.cruise_speed_m_s = 123.0;
+        qnc_default_path_tracker_config(&stale_tr);
+        check(stale_tr.struct_size == 296U && stale_tr.cruise_speed_m_s == 123.0,
+              "Unchecked tracker default writer refuses to overwrite mismatched non-zero struct_size");
+        qnc_bridge_fsm_config_t bf_c{};
+        check(qnc_default_bridge_fsm_config_checked(&bf_c, 760U) != 0,
+              "Checked bridge_fsm default writer rejects stale v8 size 760");
+        check(qnc_default_bridge_fsm_config_checked(&bf_c, static_cast<uint32_t>(sizeof(bf_c))) == 0 &&
+              bf_c.struct_size == sizeof(bf_c) && bf_c.tracker.struct_size == sizeof(qnc_path_tracker_config_t),
+              "Checked bridge_fsm default writer succeeds on exact v9 size");
 
         // Low cruise speed (< brief_flight_min_speed_m_s) stops immediately on tick 1!
         PathTrackerConfig low_spd = en_cfg;
@@ -2053,7 +2082,7 @@ void test_stage6_detectors_skills_mission_and_abi_v8() {
 
 #ifdef QUAD_NAV_CORE_HAS_C_API
     // 3. Strict C ABI v8 version, struct_size (0 / wrong), and 9-entry K checks
-    check(quad_nav_abi_version() == 8U, "C ABI version upgraded to 8");
+    check(quad_nav_abi_version() == 9U, "C ABI version upgraded to 9");
     check(quad_nav_pole_slalom_detector_config_size() == sizeof(qnc_pole_slalom_detector_config_t),
           "ABI v8 pole det cfg size");
     check(quad_nav_pole_slalom_detection_size() == sizeof(qnc_pole_slalom_detection_t),

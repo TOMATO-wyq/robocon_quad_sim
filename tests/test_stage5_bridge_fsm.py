@@ -83,6 +83,7 @@ def _make_odom(
     y: float,
     yaw: float = 0.0,
     *,
+    vx: float = 0.0,
     conf: float = 0.92,
     var_xy: float = 1e-4,
     var_yaw: float = 1e-4,
@@ -101,8 +102,8 @@ def _make_odom(
         confidence=float(conf),
         pos_odom=np.array([x, y, 0.0], dtype=np.float64),
         quat_odom_body_wxyz=np.array([math.cos(0.5 * yaw), 0.0, 0.0, math.sin(0.5 * yaw)], dtype=np.float64),
-        vel_odom=np.zeros(3, dtype=np.float64),
-        vel_body=np.zeros(3, dtype=np.float64),
+        vel_odom=np.array([vx, 0.0, 0.0], dtype=np.float64),
+        vel_body=np.array([vx, 0.0, 0.0], dtype=np.float64),
         ang_vel_body=np.zeros(3, dtype=np.float64),
         gyro_bias=np.zeros(3, dtype=np.float64),
         acc_bias=np.zeros(3, dtype=np.float64),
@@ -734,3 +735,64 @@ def test_stage5_fast_bridge_yaml_and_stepdown_confidence_boundary() -> None:
         assert out_dip2.vx_cmd == 0.0 and out_dip2.vy_cmd == 0.0 and out_dip2.wz_cmd == 0.0
     finally:
         fsm.close()
+
+
+def test_stage5_fsm_sustained_zero_support_no_sawtooth() -> None:
+    """
+    回归 Codex xhigh 检出的持续零支撑阻塞：
+    在 bridge_fsm.yaml (brief_flight_max_ticks=2) 下，CROSS 与 VERIFY 均注入连续 10 拍
+    HEALTHY + active_stance_legs=0 + conf=0.45 + vx=0.62：
+    第 1–2 拍允许，第 3–10 拍全程严格 0.0 m/s 绝不锯齿复动，直到真实落足才恢复。
+    """
+    from quad_nav import LegOdomHealth
+
+    cfg = BridgeFsmConfig.from_yaml(FSM_YAML, tracker_yaml_path=TRACKER_YAML)
+
+    def _run_phase(target_phase: BridgeFsmState) -> None:
+        fsm = CppBridgeSkillFSM(cfg)
+        try:
+            tr = _make_locked_track(1.0, 1.30, 0.0, width_m=0.40, length_known=True, length_m=3.00)
+            t = 1.0
+            rx = 0.88
+            fsm.step(sim_time_s=t, odom_state=_make_odom(t, rx, 0.0), q_joints=STAND_Q,
+                     track=tr, has_new_vision_frame=True, vision_frame_valid=True)
+            t += 0.02
+            out = fsm.step(sim_time_s=t, odom_state=_make_odom(t, rx, 0.0), q_joints=STAND_Q,
+                           track=tr, has_new_vision_frame=True, vision_frame_valid=True)
+            assert out.state == BridgeFsmState.CROSS
+            # Ramp up speed in CROSS (and advance into VERIFY if requested)
+            for _ in range(30):
+                t += 0.02
+                rx = 4.26 if target_phase == BridgeFsmState.VERIFY else (rx + 0.012)
+                od = _make_odom(t, rx, 0.0, vx=0.62, conf=0.95, health=LegOdomHealth.HEALTHY, active_stance_legs=4)
+                out = fsm.step(sim_time_s=t, odom_state=od, q_joints=STAND_Q,
+                               track=tr, has_new_vision_frame=False, vision_frame_valid=True)
+                if out.state == target_phase and out.vx_cmd > 0.35:
+                    break
+            assert out.state == target_phase and out.vx_cmd > 0.35
+
+            # 10 consecutive ticks of sustained zero support: ticks 1-2 track, ticks 3-10 strictly 0.0!
+            for s_tick in range(1, 11):
+                t += 0.02
+                rx += 0.005
+                od_z = _make_odom(t, rx, 0.0, vx=0.62, conf=0.45, health=LegOdomHealth.HEALTHY, active_stance_legs=0)
+                out_z = fsm.step(sim_time_s=t, odom_state=od_z, q_joints=STAND_Q,
+                                 track=tr, has_new_vision_frame=False, vision_frame_valid=True)
+                if s_tick <= 2:
+                    assert out_z.vx_cmd > 0.35, f"{target_phase.name} tick {s_tick} expected tracking, got {out_z.vx_cmd}"
+                else:
+                    assert (out_z.vx_cmd, out_z.vy_cmd, out_z.wz_cmd) == (0.0, 0.0, 0.0), (
+                        f"{target_phase.name} tick {s_tick} sawtooth restart: {(out_z.vx_cmd, out_z.vy_cmd, out_z.wz_cmd)}"
+                    )
+
+            # Touchdown restores tracking cleanly
+            t += 0.02
+            od_td = _make_odom(t, rx, 0.0, vx=0.20, conf=0.95, health=LegOdomHealth.HEALTHY, active_stance_legs=4)
+            out_td = fsm.step(sim_time_s=t, odom_state=od_td, q_joints=STAND_Q,
+                              track=tr, has_new_vision_frame=False, vision_frame_valid=True)
+            assert out_td.vx_cmd > 0.0
+        finally:
+            fsm.close()
+
+    _run_phase(BridgeFsmState.CROSS)
+    _run_phase(BridgeFsmState.VERIFY)

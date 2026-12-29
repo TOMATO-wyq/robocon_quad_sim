@@ -537,16 +537,108 @@ def _run_dual_node_3m_bridge_integration() -> dict:
         _stop_proc_group(p_det)
 
 
+def _run_brief_flight_sustained_zero_support_scenario() -> dict:
+    """Verify high-speed brief_flight_max_ticks=2 never sawtooth-restarts on sustained zero-support ticks 3..10."""
+    proc = _start_fsm_node([
+        "--ros-args",
+        "-p", "cross_speed_m_s:=0.66",
+        "-p", "verify_speed_m_s:=0.45",
+        "-p", "align_flythrough_ext_m:=0.60",
+        "-p", "verify_enter_before_exit_m:=0.05",
+        "-p", "brief_flight_max_ticks:=2",
+        "-p", "brief_flight_min_speed_m_s:=0.45",
+    ])
+    node = Stage5LoopbackVerifier("stage5_verifier_sustained_zero")
+    try:
+        node.wait_matched()
+        t_sim = 60.0
+        rx, ry, ryaw = 0.20, 0.0, 0.0
+        vx, vy, wz = 0.0, 0.0, 0.0
+        entered_cross_fast = False
+
+        # Drive cleanly into CROSS and accelerate to high speed (>= 0.55 m/s)
+        for k in range(360):
+            t_sim += 0.02
+            node.publish_odom_status(t_sim, health=1, confidence=0.95, stance_legs=4)
+            node.publish_odom(t_sim, rx, ry, ryaw, vx, vy, wz)
+            node.publish_joints(t_sim)
+            node.publish_imu(t_sim)
+            if k >= 6 and k % 2 == 0:
+                node.publish_bridge_status(t_sim, width_m=0.40, length_known=True, length_m=3.00, vision_valid=True)
+                node.publish_bridge_track(t_sim, 1.30, 0.0, 0.0)
+            t_wait = time.monotonic()
+            while time.monotonic() - t_wait < 0.022:
+                rclpy.spin_once(node, timeout_sec=0.004)
+            if node.cmds:
+                c = node.cmds[-1].twist
+                vx, vy, wz = float(c.linear.x), float(c.linear.y), float(c.angular.z)
+                rx += vx * 0.02
+            if node.states and node.states[-1].get("state") == "CROSS" and vx >= 0.55 and rx > 1.50:
+                entered_cross_fast = True
+                break
+
+        assert entered_cross_fast, f"未能以高速进入 CROSS: last_state={node.states[-1] if node.states else None}, vx={vx:.3f}"
+
+        # Inject 10 consecutive ticks of HEALTHY, active_stance_legs=0, conf=0.45, vx=0.62
+        zero_support_vxs: list[float] = []
+        for s_tick in range(1, 11):
+            t_sim += 0.02
+            rx += 0.62 * 0.02
+            prev_n = len(node.cmds)
+            node.publish_odom_status(t_sim, health=1, confidence=0.45, stance_legs=0)
+            node.publish_odom(t_sim, rx, ry, ryaw, 0.62, 0.0, 0.0)
+            node.publish_joints(t_sim)
+            node.publish_imu(t_sim)
+            if s_tick % 2 == 0:
+                node.publish_bridge_status(t_sim, width_m=0.40, length_known=True, length_m=3.00, vision_valid=True)
+                node.publish_bridge_track(t_sim, 1.30, 0.0, 0.0)
+            t_wait = time.monotonic()
+            while time.monotonic() - t_wait < 0.025:
+                rclpy.spin_once(node, timeout_sec=0.004)
+                if len(node.cmds) > prev_n:
+                    break
+            assert len(node.cmds) > prev_n, f"sustained zero-support tick {s_tick} 未收到控制输出"
+            c = node.cmds[-1].twist
+            zero_support_vxs.append(round(float(c.linear.x), 4))
+            if s_tick >= 3:
+                assert (
+                    float(c.linear.x) == 0.0 and float(c.linear.y) == 0.0 and float(c.angular.z) == 0.0
+                ), f"第 {s_tick} 拍持续零支撑出现锯齿复动: cmd=({c.linear.x}, {c.linear.y}, {c.angular.z}), seq={zero_support_vxs}"
+
+        assert zero_support_vxs[0] > 0.40 and zero_support_vxs[1] > 0.40, f"前 2 拍去抖未生效: {zero_support_vxs}"
+
+        # Now restore real foot support (stance_legs=4) and verify clean motion recovery
+        recovered_vx = 0.0
+        for _ in range(8):
+            t_sim += 0.02
+            node.publish_odom_status(t_sim, health=1, confidence=0.95, stance_legs=4)
+            node.publish_odom(t_sim, rx, ry, ryaw, recovered_vx, 0.0, 0.0)
+            node.publish_joints(t_sim)
+            node.publish_imu(t_sim)
+            t_wait = time.monotonic()
+            while time.monotonic() - t_wait < 0.022:
+                rclpy.spin_once(node, timeout_sec=0.004)
+            if node.cmds:
+                recovered_vx = float(node.cmds[-1].twist.linear.x)
+        assert recovered_vx > 0.05, f"恢复支撑后未恢复运动: recovered_vx={recovered_vx}"
+        return {"zero_support_vxs": zero_support_vxs, "recovered_vx": round(recovered_vx, 4)}
+    finally:
+        node.destroy_node()
+        _stop_proc_group(proc)
+
+
 def main() -> int:
     rclpy.init()
     try:
         cross_res = _run_full_crossing_scenario()
         hold_res = _run_early_vision_loss_hold_scenario()
         dual_res = _run_dual_node_3m_bridge_integration()
-        print("[PASS] Stage 5 ROS 2 bridge_fsm_node + dual-node 3.0m integration verified!")
+        zero_res = _run_brief_flight_sustained_zero_support_scenario()
+        print("[PASS] Stage 5 ROS 2 bridge_fsm_node + dual-node 3.0m integration + sustained zero-support verified!")
         print("  full_crossing:", json.dumps(cross_res))
         print("  early_loss_hold:", json.dumps(hold_res))
         print("  dual_node_3m:", json.dumps(dual_res))
+        print("  sustained_zero_support:", json.dumps(zero_res))
         return 0
     finally:
         rclpy.shutdown()

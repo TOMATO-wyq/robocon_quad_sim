@@ -80,13 +80,25 @@ def _yaw_quat(yaw: float) -> tuple[float, float, float, float]:
     return (math.cos(0.5 * yaw), 0.0, 0.0, math.sin(0.5 * yaw))
 
 
-def test_stage6_abi_v8_sizes_and_non_default_yaml_passthrough() -> None:
-    """校验 ABI v8 版本、全部新增结构体尺寸，以及 YAML -> Python -> C ABI -> C++ 非默认参数不丢参。"""
+def test_stage6_abi_v9_sizes_and_non_default_yaml_passthrough() -> None:
+    """校验 ABI v9 版本、全部新增结构体尺寸与默认写出尺寸保护，以及 YAML -> Python -> C ABI -> C++ 非默认参数不丢参。"""
+    from quad_nav.core_bindings import _QncBridgeFsmConfig, _QncPathTrackerConfig
+
     lib = get_core_lib()
     verify_core_abi(lib)
-    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 8
+    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 9
     assert int(lib.quad_nav_action_request_size()) == ctypes.sizeof(_QncActionRequest)
     assert int(lib.quad_nav_action_feedback_size()) == ctypes.sizeof(_QncActionFeedback)
+
+    # Size-checked default config writers reject stale v8 sizes and succeed on exact v9 sizes
+    tr_cfg = _QncPathTrackerConfig()
+    assert lib.qnc_default_path_tracker_config_checked(ctypes.byref(tr_cfg), 296) != 0
+    assert lib.qnc_default_path_tracker_config_checked(ctypes.byref(tr_cfg), ctypes.sizeof(tr_cfg)) == 0
+    assert tr_cfg.struct_size == ctypes.sizeof(tr_cfg) and tr_cfg.brief_flight_max_ticks == 0
+    bf_cfg = _QncBridgeFsmConfig()
+    assert lib.qnc_default_bridge_fsm_config_checked(ctypes.byref(bf_cfg), 760) != 0
+    assert lib.qnc_default_bridge_fsm_config_checked(ctypes.byref(bf_cfg), ctypes.sizeof(bf_cfg)) == 0
+    assert bf_cfg.struct_size == ctypes.sizeof(bf_cfg) and bf_cfg.tracker.struct_size == ctypes.sizeof(tr_cfg)
 
     # Non-default config pass-through via YAML loader (Carbon Item 5)
     mgr = CppMissionManager.from_course_yaml(COURSE_YAML, obstacles_yaml=OBSTACLES_YAML)
