@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -229,6 +230,38 @@ MissionManagerNode::MissionManagerNode(const rclcpp::NodeOptions& options)
     auto sensor_qos = rclcpp::SensorDataQoS();
     auto reliable_qos = rclcpp::QoS(rclcpp::KeepLast(20)).reliable();
 
+    const auto route = this->declare_parameter<std::string>("relay_route", "");
+    if (!route.empty()) {
+        if (!stage_names.empty() || odom_frame_id_ == "map" || base_frame_id_ == "map") {
+            throw std::invalid_argument("Relay requires its own route and a distinct map frame");
+        }
+        std::ifstream stream(route);
+        if (!stream) {
+            throw std::invalid_argument("Cannot open relay route");
+        }
+        std::ostringstream json;
+        json << stream.rdbuf();
+        relay_ = std::make_unique<quad_nav_core::relay::Manager>(json.str(), 2);
+        map_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
+        rear_sub_ = this->create_subscription<geometry_msgs::msg::Vector3Stamped>(
+            this->declare_parameter<std::string>("rear_stance_topic", "/quad_nav/rear_stance"),
+            reliable_qos, [this](geometry_msgs::msg::Vector3Stamped::SharedPtr m) {
+                int64_t ns = 0;
+                if (m->header.frame_id != odom_frame_id_ || !parse_valid_stamp_ns(m->header.stamp, ns)) {
+                    return;
+                }
+                const auto& v = m->vector;
+                if (!(v.x >= 0 && v.x <= 1 && v.y >= 0 && v.y <= 1 &&
+                      v.z >= 0 && v.z <= 4 && std::trunc(v.z) == v.z)) {
+                    return;
+                }
+                rear_stance_.emplace(ns, std::array<double, 3>{v.x, v.y, v.z});
+                while (rear_stance_.size() > 12) {
+                    rear_stance_.erase(rear_stance_.begin());
+                }
+            });
+    }
+
     cmd_pub_ = this->create_publisher<geometry_msgs::msg::TwistStamped>(cmd_topic, reliable_qos);
     state_pub_ = this->create_publisher<std_msgs::msg::String>(state_topic, reliable_qos);
     action_req_pub_ = this->create_publisher<std_msgs::msg::String>(action_req_topic, reliable_qos);
@@ -293,7 +326,7 @@ void MissionManagerNode::on_depth_image(const sensor_msgs::msg::Image::SharedPtr
     if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
         return;
     }
-    if (std::llabs(stamp_ns - last_imu_stamp_ns_) > 200000000LL ||
+    if (std::llabs(stamp_ns - last_imu_stamp_ns_) > (relay_ ? 5000000LL : 200000000LL) ||
         stamp_ns <= last_depth_stamp_ns_) {
         return;
     }
@@ -395,6 +428,11 @@ void MissionManagerNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
 void MissionManagerNode::handle_odom_event(OdomPairBuffer::Event event) {
     if (event == OdomPairBuffer::Event::kGap || event == OdomPairBuffer::Event::kFault) {
         mgr_.interrupt_observations();
+        if (relay_) {
+            relay_->interrupt(latest_odom_.sim_time_s);
+            rear_stance_.clear();
+            joint_history_.clear();
+        }
         has_odom_ = false;
     }
     if (event == OdomPairBuffer::Event::kReady) {
@@ -411,6 +449,9 @@ void MissionManagerNode::handle_odom_event(OdomPairBuffer::Event event) {
         latest_odom_.confidence = valid_status ? pairs_.stop_confidence() : 0.0;
     }
     pending_depth_ = false;
+    if (relay_) {
+        relay_->invalidate(latest_odom_.sim_time_s);
+    }
     publish_cmd(0.0, 0.0, 0.0);
 }
 
@@ -452,6 +493,12 @@ void MissionManagerNode::on_joint_states(const sensor_msgs::msg::JointState::Sha
     }
     latest_q_ = q_mapped;
     last_joint_stamp_ns_ = stamp_ns;
+    if (relay_) {
+        joint_history_[stamp_ns] = latest_q_;
+        while (joint_history_.size() > 12) {
+            joint_history_.erase(joint_history_.begin());
+        }
+    }
     last_joint_rx_steady_ = std::chrono::steady_clock::now();
     has_joints_ = true;
 }
@@ -506,6 +553,25 @@ void MissionManagerNode::on_timer() {
     // Never count a second wall timer tick as a new capture. Slow camera
     // processing must not advance settle counters, ALIGN or the blind budget.
     const double cand_t = latest_odom_.sim_time_s;
+    auto joints = latest_q_;
+    if (relay_) {
+        const auto ns = std::llround(1e9 * cand_t);
+        const auto rear = rear_stance_.find(ns);
+        auto joint = joint_history_.upper_bound(ns);
+        if (latest_odom_.health != quad_nav_core::LegOdomHealth::kHealthy ||
+            odom_age_s > odom_timeout_sec_ || rear == rear_stance_.end() ||
+            rear->second[2] != latest_odom_.active_stance_legs || joint == joint_history_.begin() ||
+            ns - std::prev(joint)->first > 5000000LL) {
+            if (odom_age_s > odom_timeout_sec_ || latest_odom_.health != quad_nav_core::LegOdomHealth::kHealthy) {
+                relay_->invalidate(cand_t);
+            }
+            publish_cmd(0.0, 0.0, 0.0);
+            return;
+        }
+        joints = std::prev(joint)->second;
+        latest_odom_.stance_prob[2] = rear->second[0];
+        latest_odom_.stance_prob[3] = rear->second[1];
+    }
     if (cand_t <= mission_sim_time_s_ && odom_age_s <= odom_timeout_sec_ &&
         latest_odom_.health == quad_nav_core::LegOdomHealth::kHealthy) {
         publish_cmd(last_cmd_[0], last_cmd_[1], last_cmd_[2]);
@@ -531,8 +597,21 @@ void MissionManagerNode::on_timer() {
     }
 
     quad_nav_core::MissionOutput out{};
-    const auto st = mgr_.step(
-        mission_sim_time_s_, latest_odom_, odom_age_s, latest_q_, dv_ptr, imu_ptr, out);
+    const auto st = relay_
+        ? relay_->step(mission_sim_time_s_, latest_odom_, odom_age_s, joints, dv_ptr, imu_ptr, out)
+        : mgr_.step(mission_sim_time_s_, latest_odom_, odom_age_s, joints, dv_ptr, imu_ptr, out);
+    if (relay_) {
+        geometry_msgs::msg::TransformStamped tf;
+        tf.header.frame_id = "map";
+        tf.child_frame_id = odom_frame_id_;
+        tf.header.stamp = rclcpp::Time(static_cast<int64_t>(std::llround(cand_t * 1e9)));
+        const auto& pose = relay_->transform();
+        tf.transform.translation.x = pose.xy.x();
+        tf.transform.translation.y = pose.xy.y();
+        tf.transform.rotation.w = std::cos(pose.yaw * 0.5);
+        tf.transform.rotation.z = std::sin(pose.yaw * 0.5);
+        map_broadcaster_->sendTransform(tf);
+    }
 
     if (st != quad_nav_core::Status::kOk || latest_odom_.health != quad_nav_core::LegOdomHealth::kHealthy ||
         !std::isfinite(out.vx_cmd) || !std::isfinite(out.vy_cmd) || !std::isfinite(out.wz_cmd)) {
@@ -541,6 +620,9 @@ void MissionManagerNode::on_timer() {
         publish_cmd(out.vx_cmd, out.vy_cmd, out.wz_cmd);
     }
     publish_state_json(out);
+    if (relay_) {
+        return;
+    }
     publish_action_request_json();
     publish_markers(out);
 }
@@ -590,6 +672,10 @@ void MissionManagerNode::publish_state_json(const quad_nav_core::MissionOutput& 
         << "}";
     std_msgs::msg::String msg;
     msg.data = oss.str();
+    if (relay_) {
+        msg.data.pop_back();
+        msg.data += R"(,"relay":)" + relay_->report() + "}";
+    }
     state_pub_->publish(msg);
 }
 

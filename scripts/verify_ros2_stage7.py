@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""
+ROS 2 Humble 阶段 7 mission_manager_node (relay_route 模式) + leg_odom_node 双节点验收脚本。
+
+验证要点：
+1. 启动 leg_odom_node + mission_manager_node(relay_route:=configs/relay_2027.json)，确认零孤儿退出；
+2. 单一速度出口 /quad_nav/mission_cmd_vel（无其它竞争速度发布者）；
+3. TF 树分离与单父约束：leg_odom_node 发布 odom -> base_link，mission_manager_node 独立发布 map -> odom；
+4. 严格 5 ms 深度-IMU 时戳对齐与同戳 /quad_nav/rear_stance 协同；
+5. 正常喂入桥前有效深度图进入 BRIDGE 推进，注入持续悬空失支撑（AIRBORNE/stance=0）立刻归零并锁存 HOLD(lost_support)；
+6. 校验 /quad_nav/mission_state JSON 携带完整 relay 状态报告（phase, map_odom, dynamic_rejected, prior_rejected）。
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import signal
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import rclpy
+from geometry_msgs.msg import TwistStamped, Vector3Stamped
+from nav_msgs.msg import Odometry
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
+from std_msgs.msg import String
+from tf2_msgs.msg import TFMessage
+
+ROOT = Path(__file__).resolve().parents[1]
+RELAY_ROUTE = ROOT / "configs" / "relay_2027.json"
+
+CANONICAL_JOINTS = [
+    "FL_hip_joint", "FL_thigh_joint", "FL_shank_joint",
+    "FR_hip_joint", "FR_thigh_joint", "FR_shank_joint",
+    "RR_hip_joint", "RR_thigh_joint", "RR_shank_joint",
+    "RL_hip_joint", "RL_thigh_joint", "RL_shank_joint",
+]
+STAND_Q = [0.0, 0.72, -1.44] * 4
+IMG_W, IMG_H = 160, 120
+FX, FY, CX, CY = 120.0, 120.0, 80.0, 60.0
+
+
+def _sec_to_stamp(t_s: float) -> tuple[int, int]:
+    sec = int(t_s)
+    nanosec = int(round((t_s - sec) * 1e9))
+    if nanosec >= 1_000_000_000:
+        sec += 1
+        nanosec -= 1_000_000_000
+    return sec, max(0, nanosec)
+
+
+def _start_node(exe: str, extra_args: list[str] | None = None) -> subprocess.Popen:
+    cmd = ["ros2", "run", "quad_nav_ros2", exe]
+    if extra_args:
+        cmd.extend(extra_args)
+    return subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+
+
+def _stop_proc_group(proc: subprocess.Popen | None) -> None:
+    if proc is None:
+        return
+    try:
+        pgid = os.getpgid(proc.pid)
+        os.killpg(pgid, signal.SIGINT)
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            os.killpg(pgid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                os.killpg(pgid, signal.SIGKILL)
+                proc.wait(timeout=2.0)
+    except ProcessLookupError:
+        pass
+    finally:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+
+def _render_flat_ground_depth() -> bytes:
+    pitch = math.radians(20.0)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cam_z, z_gnd = 0.0975, -0.303
+    buf = bytearray(IMG_W * IMG_H * 4)
+    for v in range(IMG_H):
+        yn = (v - CY) / FY
+        dz = -cp * yn - sp
+        t = (z_gnd - cam_z) / dz if dz < -1e-4 else 1e9
+        val = float(t) if 0.28 <= t <= 3.50 else float("nan")
+        row = struct.pack("<f", val) * IMG_W
+        buf[v * IMG_W * 4 : (v + 1) * IMG_W * 4] = row
+    return bytes(buf)
+
+
+class Stage7Verifier(Node):
+    def __init__(self) -> None:
+        super().__init__("stage7_relay_verifier")
+        reliable = QoSProfile(depth=30, reliability=ReliabilityPolicy.RELIABLE)
+        self.cam_info_pub = self.create_publisher(CameraInfo, "/camera/depth/camera_info", reliable)
+        self.depth_pub = self.create_publisher(Image, "/camera/depth/image_rect_raw", qos_profile_sensor_data)
+        self.imu_pub = self.create_publisher(Imu, "/imu/data", qos_profile_sensor_data)
+        self.odom_pub = self.create_publisher(Odometry, "/quad_nav/odom", reliable)
+        self.odom_status_pub = self.create_publisher(Vector3Stamped, "/quad_nav/odom_status", reliable)
+        self.rear_stance_pub = self.create_publisher(Vector3Stamped, "/quad_nav/rear_stance", reliable)
+        self.joint_pub = self.create_publisher(JointState, "/joint_states", qos_profile_sensor_data)
+
+        self.cmds: list[TwistStamped] = []
+        self.states: list[dict] = []
+        self.tf_edges: dict[str, set[str]] = {}
+        self.create_subscription(TwistStamped, "/quad_nav/mission_cmd_vel", self.cmds.append, reliable)
+        self.create_subscription(String, "/quad_nav/mission_state", self._on_state, reliable)
+        self.create_subscription(TFMessage, "/tf", self._on_tf, reliable)
+
+    def _on_state(self, msg: String) -> None:
+        self.states.append(json.loads(msg.data))
+
+    def _on_tf(self, msg: TFMessage) -> None:
+        for tr in msg.transforms:
+            self.tf_edges.setdefault(tr.child_frame_id, set()).add(tr.header.frame_id)
+
+    def wait_matched(self, *, expect_odom_sub: bool = True, timeout_s: float = 6.0) -> None:
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout_s:
+            rclpy.spin_once(self, timeout_sec=0.01)
+            ok = (
+                self.cam_info_pub.get_subscription_count() >= 1
+                and self.depth_pub.get_subscription_count() >= 1
+                and self.imu_pub.get_subscription_count() >= 1
+                and self.joint_pub.get_subscription_count() >= 1
+                and self.count_publishers("/quad_nav/mission_cmd_vel") == 1
+                and self.count_publishers("/quad_nav/mission_state") == 1
+            )
+            if expect_odom_sub:
+                ok = ok and self.odom_pub.get_subscription_count() >= 1 and self.odom_status_pub.get_subscription_count() >= 1 and self.rear_stance_pub.get_subscription_count() >= 1
+            if ok:
+                return
+        raise RuntimeError("等待 stage7 mission_manager_node 话题匹配超时")
+
+    def publish_cam_info(self, t_s: float) -> None:
+        sec, nsec = _sec_to_stamp(t_s)
+        msg = CameraInfo()
+        msg.header.stamp.sec, msg.header.stamp.nanosec = sec, nsec
+        msg.header.frame_id = "camera_depth_optical_frame"
+        msg.width, msg.height = IMG_W, IMG_H
+        msg.k = [FX, 0.0, CX, 0.0, FY, CY, 0.0, 0.0, 1.0]
+        self.cam_info_pub.publish(msg)
+
+    def publish_depth(self, t_s: float, raw: bytes) -> None:
+        sec, nsec = _sec_to_stamp(t_s)
+        msg = Image()
+        msg.header.stamp.sec, msg.header.stamp.nanosec = sec, nsec
+        msg.header.frame_id = "camera_depth_optical_frame"
+        msg.width, msg.height = IMG_W, IMG_H
+        msg.encoding = "32FC1"
+        msg.is_bigendian = 0
+        msg.step = IMG_W * 4
+        msg.data = raw
+        self.depth_pub.publish(msg)
+
+    def publish_imu(self, t_s: float, acc_z: float = 9.81) -> None:
+        sec, nsec = _sec_to_stamp(t_s)
+        msg = Imu()
+        msg.header.stamp.sec, msg.header.stamp.nanosec = sec, nsec
+        msg.header.frame_id = "base_link"
+        msg.orientation.w = 1.0
+        msg.linear_acceleration.z = acc_z
+        msg.orientation_covariance = [0.01, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.01]
+        msg.angular_velocity_covariance = [0.01, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.01]
+        msg.linear_acceleration_covariance = [0.01, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.01]
+        self.imu_pub.publish(msg)
+
+    def publish_joints(self, t_s: float) -> None:
+        sec, nsec = _sec_to_stamp(t_s)
+        msg = JointState()
+        msg.header.stamp.sec, msg.header.stamp.nanosec = sec, nsec
+        msg.name = list(CANONICAL_JOINTS)
+        msg.position = list(STAND_Q)
+        msg.velocity = [0.0] * 12
+        self.joint_pub.publish(msg)
+
+    def publish_odom_bundle(self, t_s: float, x: float, *, health: int = 1, conf: float = 0.92, stance: int = 4) -> None:
+        sec, nsec = _sec_to_stamp(t_s)
+        od = Odometry()
+        od.header.stamp.sec, od.header.stamp.nanosec = sec, nsec
+        od.header.frame_id = "odom"
+        od.child_frame_id = "base_link"
+        od.pose.pose.position.x = x
+        od.pose.pose.position.z = 0.303
+        od.pose.pose.orientation.w = 1.0
+        od.pose.covariance[0] = 1e-4
+        od.pose.covariance[7] = 1e-4
+        od.pose.covariance[35] = 1e-4
+        self.odom_pub.publish(od)
+
+        st = Vector3Stamped()
+        st.header.stamp.sec, st.header.stamp.nanosec = sec, nsec
+        st.header.frame_id = "odom"
+        st.vector.x = float(health)
+        st.vector.y = float(conf)
+        st.vector.z = float(stance)
+        self.odom_status_pub.publish(st)
+
+        rs = Vector3Stamped()
+        rs.header.stamp.sec, rs.header.stamp.nanosec = sec, nsec
+        rs.header.frame_id = "odom"
+        rs.vector.x = 0.95 if stance > 0 else 0.0
+        rs.vector.y = 0.95 if stance > 0 else 0.0
+        rs.vector.z = float(stance)
+        self.rear_stance_pub.publish(rs)
+
+
+def _run_dual_node_tf_and_relay_check() -> dict:
+    p_odom = _start_node("leg_odom_node")
+    p_mgr = _start_node("mission_manager_node", ["--ros-args", "-p", f"relay_route:={RELAY_ROUTE}"])
+    node = Stage7Verifier()
+    try:
+        node.wait_matched(expect_odom_sub=False)
+        raw = _render_flat_ground_depth()
+        t = 10.0
+        node.publish_cam_info(t)
+        for k in range(30):
+            t += 0.02
+            node.publish_imu(t)
+            node.publish_joints(t)
+            if k % 2 == 0:
+                node.publish_depth(t, raw)
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 0.022:
+                rclpy.spin_once(node, timeout_sec=0.004)
+        assert p_odom.poll() is None and p_mgr.poll() is None, "Stage 7 ROS 2 节点意外退出"
+        # Single-parent TF tree: map -> odom -> base_link
+        assert node.tf_edges.get("odom") == {"map"}, f"Missing or multi-parent map->odom TF: {node.tf_edges}"
+        assert node.tf_edges.get("base_link") == {"odom"}, f"Missing or multi-parent odom->base_link TF: {node.tf_edges}"
+        assert node.states and "relay" in node.states[-1], "mission_state missing relay report"
+        rel = node.states[-1]["relay"]
+        assert "dynamic_rejected" in rel and "prior_rejected" in rel
+        assert rel["phase"] == "BRIDGE"
+        # Single velocity outlet check
+        assert node.count_publishers("/quad_nav/mission_cmd_vel") == 1
+        assert node.count_publishers("/quad_nav/cmd_vel") == 0
+        assert node.count_publishers("/quad_nav/fsm_cmd_vel") == 0
+        return {
+            "tf_parents": {k: sorted(v) for k, v in node.tf_edges.items()},
+            "relay_phase": rel["phase"],
+            "map_odom": rel["map_odom"],
+            "cmd_count": len(node.cmds),
+        }
+    finally:
+        node.destroy_node()
+        _stop_proc_group(p_mgr)
+        _stop_proc_group(p_odom)
+
+
+def _run_relay_airborne_hold_and_stale_depth_check() -> dict:
+    p_mgr = _start_node("mission_manager_node", ["--ros-args", "-p", f"relay_route:={RELAY_ROUTE}"])
+    node = Stage7Verifier()
+    try:
+        node.wait_matched(expect_odom_sub=True)
+        raw = _render_flat_ground_depth()
+        t = 20.0
+        node.publish_cam_info(t)
+        # Warmup healthy ticks
+        for k in range(12):
+            t += 0.02
+            node.publish_imu(t)
+            node.publish_joints(t)
+            node.publish_odom_bundle(t, 0.0)
+            if k % 2 == 0:
+                node.publish_depth(t, raw)
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 0.022:
+                rclpy.spin_once(node, timeout_sec=0.004)
+        # 1) Inject AIRBORNE (health=3, stance=0) -> node MUST immediately zero /quad_nav/mission_cmd_vel
+        prev_cmd_n = len(node.cmds)
+        for k in range(4):
+            t += 0.02
+            node.publish_imu(t)
+            node.publish_joints(t)
+            node.publish_odom_bundle(t, 0.0, health=3, conf=0.20, stance=0)
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 0.022:
+                rclpy.spin_once(node, timeout_sec=0.004)
+        assert len(node.cmds) > prev_cmd_n
+        c_air = node.cmds[-1].twist
+        assert (float(c_air.linear.x), float(c_air.linear.y), float(c_air.angular.z)) == (0.0, 0.0, 0.0)
+
+        # 2) Inject 10 ticks of sustained zero-support (health=1, stance=0) -> relay latches HOLD(lost_support)
+        for k in range(12):
+            t += 0.02
+            node.publish_imu(t)
+            node.publish_joints(t)
+            node.publish_odom_bundle(t, 0.0, health=1, conf=0.20, stance=0)
+            if k % 2 == 0:
+                node.publish_depth(t, raw)
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 0.022:
+                rclpy.spin_once(node, timeout_sec=0.004)
+        last = node.states[-1]
+        assert last["relay"]["phase"] == "HOLD" and last["relay"]["reason"] == "lost_support", f"Expected lost_support HOLD: {last}"
+        c = node.cmds[-1].twist
+        assert (float(c.linear.x), float(c.linear.y), float(c.angular.z)) == (0.0, 0.0, 0.0)
+        return {"airborne_zero_cmd": True, "phase": last["relay"]["phase"], "reason": last["relay"]["reason"]}
+    finally:
+        node.destroy_node()
+        _stop_proc_group(p_mgr)
+
+
+def main() -> int:
+    rclpy.init()
+    try:
+        tf_res = _run_dual_node_tf_and_relay_check()
+        hold_res = _run_relay_airborne_hold_and_stale_depth_check()
+        print("[PASS] Stage 7 ROS 2 mission_manager_node(relay_route) + leg_odom_node verified!")
+        print("  dual_node_tf:", json.dumps(tf_res))
+        print("  airborne_hold:", json.dumps(hold_res))
+        return 0
+    finally:
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

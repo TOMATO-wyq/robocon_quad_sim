@@ -5,6 +5,7 @@ option(QUAD_NAV_CORE_BUILD_C_API "Build shared C ABI library for Python ctypes b
 option(QUAD_NAV_CORE_BUILD_TESTS "Build native C++ unit tests" ON)
 
 find_package(Eigen3 3.3 REQUIRED NO_MODULE)
+find_package(nlohmann_json REQUIRED)
 
 add_library(quad_nav_core STATIC
     src/types.cpp
@@ -25,11 +26,15 @@ add_library(quad_nav_core STATIC
     src/rough_pit_fsm.cpp
     src/obstacle_detectors_ext.cpp
     src/mission_fsm.cpp
+    src/relay_geometry.cpp
+    src/relay.cpp
 )
 
 target_link_libraries(quad_nav_core
     PUBLIC
         Eigen3::Eigen
+    PRIVATE
+        nlohmann_json::nlohmann_json
 )
 
 target_include_directories(quad_nav_core

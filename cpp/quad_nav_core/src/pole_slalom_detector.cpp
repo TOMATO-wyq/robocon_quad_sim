@@ -336,12 +336,17 @@ Status PoleSlalomDetector::detect_from_grid(
     }
 
     std::vector<std::vector<int32_t>> cell_pts(static_cast<std::size_t>(nx * ny));
+    // Track tall uncapped overhead column points (h > height_max + 0.06 m) per 2 cm cell
+    // so human legs / referee bodies / tall pillars extending vertically are strictly rejected
+    // as slalom poles (Anti-crowd Gate 1: height & top-cap verification).
+    std::vector<uint16_t> overhead_cell_cnt(static_cast<std::size_t>(nx * ny), 0U);
     std::vector<PolePoint> elev_pts;
     elev_pts.reserve(4096);
 
     const std::size_t n_pix = static_cast<std::size_t>(grid.width) *
                               static_cast<std::size_t>(grid.height);
     const double h_hi_cap = cfg_.height_max_m + 0.08;
+    const double h_overhead_min = cfg_.height_max_m + 0.06;
     for (std::size_t i = 0; i < n_pix; ++i) {
         if (grid.valid[i] == 0U) {
             continue;
@@ -352,12 +357,18 @@ Status PoleSlalomDetector::detect_from_grid(
         if (x < x_min || x > x_max || y < y_min || y > y_max) {
             continue;
         }
-        if (h < cfg_.slice_h_min_m || h > h_hi_cap) {
-            continue;
-        }
         const int32_t ix = static_cast<int32_t>((x - x_min) / kCellM);
         const int32_t iy = static_cast<int32_t>((y - y_min) / kCellM);
         if (ix < 0 || ix >= nx || iy < 0 || iy >= ny) {
+            continue;
+        }
+        if (h > h_overhead_min && h <= 1.80) {
+            auto& oc = overhead_cell_cnt[static_cast<std::size_t>(iy * nx + ix)];
+            if (oc < 65000U) {
+                ++oc;
+            }
+        }
+        if (h < cfg_.slice_h_min_m || h > h_hi_cap) {
             continue;
         }
         const int32_t p_idx = static_cast<int32_t>(elev_pts.size());
@@ -534,6 +545,26 @@ Status PoleSlalomDetector::detect_from_grid(
                 }
             }
             if (iso_elev > cfg_.max_isolation_elev_points) {
+                continue;
+            }
+
+            // Anti-crowd Gate 1 (height & top-cap check): a genuine 0.10 m slalom post is capped
+            // below height_max_m; reject any cylinder with continuous vertical extension above it
+            // (e.g. referee/spectator legs or tall columns > 0.20 m) directly above (cx, cy).
+            int32_t overhead_pts = 0;
+            const int32_t oh_cells = static_cast<int32_t>(std::ceil((r_fit + 0.06) / kCellM));
+            for (int32_t gy = std::max(0, cy_cell - oh_cells);
+                 gy <= std::min(ny - 1, cy_cell + oh_cells); ++gy) {
+                for (int32_t gx = std::max(0, cx_cell - oh_cells);
+                     gx <= std::min(nx - 1, cx_cell + oh_cells); ++gx) {
+                    const double cell_cx = x_min + (static_cast<double>(gx) + 0.5) * kCellM;
+                    const double cell_cy = y_min + (static_cast<double>(gy) + 0.5) * kCellM;
+                    if (std::hypot(cell_cx - cx, cell_cy - cy) <= r_fit + 0.06) {
+                        overhead_pts += static_cast<int32_t>(overhead_cell_cnt[static_cast<std::size_t>(gy * nx + gx)]);
+                    }
+                }
+            }
+            if (overhead_pts >= 4) {
                 continue;
             }
 

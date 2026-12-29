@@ -192,6 +192,7 @@ public:
     int32_t active_stage_index() const noexcept { return stage_index_; }
     const Path2D& active_path() const noexcept;
     bool has_active_path() const noexcept;
+    const BridgeFsmOutput& bridge_evidence() const noexcept { return bridge_evidence_; }
     const MissionStageLog& stage_log(int32_t index) const noexcept;
     const ActionRequest& active_action_request() const noexcept { return action_request_; }
     void set_action_feedback(const ActionFeedback& fb) noexcept;
@@ -268,6 +269,7 @@ private:
     BridgeDetector bridge_det_{};
     ObstacleTrackBank bridge_track_{};  // Also serves as 256-entry OdomHistoryBuffer for ALL detectors!
     BridgeSkillFSM bridge_fsm_{};
+    BridgeFsmOutput bridge_evidence_{};
 
     PoleSlalomDetector pole_det_{};
     PoleSlalomSkillFSM pole_fsm_{};

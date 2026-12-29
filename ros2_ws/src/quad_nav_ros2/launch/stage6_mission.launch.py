@@ -15,6 +15,7 @@ def generate_launch_description():
     ])
 
     return LaunchDescription([
+        DeclareLaunchArgument("relay_route", default_value=""),
         DeclareLaunchArgument("launch_rviz", default_value="false"),
         DeclareLaunchArgument(
             "course_yaml",
@@ -40,6 +41,7 @@ def generate_launch_description():
             output="screen",
             parameters=[{
                 "course_yaml": LaunchConfiguration("course_yaml"),
+                "relay_route": LaunchConfiguration("relay_route"),
             }],
         ),
         Node(

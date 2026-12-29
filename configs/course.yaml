@@ -13,6 +13,7 @@ transition_turn_speed_rad_s: 0.65
 
 stages:
   - obstacle_type: stairs
+    mode: traverse
     nominal_length_m: 0.64
     nominal_width_m: 0.80
     expect_descending: false
@@ -29,6 +30,10 @@ stages:
       max_safe_advance_m: 2.00
 
   - obstacle_type: platform_gap
+    mode: bypass
+    fallback: bypass
+    reason: gait_capability_gap
+    exclusion_box: [-2.30, -4.40, -1.94, -3.60]
     nominal_length_m: 0.36
     nominal_width_m: 0.80
     expect_descending: false
@@ -45,6 +50,7 @@ stages:
       max_safe_advance_m: 0.15  # 0.80x0.80m 高台严格防坠崖受限前探
 
   - obstacle_type: ramp
+    mode: traverse
     nominal_length_m: 1.00
     nominal_width_m: 0.80
     expect_descending: true     # 主人确认真实方向：沿 20° 斜坡 ramp_10 下坡至平地
@@ -61,6 +67,10 @@ stages:
       max_safe_advance_m: 0.15  # 站在 platform_09 高台上未锁下坡前严禁盲进坠崖
 
   - obstacle_type: rough_pit
+    mode: bypass
+    fallback: bypass
+    reason: gait_capability_gap
+    exclusion_box: [-3.20, -1.55, -1.20, 0.45]
     nominal_length_m: 1.48
     nominal_width_m: 0.95
     arm2_length_m: 1.48
@@ -78,6 +88,7 @@ stages:
       max_safe_advance_m: 2.00
 
   - obstacle_type: narrow_bridge
+    mode: traverse
     nominal_length_m: 3.00
     nominal_width_m: 0.40
     capability_enabled: true
@@ -93,6 +104,7 @@ stages:
       max_safe_advance_m: 2.00
 
   - obstacle_type: l_piles_slalom
+    mode: traverse
     nominal_length_m: 2.70
     nominal_width_m: 0.90
     l_turn_deg: 90.0

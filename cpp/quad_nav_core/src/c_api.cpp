@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
+#include "quad_nav_core/relay.hpp"
 
 #include "quad_nav_core/bridge_detector.hpp"
 #include "quad_nav_core/bridge_fsm.hpp"
@@ -77,6 +79,7 @@ struct qnc_ext_obstacle_detector_t {
 
 struct qnc_mission_manager_t {
     quad_nav_core::MissionManager impl;
+    std::unique_ptr<quad_nav_core::relay::Manager> relay;
 };
 
 namespace {
@@ -3388,7 +3391,33 @@ qnc_mission_manager_t* qnc_mission_manager_create(const qnc_mission_course_confi
 }
 
 void qnc_mission_manager_destroy(qnc_mission_manager_t* mgr) { delete mgr; }
-void qnc_mission_manager_reset(qnc_mission_manager_t* mgr) { if (mgr) mgr->impl.reset(); }
+void qnc_mission_manager_reset(qnc_mission_manager_t* mgr) {
+    if (mgr) {
+        mgr->impl.reset();
+        if (mgr->relay) mgr->relay->reset();
+    }
+}
+int32_t qnc_mission_enable_relay(qnc_mission_manager_t* mgr, const char* json, int32_t mode) {
+    if (!mgr || !json || mgr->relay || mgr->impl.mission_state() != quad_nav_core::MissionState::kIdle)
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    try {
+        mgr->relay = std::make_unique<quad_nav_core::relay::Manager>(json, mode);
+        return 0;
+    } catch (...) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+}
+int32_t qnc_mission_relay_report(const qnc_mission_manager_t* mgr, char* buf, uint32_t cap) {
+    if (!mgr || !mgr->relay || !buf || !cap) return -1;
+    try {
+        const auto s = mgr->relay->report();
+        if (s.size() >= cap) return -1;
+        std::memcpy(buf, s.c_str(), s.size() + 1);
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
 
 int32_t qnc_mission_manager_step(
     qnc_mission_manager_t* mgr,
@@ -3437,8 +3466,15 @@ int32_t qnc_mission_manager_step(
     }
 
     quad_nav_core::MissionOutput cpp_out{};
-    const auto st = mgr->impl.step(
-        sim_time_s, from_c_leg_odom_state(*odom_state), odom_age_s, q_arr, view_ptr, imu_ptr, cpp_out);
+    const auto odom = from_c_leg_odom_state(*odom_state);
+    quad_nav_core::Status st;
+    try {
+        st = mgr->relay
+            ? mgr->relay->step(sim_time_s, odom, odom_age_s, q_arr, view_ptr, imu_ptr, cpp_out)
+            : mgr->impl.step(sim_time_s, odom, odom_age_s, q_arr, view_ptr, imu_ptr, cpp_out);
+    } catch (...) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
 
     std::memset(out_mission, 0, sizeof(*out_mission));
     out_mission->struct_size = static_cast<uint32_t>(sizeof(qnc_mission_output_t));
@@ -3506,7 +3542,9 @@ int32_t qnc_mission_manager_get_active_path(
         return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
     }
     static const quad_nav_core::Path2D kEmptyPath{};
-    const auto& path = mgr->impl.has_active_path() ? mgr->impl.active_path() : kEmptyPath;
+    const auto* active = mgr->relay ? mgr->relay->active_path() :
+        (mgr->impl.has_active_path() ? &mgr->impl.active_path() : nullptr);
+    const auto& path = active ? *active : kEmptyPath;
     return copy_path_to_c_buffer(path, out_pts, capacity, out_count, out_total_length);
 }
 

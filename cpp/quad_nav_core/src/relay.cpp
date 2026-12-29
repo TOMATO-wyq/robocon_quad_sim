@@ -1,0 +1,636 @@
+#include "quad_nav_core/relay.hpp"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+#include <nlohmann/json.hpp>
+
+namespace quad_nav_core::relay {
+namespace {
+using Phase = Manager::Phase;
+constexpr const char* names[]={"BRIDGE","VERIFY_EXIT","TRANSIT","OBSERVE","APPROACH","ALIGN",
+                              "ACCEPT","WEAVE","RECOVER","DONE","HOLD"};
+Pose odom_pose(const LegOdomState& o) {
+    const auto& q=o.quat_odom_body_wxyz;
+    return {{o.pos_odom[0],o.pos_odom[1]},
+            std::atan2(2*(q[0]*q[3]+q[1]*q[2]), 1-2*(q[2]*q[2]+q[3]*q[3]))};
+}
+Pose compose(const Pose& a,const Pose& b) {
+    return {a.to_parent(b.xy),wrap(a.yaw+b.yaw)};
+}
+MissionCourseConfig one_stage(bool bridge,double length) {
+    MissionCourseConfig c;
+    c.num_stages=1;
+    auto& s=c.stages[0];
+    s.obstacle_type=bridge?ObstacleType::kNarrowBridge:ObstacleType::kPoleSlalom;
+    s.nominal_length_m=bridge?length:2.7;
+    s.nominal_width_m=bridge?.4:.9;
+    s.timeout_s=bridge?35.:48.;
+    return c;
+}
+template<class T> bool finite(const T& values) {
+    return std::all_of(values.begin(),values.end(),[](double v){return std::isfinite(v);});
+}
+}
+
+Manager::Manager(const std::string& json, int mode)
+    : config_(json),route_(Route::parse(json)),mode_(mode),
+      skill_(one_stage(true,route_.bridge_end.x())),map_(route_.start) {
+    if (mode<0 || mode>2) throw std::invalid_argument("relay mode");
+    staging_=route_.entry.to_parent({-route_.staging,0.});
+}
+void Manager::reset() { *this=Manager(config_,mode_); }
+
+void Manager::change(Phase phase) {
+    phase_=phase;
+    since_=now_;
+    settled_=0;
+    ++phase_count_;
+}
+void Manager::stop(const char* why) {
+    if (phase_==Phase::Hold) return;
+    reason_=why;
+    change(Phase::Hold);
+}
+void Manager::clear_observations() {
+    current_posts_={};
+    history_.reset(); views_.clear(); raw_views_.clear(); poles_.reset(); coverage_={};
+    matches_=front_votes_=0;
+    entry_refined_=false;
+    stable_lock_=false;
+    last_match_=last_front_=fresh_=-1.;
+    first_good_=-1.;
+    blocked_since_=-1.;
+    healthy_=0;
+    scan_started_=false;
+    bridge_votes_.clear();
+    rear_seen_={{-1.,-1.}};
+}
+void Manager::recover(const char* why) {
+    if (phase_==Phase::Done || phase_==Phase::Hold || phase_==Phase::Recover) return;
+    if (mode_<2 || attempt_>=route_.retries || phase_==Phase::Weave ||
+        (phase_==Phase::Bridge && ever_moved_)) {
+        stop(why);
+        return;
+    }
+    // Never reverse a committed crossing or infer a safe retreat from a timeout.
+    resume_=phase_==Phase::Accept ? Phase::Align : phase_;
+    if (resume_==Phase::Approach) resume_=Phase::Observe;
+    ++attempt_;
+    rejected_=why;
+    barrier_=std::max(barrier_,now_);
+    clear_observations();
+    if (resume_!=Phase::Verify) skill_.reset();
+    slalom_.reset();
+    change(Phase::Recover);
+}
+void Manager::interrupt(double stamp) {
+    skill_.interrupt_observations();
+    floor_=Floor{};
+    invalidate(stamp);
+    if (phase_==Phase::Bridge) {
+        bridge_fixed_=false;
+        exit_votes_=0;
+        if (ever_moved_) stop("interrupted_crossing");
+    } else if (phase_==Phase::Verify || phase_==Phase::Weave) {
+        stop("unverified_progress");
+    }
+}
+void Manager::invalidate(double stamp) {
+    if (stamp<=barrier_) return;
+    barrier_=std::max(stamp,now_);
+    clear_observations();
+    // One degraded stance sample stops the current tick. Keep an already
+    // committed skill and require a new healthy depth epoch before resuming.
+    if (phase_!=Phase::Bridge && phase_!=Phase::Weave) recover("stale_or_fault");
+}
+
+void Manager::observe_poles(double stamp, const Pose& at) {
+    SupportSegmentationResult seg{};
+    if (segment_support_surfaces(grid_,poles_.config().support,seg)!=Status::kOk) return;
+    PoleSlalomDetectionResult d;
+    if (poles_.detect_from_grid(stamp,grid_,seg,d)!=Status::kOk) return;
+    seen_=d.num_poles;
+    while (!views_.empty() && stamp-views_.front().first>1.5) views_.pop_front();
+    while (!raw_views_.empty() && stamp-raw_views_.front().first>0.40) raw_views_.pop_front();
+    std::vector<XY> raw_measurements;
+    std::vector<XY> measurements;
+    bool first=false, second=false;
+    XY a=XY::Zero(), b=XY::Zero();
+    current_posts_=d;
+    current_posts_.num_poles=0;
+    if (d.verdict==EvidenceStatus::kPass) {
+        for (int i=0;i<d.num_poles;++i) {
+            const auto& p=d.poles[i];
+            if (!p.valid) continue;
+            XY obs=at.to_parent({p.center_bg[0],p.center_bg[1]});
+            raw_measurements.push_back(obs);
+
+            // Anti-crowd Gate 4 (prior spatial layout gating): an unexpected object in open
+            // space far from all nominal route posts is NEVER used for map->odom localization.
+            XY m=map_.to_parent(obs);
+            const bool near_prior_post = std::any_of(route_.poles.begin(), route_.poles.end(),
+                [&](const XY& ref){ return (ref - m).norm() <= 0.42; });
+            if (!near_prior_post) {
+                ++prior_rejected_;
+                continue;
+            }
+
+            // Anti-crowd Gate 3 (odom-based frame-to-frame dynamic point stripping):
+            // if a previous recent frame (>= 0.08 s earlier) had a nearby observation that shifted
+            // in continuous odom (0.11..0.38 m) with no static match within 0.11 m, strip it as dynamic!
+            bool looks_dynamic = false;
+            if (!raw_views_.empty()) {
+                double best_prev_d = 1e9;
+                bool has_aged_ref = false;
+                for (const auto& rv : raw_views_) {
+                    if (stamp - rv.first < 0.08) continue;
+                    has_aged_ref = true;
+                    for (const auto& prev_pt : rv.second) {
+                        best_prev_d = std::min(best_prev_d, (obs - prev_pt).norm());
+                    }
+                }
+                if (has_aged_ref && best_prev_d > 0.11 && best_prev_d < 0.38) {
+                    looks_dynamic = true;
+                }
+            }
+            if (looks_dynamic) {
+                ++dynamic_rejected_;
+                continue;
+            }
+
+            measurements.push_back(obs);
+            // At handoff the other posts in this same L are landmarks.
+            // Admit only observed, associated posts, never predicted map points.
+            const double assoc_r = (phase_==Phase::Weave) ? 0.28 : 0.14;
+            if (applied_ && std::any_of(route_.poles.begin(),route_.poles.end(),
+                    [&](const XY& ref){ return (ref-m).norm()<assoc_r; })) {
+                auto& adjusted=current_posts_.poles[current_posts_.num_poles++];
+                adjusted=p;
+                const auto body_now=pose_.to_local(obs);
+                adjusted.center_bg={body_now.x(),body_now.y()};
+            }
+            if ((m-route_.poles[0]).norm()<.12) { first=true; a=obs; }
+            if ((m-route_.poles[1]).norm()<.12) { second=true; b=obs; }
+        }
+    }
+    if (!raw_measurements.empty()) {
+        raw_views_.emplace_back(stamp, raw_measurements);
+    }
+    if (phase_==Phase::Align || phase_==Phase::Accept) {
+        if (first && second && applied_ && std::abs((b-a).norm()-route_.pitch)<.065) {
+            const double yaw=wrap(route_.entry.yaw-std::atan2(b.y()-a.y(),b.x()-a.x()));
+            const Pose proposal{route_.poles[0]-Eigen::Rotation2Dd(yaw)*a,yaw};
+            if (std::abs(wrap(proposal.yaw-map_.yaw))>.08 ||
+                (proposal.to_parent(pose_.xy)-body_.xy).norm()>.15) {
+                front_votes_=0;
+                rejected_="entry_conflict";
+                return;
+            }
+            const auto discrepancy=(proposal.to_parent(pose_.xy)-entry_fit_.to_parent(pose_.xy)).norm();
+            front_votes_=stamp-last_front_>.10 || discrepancy>.045 ? 1 : front_votes_+1;
+            entry_fit_=proposal;
+            last_front_=stamp;
+        } else front_votes_=0;
+    }
+    if (phase_!=Phase::Observe && phase_!=Phase::Transit) return;
+    if (measurements.empty()) { stable_lock_=false; matches_=0; return; }
+    views_.emplace_back(stamp,measurements);
+    std::vector<XY> all;
+    for (const auto& v:views_) all.insert(all.end(),v.second.begin(),v.second.end());
+    const auto match=match_corner(route_,map_,all);
+    if (!match) { stable_lock_=false; matches_=0; rejected_="ambiguous_or_conflicting_landmark"; return; }
+    // Require current positive measurements, not three reuses of a historical corner.
+    int agree=0;
+    for (const auto& pt:measurements) {
+        for (const auto& pole:route_.poles) if ((match->map_odom.to_parent(pt)-pole).norm()<.055) {
+            ++agree;
+            break;
+        }
+    }
+    if (agree<2) { stable_lock_=false; matches_=0; return; }
+    const auto& tr=match->map_odom;
+    const double delta=(tr.to_parent(pose_.xy)-body_.xy).norm();
+    if (delta>.24 || std::abs(wrap(tr.yaw-map_.yaw))>.10) {
+        stable_lock_=false; matches_=0; rejected_="layout_conflict"; return;
+    }
+    if (stamp-last_match_>.12 || (tr.to_parent(pose_.xy)-candidate_.to_parent(pose_.xy)).norm()>.06 ||
+        std::abs(wrap(tr.yaw-candidate_.yaw))>.03) matches_=0;
+    candidate_=tr;
+    rms_=match->rms;
+    last_match_=stamp;
+    stable_lock_=++matches_>=3;
+}
+void Manager::process_depth(const DepthFrameView& f,const std::array<double,4>& tilt) {
+    const double stamp=f.sim_time_s;
+    if (!std::isfinite(stamp) || stamp<=last_depth_ || stamp<=barrier_ ||
+        stamp<first_good_-1e-8 || stamp>now_+1e-8 || now_-stamp>.10 || !finite(tilt)) return;
+    LegOdomState cap{};
+    if (history_.interpolate_odom(stamp,cap)!=Status::kOk || cap.health!=LegOdomHealth::kHealthy) return;
+    last_depth_=stamp;
+    if (build_projected_ray_grid(f,tilt,poles_.config().support,grid_)!=Status::kOk ||
+        grid_.valid_pixel_count < f.intrinsics.width*f.intrinsics.height/12) {
+        fresh_=-1.; rejected_="depth_invalid"; return;
+    }
+    fresh_=stamp;
+    const Pose at=odom_pose(cap);
+    half_fov_=std::atan(.5*f.intrinsics.width/f.intrinsics.fx);
+    if (phase_==Phase::Observe || (phase_==Phase::Transit && station_==1)) coverage_.record(wrap(at.yaw+map_.yaw),half_fov_);
+    floor_.observe(stamp,at,cap.pos_odom[2],grid_);
+    if (phase_==Phase::Observe || phase_==Phase::Accept || phase_==Phase::Align || phase_==Phase::Weave ||
+        (phase_==Phase::Transit && (body_.xy-route_.entry.xy).norm()<3.6)) observe_poles(stamp,at);
+}
+
+bool Manager::safe(const XY& centre, bool turning, double radius) {
+    if (!route_.open(centre,radius,turning)) {
+        rejected_="map_exclusion"; return false;
+    }
+    if (!floor_.supports(now_,map_.to_local(centre),radius,ground_z_)) {
+        rejected_="unseen_or_unsafe_floor"; return false;
+    }
+    return true;
+}
+bool Manager::turn(double error,MissionOutput& o) {
+    if (std::abs(error)<.04) return std::abs(rate_)<.14;
+    if (!safe(body_.xy,true,.43)) { blocked_=true; return false; }
+    o.wz_cmd=std::clamp(1.75*error,-.65,.65);
+    return false;
+}
+
+bool Manager::move(const XY& dst,MissionOutput& o,bool straight) {
+    waypoint_=dst;
+    XY delta=dst-body_.xy;
+    const double dist=delta.norm();
+    if (dist<.055) return speed_<.10;
+    double err=bearing(body_,dst);
+    if (!straight && std::abs(err)>.30 && dist>.12) {
+        turn(err,o);
+        return false;
+    }
+    XY advance=delta.normalized();
+    if (straight) advance=XY(1.,0.);
+    if (std::abs(err)>1.7 && straight) { stop("overshot_landing"); return false; }
+    const XY aim=body_.xy+advance*std::min(.24,dist);
+    // The short straight run-out is already supported at the rear by bridge FK.
+    // Check both swept front corners in addition to the observed centreline.
+    XY sideways(-advance.y(),advance.x());
+    for (double side:{-.18,0.,.18}) {
+        if (!safe(aim+.13*advance+side*sideways,false,.13)) {
+            blocked_=true;
+            if (blocked_since_<0.) blocked_since_=now_;
+            // Unexpected close blockage on flat ground: brake to standstill & wait cleanly
+            // rather than swerving; if blockage persists > 5.0 s, safely HOLD.
+            if (now_-blocked_since_>5.0) stop("blocked_wait_timeout");
+            return false;
+        }
+    }
+    blocked_since_=-1.;
+    const double v=std::clamp(1.35*dist,.09,.43);
+    o.vx_cmd=straight?v:std::clamp(v*std::cos(err),-.12,.43);
+    o.vy_cmd=straight?0.:std::clamp(v*std::sin(err),-.20,.20);
+    o.wz_cmd=straight?0.:std::clamp(err,-.30,.30);
+    return false;
+}
+bool Manager::aligned() const {
+    XY e=route_.entry.to_local(body_.xy);
+    return std::abs(e.x()+route_.staging)<.11 && std::abs(e.y())<.10 &&
+           std::abs(wrap(body_.yaw-route_.entry.yaw))<.065;
+}
+bool Manager::rear_clear(const LegOdomState& od,const std::array<double,12>& joints) {
+    auto& b=skill_.bridge_evidence();
+    const auto& q=od.quat_odom_body_wxyz;
+    Eigen::Quaterniond rot(q[0],q[1],q[2],q[3]);
+    Pose edge{{b.p4_odom[0],b.p4_odom[1]},b.bridge_axis_yaw_odom};
+    clearance_=10.;
+    for (int leg=2;leg<4;++leg) {
+        Eigen::Vector3d foot;
+        if (compute_foot_position_body(static_cast<LegId>(leg),
+                Eigen::Map<const Eigen::Vector3d>(joints.data()+3*leg),foot)!=Status::kOk) return false;
+        XY end=edge.to_local(pose_.xy+(rot*foot).head<2>());
+        const double spare=end.x()-kXz2FootRadiusM-.035;
+        clearance_=std::min(clearance_,spare);
+        if (spare<0. || std::abs(end.y())>.25) return false;
+        if (od.stance_prob[leg]>.5) rear_seen_[leg-2]=now_;
+    }
+    return now_-rear_seen_[0]<.14 && now_-rear_seen_[1]<.14;
+}
+
+void Manager::settle_bridge(const LegOdomState& od,const std::array<double,12>& joints) {
+    const auto& b=skill_.bridge_evidence();
+    if (!b.exit_locked || !b.exit_frozen || exit_votes_<2 || !bridge_fixed_) {
+        stop("unconfirmed_exit_line"); return;
+    }
+    if (now_-since_>1.5) { stop("unconfirmed_rear_support"); return; }
+    if (!rear_clear(od,joints) || speed_>.095 || std::abs(rate_)>.13 || support_count_<2) {
+        settled_=0; return;
+    }
+    if (++settled_<3) return;
+    const Pose after=compose(bridge_map_,pose_);
+    if ((after.xy-body_.xy).norm()>.55 || std::abs(wrap(after.yaw-body_.yaw))>.20 ||
+        !crossed_gate({route_.bridge_end,0.},after.xy,.20,.035) || after.xy.x()>route_.bridge_end.x()+.60) {
+        stop("bridge_layout_conflict"); return;
+    }
+    if (mode_==0) { stop("shadow_only"); return; }
+    yaw_var_at_lock_=od.pose_cov_6x6[35];
+    map_=bridge_map_;
+    body_=after;
+    clear_time_=now_;
+    ground_z_=od.pos_odom[2]-.303;
+    change(Phase::Transit);
+}
+void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
+                  const DepthFrameView* depth,const std::array<double,4>* imu,MissionOutput& out) {
+    const double elapsed=now_-since_;
+    if (phase_==Phase::Bridge) {
+        MissionOutput s;
+        if (skill_.step(now_,od,0.,q,depth,imu,s)!=Status::kOk ||
+            s.mission_state==MissionState::kSafetyHold) {
+            stop("bridge_skill_hold"); return;
+        }
+        out=s;
+        ever_moved_|=s.active_skill_state==BridgeFsmState::kCross;
+        const auto& b=skill_.bridge_evidence();
+        if (s.active_target_locked && depth && !ever_moved_) {
+            // Entrance is a measured end line. Never infer longitudinal progress
+            // from a side edge alone. P2 is already in odom.
+            const double angle=-b.bridge_axis_yaw_odom;
+            Pose proposed{Eigen::Rotation2Dd(angle)*XY(-b.p2_odom[0],-b.p2_odom[1]),angle};
+            const auto start_error=(proposed.xy-route_.start.xy).norm();
+            if (start_error>.22 || std::abs(wrap(angle-route_.start.yaw))>.19) {
+                stop("bridge_reversed_or_misplaced"); return;
+            }
+            if (!bridge_votes_.empty() && ((proposed.xy-bridge_votes_.back().xy).norm()>.06 ||
+                std::abs(wrap(proposed.yaw-bridge_votes_.back().yaw))>.04)) bridge_votes_.clear();
+            bridge_votes_.push_back(proposed);
+            if (bridge_votes_.size()>5) bridge_votes_.pop_front();
+            if (bridge_votes_.size()>=3) {
+                bridge_fixed_=true;
+                bridge_map_=proposed;
+            }
+        }
+        if (b.exit_locked && b.exit_obs_votes>=2 && depth && b.bridge_length_m>0.) {
+            ++exit_votes_;
+            // Use the independently observed far edge for the final station.
+            if (bridge_fixed_ && std::abs(b.bridge_length_m-route_.bridge_end.x())<.18 &&
+                std::abs(wrap(b.bridge_axis_yaw_odom+bridge_map_.yaw))<.045) {
+                bridge_map_.xy=route_.bridge_end-Eigen::Rotation2Dd(bridge_map_.yaw)*
+                               XY(b.p4_odom[0],b.p4_odom[1]);
+            }
+        }
+        if (s.mission_completed) {
+            out={};
+            change(Phase::Verify);
+        }
+        return;
+    }
+    if (phase_==Phase::Verify) { settle_bridge(od,q); return; }
+    if (phase_==Phase::Recover) {
+        if (elapsed>1.5) { stop("no_fresh_retry_evidence"); return; }
+        if (speed_<.09 && healthy_>=5 && now_-fresh_<.09 && support_count_>=2) change(resume_);
+        return;
+    }
+    if (phase_==Phase::Transit) {
+        if (elapsed>14.) { recover("waypoint_timeout"); return; }
+        const int n=static_cast<int>(route_.stations.size());
+        if (station_==1 && !scan_started_ && mode_==2) {
+            const double e=bearing(body_,route_.entry.xy);
+            if (!direction_) direction_=e>=0.?1:-1;
+            if (!turn(e,out)) return;
+            scan_started_=true;
+        }
+        if (move(route_.stations.at(station_),out,station_==0)) {
+            ++station_;
+            if (station_==1) {
+                chosen_bearing_=bearing(body_,route_.entry.xy);
+                direction_=chosen_bearing_>=0.?1:-1;
+            }
+            if (station_==n) {
+                change(Phase::Observe);
+                scan_started_=false;
+                scan_start_=now_;
+                target_yaw_=wrap(body_.yaw+bearing(body_,route_.entry.xy));
+            } else change(Phase::Transit);
+        }
+        return;
+    }
+    if (phase_==Phase::Observe) {
+        if (stable_lock_ && now_-last_match_<.14) {
+            if (speed_>.08 || std::abs(rate_)>.12) return;
+            correction_=(candidate_.to_parent(pose_.xy)-body_.xy).norm();
+            if (correction_>.24) { stop("layout_conflict"); return; }
+            yaw_var_at_lock_=od.pose_cov_6x6[35];
+            map_=candidate_;
+            body_=compose(map_,pose_);
+            applied_=true;
+            if (!route_.open(body_.xy,.43,true)) { stop("unsafe_relocalization"); return; }
+            change(Phase::Approach);
+            return;
+        }
+        if (mode_!=2) {
+            if (elapsed>1.) stop("no_direct_lock");
+            return;
+        }
+        if (elapsed>route_.search_seconds || total_turn_>route_.scan_limit) {
+            recover("search_budget"); return;
+        }
+        // The first look after the landing used the live bearing to the
+        // entrance. At a side view look along the expected visible arm.
+        const XY visible=route_.poles[2];
+        double predicted=wrap(body_.yaw+bearing(body_,visible));
+        if (!scan_started_) { target_yaw_=predicted; scan_started_=true; }
+        if (turn(wrap(target_yaw_-body_.yaw),out)) {
+            if (depth && ++settled_>=4) {
+                target_yaw_=coverage_.next(predicted,half_fov_,direction_);
+                settled_=0;
+            }
+        }
+        return;
+    }
+    if (phase_==Phase::Approach) {
+        if (elapsed>15.) { recover("approach_timeout"); return; }
+        // Brake short of staging along the incoming tangent. The final turn
+        // advances the stance centre before the post pair can be observed.
+        XY incoming=(route_.stations.back()-staging_).normalized();
+        if (move(staging_+.06*incoming,out)) { front_votes_=0; change(Phase::Align); }
+        return;
+    }
+    if (phase_==Phase::Align) {
+        if (elapsed>8.) { recover("entry_not_reacquired"); return; }
+        if ((body_.xy-staging_).norm()>.20) { recover("entry_drift"); return; }
+        if (std::abs(wrap(route_.entry.yaw-body_.yaw))>(entry_refined_?.064:.04)) {
+            turn(wrap(route_.entry.yaw-body_.yaw),out);
+            return;
+        }
+        if (front_votes_<3 || now_-last_front_>.10) { settled_=0; return; }
+        if (!entry_refined_ && speed_<.08 && std::abs(rate_)<.12) {
+            map_=entry_fit_;
+            body_=compose(map_,pose_);
+            entry_refined_=true;
+            front_votes_=0;
+            settled_=0;
+            return;
+        }
+        const auto error=pose_.to_local(map_.to_local(staging_));
+        if (entry_refined_ && (std::abs(error.y())>.070 || std::abs(error.x())>.090)) {
+            if (!safe(body_.xy,false,.32) || !safe(staging_,false,.32)) { blocked_=true; return; }
+            out.vx_cmd=std::abs(error.x())>.09 ? std::clamp(1.2*error.x(),-.10,.10) : 0.;
+            out.vy_cmd=std::clamp(1.2*error.y(),-.12,.12);
+            settled_=0;
+            return;
+        }
+        if (entry_refined_ && aligned() && speed_<.08 && std::abs(rate_)<.12 && ++settled_>=3) {
+            slalom_.reset();
+            change(Phase::Accept);
+        }
+        return;
+    }
+    if (phase_==Phase::Accept || phase_==Phase::Weave) {
+        // Run the fresh skill on current data, suppress its SEARCH velocity.
+        PoleSlalomFsmOutput s;
+        const int min_posts = (phase_==Phase::Accept) ? 2 : 1;
+        const auto* observed=depth && current_posts_.num_poles>=min_posts &&
+            current_posts_.sim_time_s==depth->sim_time_s ? &current_posts_ : nullptr;
+        if (elapsed>48. || slalom_.step(now_,od,0.,q,observed,s)!=Status::kOk ||
+            s.state==BridgeFsmState::kHold) {
+            recover("slalom_skill_hold"); return;
+        }
+        if (phase_==Phase::Accept) {
+            if (elapsed>1. || !aligned() || now_-last_front_>.16) { recover("handoff_declined"); return; }
+            if (s.state!=BridgeFsmState::kCross || !slalom_.has_active_path()) return;
+            const XY locked=map_.to_parent({s.circle_a_odom[0],s.circle_a_odom[1]});
+            if ((locked-route_.entry.xy).norm()>.13) { recover("wrong_first_post"); return; }
+            change(Phase::Weave);
+            accept_time_=now_;
+        }
+        out.active_skill_state=s.state;
+        out.active_target_locked=true;
+        out.active_anchor_odom={s.circle_a_odom[0],s.circle_a_odom[1],od.pos_odom[2]};
+        out.vx_cmd=s.vx_cmd;
+        out.vy_cmd=s.vy_cmd;
+        out.wz_cmd=s.wz_cmd;
+        if (s.skill_completed) {
+            const auto e=route_.exit.to_local(body_.xy);
+            if (std::abs(e.y())>.34 || std::abs(e.x())>.34) stop("slalom_exit_conflict");
+            else change(Phase::Done);
+        }
+    }
+}
+
+Status Manager::step(double now,const LegOdomState& od,double age,
+                     const std::array<double,12>& joints,const DepthFrameView* f,
+                     const std::array<double,4>* imu,MissionOutput& out) {
+    out={};
+    if (phase_!=Phase::Hold && phase_!=Phase::Done) {
+        if (!std::isfinite(now) || !std::isfinite(age) || !std::isfinite(od.sim_time_s) ||
+            !od.initialized || !finite(od.pos_odom) || !finite(od.quat_odom_body_wxyz) ||
+            !finite(joints) || !finite(od.stance_prob) || !finite(od.pose_cov_6x6) ||
+            !finite(od.vel_body) || !finite(od.ang_vel_body) || !std::isfinite(od.confidence) ||
+            od.active_stance_legs<0 || od.active_stance_legs>4) {
+            stop("invalid_input");
+        } else if (od.health==LegOdomHealth::kFault || od.confidence<.04) {
+            stop("lost_support");
+        } else {
+            // Detect genuine odom timestamp stream gaps (> 0.10 s) separately from brief
+            // continuous 50 Hz kDegraded step-up/down ticks on the 0.10 m bridge ledge.
+            const bool monotonic_rx = od.sim_time_s > last_rx_stamp_;
+            if (monotonic_rx) {
+                if (last_rx_stamp_ >= 0. && od.sim_time_s - last_rx_stamp_ > .100000001) {
+                    interrupt(last_rx_stamp_);
+                }
+                last_rx_stamp_ = od.sim_time_s;
+            }
+            const bool in_active_skill = (phase_==Phase::Bridge || phase_==Phase::Weave);
+            const bool health_ok = (od.health==LegOdomHealth::kHealthy) ||
+                (in_active_skill && od.health==LegOdomHealth::kDegraded && od.active_stance_legs>=1);
+            if (od.health==LegOdomHealth::kAirborne || od.active_stance_legs==0) {
+                // Stop on the first sample (exact zero velocity). A single 20 ms trot flight
+                // impact pauses without burning a recovery retry; persistent loss of support
+                // triggers recover (>= 4 ticks) and latches HOLD (>= 8 ticks).
+                if (od.sim_time_s>barrier_) {
+                    ++degraded_streak_;
+                    if (++unsupported_>=8) stop("lost_support");
+                    else if (degraded_streak_>=4) invalidate(od.sim_time_s);
+                    else { barrier_=std::max(od.sim_time_s,now_); clear_observations(); }
+                }
+            } else if (age<0. || age>.15 || now-od.sim_time_s>.15 || od.sim_time_s>now+.001) {
+                ++degraded_streak_;
+                invalidate(od.sim_time_s);
+            } else if (!health_ok) {
+                ++degraded_streak_;
+                if (degraded_streak_>=4) invalidate(od.sim_time_s);
+                else { barrier_=std::max(od.sim_time_s,now_); clear_observations(); }
+            } else if (od.sim_time_s>previous_ && od.sim_time_s>barrier_) {
+                previous_=od.sim_time_s;
+                now_=now;
+                if (start_<0.) since_=start_=now;
+                if (first_good_<0.) first_good_=previous_;
+                unsupported_=0;
+                degraded_streak_=0;
+                ++healthy_;
+                pose_=odom_pose(od);
+                body_=compose(map_,pose_);
+                speed_=std::hypot(od.vel_body[0],od.vel_body[1]);
+                rate_=od.ang_vel_body[2];
+                confidence_=od.confidence;
+                support_count_=od.active_stance_legs;
+                if (phase_==Phase::Observe || (phase_==Phase::Transit && station_==1 && !scan_started_)) total_turn_+=std::abs(wrap(pose_.yaw-last_yaw_));
+                last_yaw_=pose_.yaw;
+                history_.push_odom(od);
+                double prior=last_depth_;
+                if (f && imu) process_depth(*f,*imu);
+                if (last_depth_==prior || fresh_<0.) f=nullptr;
+                const auto& q=od.quat_odom_body_wxyz;
+                const double norm=Eigen::Map<const Eigen::Vector4d>(q.data()).norm();
+                blocked_=false;
+                if (phase_==Phase::Hold) {
+                    // An interrupted committed crossing cannot be released by this packet.
+                } else if (std::abs(norm-1.)>.02 || 1.-2*(q[1]*q[1]+q[2]*q[2])<std::cos(.68)) {
+                    stop("tilt_or_attitude");
+                } else if (now_-start_>route_.timeout) {
+                    stop("task_timeout");
+                // Same bias-dominated relative yaw model as MissionManager.
+                // The accepted skill snapshots its own uncertainty at lock.
+                } else if (od.pose_cov_6x6[0]>.5 || od.pose_cov_6x6[7]>.5 ||
+                           od.pose_cov_6x6[35]<0. ||
+                           (phase_!=Phase::Weave &&
+                            std::sqrt(od.pose_cov_6x6[35])-std::sqrt(yaw_var_at_lock_)>.30)) {
+                    stop("pose_uncertain");
+                } else if (phase_!=Phase::Recover &&
+                           (fresh_<0. || now_-fresh_>.12)) {
+                    if (now_-first_good_>.15) recover("camera_stale");
+                } else if (phase_==Phase::Bridge || phase_==Phase::Weave || support_count_>=2) {
+                    run(od,joints,f,imu,out);
+                }
+            }
+        }
+    }
+    out.num_stages=2;
+    out.completed_stages=phase_==Phase::Done?2:(clear_time_>=0.?1:0);
+    out.active_stage_index=out.completed_stages;
+    out.active_obstacle_type=clear_time_<0.?ObstacleType::kNarrowBridge:ObstacleType::kPoleSlalom;
+    out.mission_completed=phase_==Phase::Done;
+    out.mission_state=phase_==Phase::Hold?MissionState::kSafetyHold:
+        (phase_==Phase::Done?MissionState::kMissionComplete:
+         (phase_==Phase::Bridge || phase_==Phase::Weave?MissionState::kRunningStage:MissionState::kTransitionSearch));
+    if (phase_==Phase::Hold || phase_==Phase::Done || phase_==Phase::Recover || blocked_)
+        out.vx_cmd=out.vy_cmd=out.wz_cmd=0.;
+    out.cliff_guard_active=blocked_;
+    return Status::kOk;
+}
+
+std::string Manager::report() const {
+    auto pose=[](const Pose& p){ return std::array<double,3>{p.xy.x(),p.xy.y(),p.yaw}; };
+    return nlohmann::json{
+        {"entry_refined",entry_refined_},{"phase",names[static_cast<int>(phase_)]},{"reason",reason_},{"rejected",rejected_},
+        {"attempt",attempt_},{"station",station_},{"now",now_},{"map_odom",pose(map_)},
+        {"map_body",pose(body_)},{"bridge_proposal",pose(bridge_map_)},
+        {"clear",clear_time_},{"handoff",accept_time_},{"rear_margin",clearance_},
+        {"exit_votes",exit_votes_},{"matches",matches_},{"seen",seen_},{"entry_votes",front_votes_},
+        {"rms",rms_},{"correction",correction_},{"covered",coverage_.count()},
+        {"bearing",bearing(body_,route_.entry.xy)},{"first_bearing",chosen_bearing_},
+        {"scan_rad",total_turn_},{"blocked",blocked_},{"fresh",fresh_},
+        {"dynamic_rejected",dynamic_rejected_},{"prior_rejected",prior_rejected_},
+        {"target_yaw",target_yaw_},{"transitions",phase_count_}
+    }.dump();
+}
+} // namespace quad_nav_core::relay

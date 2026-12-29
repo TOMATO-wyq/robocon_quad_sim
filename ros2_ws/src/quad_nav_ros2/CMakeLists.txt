@@ -157,7 +157,7 @@ target_link_libraries(mission_manager_node
 )
 
 ament_target_dependencies(mission_manager_node
-  ament_index_cpp rclcpp
+  ament_index_cpp rclcpp tf2_ros
   sensor_msgs
   geometry_msgs
   nav_msgs
@@ -170,6 +170,7 @@ install(TARGETS depth_pointcloud_node leg_odom_node path_tracker_node bridge_det
 )
 
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../../configs/course.yaml"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../../configs/relay_2027.json"
   DESTINATION share/${PROJECT_NAME}/configs
 )
 

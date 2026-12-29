@@ -1363,6 +1363,9 @@ int32_t qnc_ext_obstacle_detector_detect(
 
 void qnc_default_mission_course_config(qnc_mission_course_config_t* out_cfg);
 qnc_mission_manager_t* qnc_mission_manager_create(const qnc_mission_course_config_t* cfg);
+// Optional stage 7 mode on a fresh handle. Existing ABI v8 layouts are unchanged.
+int32_t qnc_mission_enable_relay(qnc_mission_manager_t* mgr, const char* route_json, int32_t mode);
+int32_t qnc_mission_relay_report(const qnc_mission_manager_t* mgr, char* buffer, uint32_t capacity);
 void qnc_mission_manager_destroy(qnc_mission_manager_t* mgr);
 void qnc_mission_manager_reset(qnc_mission_manager_t* mgr);
 int32_t qnc_mission_manager_step(

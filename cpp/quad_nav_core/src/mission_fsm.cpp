@@ -272,6 +272,7 @@ void MissionManager::reset() noexcept {
     bridge_det_.reset();
     bridge_track_.reset();
     bridge_fsm_.reset();
+    bridge_evidence_ = {};
     pole_det_.reset();
     pole_fsm_.reset();
     ramp_stairs_det_.reset();
@@ -951,6 +952,7 @@ Status MissionManager::step(
         bridge_fsm_.step(
             sim_time_s, rel_odom, odom_age_s, q_joints,
             tr_ptr, has_depth, vis_valid, obs_ptr, bout);
+        bridge_evidence_ = bout;
         active_skill_state_ = bout.state;
         hold_reason_ = bout.hold_reason;
         out.vx_cmd = (cliff_guard_active_ && bout.state == BridgeFsmState::kSearch) ? 0.0 : bout.vx_cmd;

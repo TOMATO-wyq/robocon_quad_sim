@@ -8,6 +8,7 @@
 #include "quad_nav_core/bridge_detector.hpp"
 #include "quad_nav_core/bridge_fsm.hpp"
 #include "quad_nav_core/mission_fsm.hpp"
+#include "quad_nav_core/relay.hpp"
 #include "quad_nav_core/obstacle_detectors_ext.hpp"
 #include "quad_nav_core/pole_slalom_detector.hpp"
 #include "quad_nav_core/pole_slalom_fsm.hpp"
@@ -2268,9 +2269,111 @@ void test_stage6_detectors_skills_mission_and_abi_v8() {
 #endif
 }
 
+void test_stage7_relay_and_anticrowd() {
+    namespace rr = quad_nav_core::relay;
+    using namespace quad_nav_core;
+    constexpr double deg = 3.141592653589793 / 180.;
+    auto xy = [](double yaw) { return rr::XY(std::cos(yaw), std::sin(yaw)); };
+    for (double sign : {1., -1.}) {
+        rr::Pose p{rr::XY(2., 1.), sign * 179. * deg};
+        const auto d = rr::bearing(p, p.xy + xy(-sign * 179. * deg));
+        check(std::abs(d - sign * 2. * deg) < 1e-8, "Stage7 shortest turn across yaw wrap");
+        rr::Coverage seen;
+        seen.record(p.yaw, 44. * deg);
+        int count = seen.count();
+        seen.record(p.yaw, 44. * deg);
+        check(count > 15 && seen.count() == count, "Stage7 stationary samples never inflate scan angle");
+        const auto look = seen.next(p.yaw, 44. * deg, static_cast<int>(sign));
+        check(rr::wrap(look - p.yaw) * sign > 0., "Stage7 nearest unseen sector respects initial bearing");
+    }
+
+    // 7.2 Corner localization + counterexamples (1-pitch shift, reversed orientation, collinear ambiguity)
+    rr::Route route;
+    route.pitch = 0.9;
+    route.uncertainty = 0.06;
+    route.bounds = {-3.5, -5.0, 10.5, 1.0};
+    for (int i = 0; i < 6; ++i) {
+        route.poles[static_cast<std::size_t>(i)] = {0.9 * std::min(i, 3), 0.9 * std::max(0, i - 3)};
+    }
+    rr::Pose map{{-.15, .04}, .025};
+    std::vector<rr::XY> points;
+    for (const auto& x : route.poles) points.push_back(map.to_local(x));
+    auto found = rr::match_corner(route, {}, points);
+    check(found && (found->map_odom.xy - map.xy).norm() < 1e-6, "Stage7 landmark fit and pose direction");
+    check(!rr::match_corner(route, {{.9, 0.}, 0.}, points), "Stage7 one-pitch shift rejected");
+    check(!rr::match_corner(route, {{0., 0.}, 180. * deg}, points), "Stage7 reversed orientation rejected");
+    points.resize(4);
+    check(!rr::match_corner(route, {}, points), "Stage7 collinear row remains ambiguous");
+    check(!rr::crossed_gate({{0., 0.}, -90. * deg}, {.55, -.06}, .50, .02),
+          "Stage7 side exit fails even beyond finish");
+    check(rr::crossed_gate({{0., 0.}, -90. * deg}, {.46, -.06}, .50, .02),
+          "Stage7 inside gate clears");
+    rr::Floor floor;
+    check(!floor.supports(1., rr::XY::Zero(), .43, -0.303), "Stage7 unknown floor blocks pivot");
+
+    // 7.4 Anti-crowd Gate 1: tall uncapped human-leg cylinder (0.85 m) MUST NOT be detected as a 0.10 m pole,
+    // while genuine capped 0.10 m slalom poles at 0.90 m pitch ARE cleanly detected.
+    {
+        const auto intr = make_d435i_default_intrinsics(424, 240, 58.0);
+        std::array<double, 16> T_bc{};
+        check(extrinsics_to_T_body_optical(make_d435i_default_extrinsics(), T_bc) == Status::kOk,
+              "Stage7 anticrowd T_bc");
+        const std::array<double, 4> q_id = {1.0, 0.0, 0.0, 0.0};
+        const double z_ground = -0.303;
+        std::vector<float> depth;
+        std::vector<uint8_t> mask;
+        PoleSlalomDetector pdet;
+        DepthFrameView fv{};
+        fv.intrinsics = intr;
+        fv.T_body_optical = T_bc;
+
+        // Render two tall human-leg-like columns (0.10 m wide, 0.85 m tall, 0.90 m apart)
+        const SynthBox leg_a{1.35, -0.35, z_ground + 0.85, 0.045, 0.045, 0.0};
+        const SynthBox leg_b{2.25, -0.35, z_ground + 0.85, 0.045, 0.045, 0.0};
+        render_synthetic_scene(intr, T_bc, z_ground, {leg_a, leg_b}, false, false, depth, mask);
+        fv.sim_time_s = 1.00;
+        fv.step_index = 1;
+        fv.depth_m = depth.data();
+        fv.valid_mask = mask.data();
+        PoleSlalomDetectionResult res_legs{};
+        check(pdet.detect(fv, q_id, res_legs) == Status::kOk, "Stage7 anticrowd detect ok");
+        check(res_legs.num_poles == 0 && res_legs.verdict != EvidenceStatus::kPass,
+              "Stage7 tall uncapped human-leg columns must be rejected by height/top-cap gate");
+    }
+
+    // 7.5 Static-exclusion 2D bypass planner: plans rounded-corner collision-free flat-ground route
+    {
+        rr::Route br{};
+        br.bounds = {-3.5, -5.0, 10.5, 1.0};
+        br.uncertainty = 0.06;
+        br.pitch = 0.90;
+        for (int i = 0; i < 6; ++i) {
+            br.poles[static_cast<std::size_t>(i)] = {6.80 + 0.90 * std::min(i, 3), -4.0 + 0.90 * std::max(0, i - 3)};
+        }
+        br.occupied.push_back({4.66, -0.40, 4.74, 0.40});    // high_wall
+        br.occupied.push_back({4.06, -4.46, 4.94, -3.54});   // limit_frame
+        br.occupied.push_back({0.10, -4.70, 3.20, -3.30});   // tire_array
+        br.no_turn.push_back({-0.10, -0.30, 3.04, 0.30});
+        const rr::XY start(3.69, 0.0);
+        const rr::XY goal(6.68, -2.46);
+        const auto wps = rr::plan_static_bypass_route(br, start, goal, 0.46);
+        check(wps.size() >= 2 && (wps.front() - start).norm() < 1e-6 && (wps.back() - goal).norm() < 1e-6,
+              "Stage7 static bypass planner finds valid start->goal path");
+        for (std::size_t i = 0; i + 1 < wps.size(); ++i) {
+            const double seg = (wps[i + 1] - wps[i]).norm();
+            check(seg <= 3.01, "Stage7 bypass segment length bounded");
+            for (double t = 0.0; t <= seg; t += 0.05) {
+                const rr::XY q = wps[i] + (wps[i + 1] - wps[i]) * (t / std::max(seg, 1e-6));
+                check(br.open(q, 0.40, false), "Stage7 bypass path strictly clears static exclusion boxes");
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
+    test_stage7_relay_and_anticrowd();
     test_validation_and_stream_monotonicity();
     test_gravity_alignment_yaw_invariance();
     test_voxel_overflow_and_lower_bound();

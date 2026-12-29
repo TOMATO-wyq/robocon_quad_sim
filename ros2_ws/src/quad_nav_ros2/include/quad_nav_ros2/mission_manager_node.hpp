@@ -3,9 +3,14 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include <tf2_ros/transform_broadcaster.h>
+#include "quad_nav_core/relay.hpp"
 
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <geometry_msgs/msg/vector3_stamped.hpp>
@@ -45,6 +50,11 @@ private:
     void publish_markers(const quad_nav_core::MissionOutput& out);
 
     quad_nav_core::MissionManager mgr_{};
+    std::unique_ptr<quad_nav_core::relay::Manager> relay_;
+    std::unique_ptr<tf2_ros::TransformBroadcaster> map_broadcaster_;
+    rclcpp::Subscription<geometry_msgs::msg::Vector3Stamped>::SharedPtr rear_sub_;
+    std::map<int64_t, std::array<double, 3>> rear_stance_;
+    std::map<int64_t, std::array<double, 12>> joint_history_;
     quad_nav_core::CameraExtrinsics extrinsics_{};
     std::array<double, 16> T_body_optical_{};
     quad_nav_core::CameraIntrinsics cam_intrinsics_{};

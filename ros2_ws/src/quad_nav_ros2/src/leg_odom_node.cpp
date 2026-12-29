@@ -69,6 +69,8 @@ LegOdomNode::LegOdomNode(const rclcpp::NodeOptions& options)
     auto reliable_qos = rclcpp::QoS(rclcpp::KeepLast(20)).reliable();
 
     odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>(odom_topic, reliable_qos);
+    rear_stance_pub_ = this->create_publisher<geometry_msgs::msg::Vector3Stamped>(
+        this->declare_parameter<std::string>("rear_stance_topic", "/quad_nav/rear_stance"), reliable_qos);
     odom_status_pub_ = this->create_publisher<geometry_msgs::msg::Vector3Stamped>(odom_status_topic, reliable_qos);
     if (publish_path_) {
         path_pub_ = this->create_publisher<nav_msgs::msg::Path>(path_topic, reliable_qos);
@@ -297,6 +299,11 @@ void LegOdomNode::publish_outputs(
         status_msg.vector.y = state.confidence;
         status_msg.vector.z = static_cast<double>(state.active_stance_legs);
         odom_status_pub_->publish(status_msg);
+        // Same estimator and stamp; no simulator contact or foot forces.
+        auto support = status_msg;
+        support.vector.x = state.stance_prob[2];  // right rear
+        support.vector.y = state.stance_prob[3];  // left rear
+        rear_stance_pub_->publish(support);
     }
 
     // 1b. /quad_nav/odom
