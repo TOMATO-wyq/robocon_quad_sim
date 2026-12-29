@@ -787,6 +787,19 @@ class CppMissionManager:
         obstacles_yaml: str | Path | None = None,
         apply_bypass: bool = False,
     ) -> "CppMissionManager":
+        """Load sequential obstacle stages from course.yaml.
+
+        Contract for ``apply_bypass=True``:
+        - ``CppMissionManager`` executes sequential single-stage obstacle FSMs and does NOT
+          contain a global 2D flat-ground bypass detour planner.
+        - Stages marked ``mode: bypass`` (or ``capability_enabled: false`` with
+          ``fallback: bypass``) are omitted from the active traversal list and recorded
+          separately in ``mgr.bypassed_stages`` (with ``status='BYPASSED'`` and their
+          ``exclusion_box`` metadata); they are never executed or counted toward
+          ``completed_stages``.
+        - For global 2D flat-ground detour planning around static exclusion boxes between
+          stages, use ``quad_nav.relay.Relay.from_course_yaml()`` / ``plan_static_bypass_route()``.
+        """
         with open(course_yaml, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
         stages_raw = data.get("stages", [])

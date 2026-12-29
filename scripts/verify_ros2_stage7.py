@@ -382,14 +382,100 @@ def _run_unix_epoch_and_genuine_airborne_check() -> dict:
         _stop_proc_group(p_mgr)
 
 
+def _run_bridge_cross_degraded_no_camera_stale_check() -> dict:
+    """
+    F3 ROS 2 regression:
+    Drive mission_manager_node (relay mode, real ~1.798e9 s Unix epoch) onto the bridge deck
+    in CROSS, then inject 15 consecutive ticks (0.30 s) of DEGRADED (health=2, stance=2, conf=0.35)
+    with valid depth images:
+    - MUST NOT drop valid depth or falsely trip HOLD(camera_stale);
+    - MUST clamp /quad_nav/mission_cmd_vel to exact (0,0,0) while DEGRADED;
+    - MUST keep fresh updating during DEGRADED and resume positive CROSS velocity once HEALTHY returns!
+    """
+    from verify_ros2_stage5 import _render_synth_bridge_depth
+
+    p_mgr = _start_node(
+        "mission_manager_node",
+        [
+            "--ros-args",
+            "-p", f"relay_route:={RELAY_ROUTE}",
+            "-p", "mount_pos_body_m:=[0.2495,0.0,0.0975]",
+        ],
+    )
+    node = Stage7Verifier()
+    try:
+        node.wait_matched(expect_odom_sub=True)
+        base_ns = 1_798_000_000 * 1_000_000_000 + 987_654_321
+        node.publish_cam_info(stamp_ns=base_ns)
+        x = 0.0
+        deg_start = None
+        saw_degraded_zero_cmd = 0
+        max_deg_age = 0.0
+        resumed_positive_vx = False
+        for k in range(360):
+            until = time.monotonic() + 0.024
+            ns = base_ns + 20_000_000 * k
+            in_deg = (deg_start is not None and 0 <= k - deg_start < 15)
+            h = 2 if in_deg else 1
+            raw = _render_synth_bridge_depth(x, 0.0, 0.0, bridge_x0=0.8) if k % 2 == 0 else None
+            node.publish_imu(stamp_ns=ns)
+            node.publish_joints(stamp_ns=ns)
+            node.publish_odom_bundle(
+                None, x, health=h, stance=2 if in_deg else 4, conf=0.35 if in_deg else 0.94, stamp_ns=ns
+            )
+            if raw is not None:
+                node.publish_depth(None, raw, stamp_ns=ns)
+            while time.monotonic() < until:
+                rclpy.spin_once(node, timeout_sec=0.001)
+            if not node.states or not node.cmds:
+                continue
+            st = node.states[-1]
+            rel = st["relay"]
+            vx = float(node.cmds[-1].twist.linear.x)
+            if deg_start is None and x > 1.30 and "CROSS" in st["active_skill_state"].upper():
+                deg_start = k + 1
+            if in_deg:
+                assert rel["phase"] == "BRIDGE", f"F3 false HOLD during bridge CROSS DEGRADED: {rel}"
+                assert rel["reason"] != "camera_stale", f"F3 false camera_stale: {rel}"
+                assert abs(vx) < 1e-9, f"Expected zero cmd during DEGRADED, got vx={vx}"
+                saw_degraded_zero_cmd += 1
+                if rel["fresh"] > 0.0:
+                    max_deg_age = max(max_deg_age, float(rel["now"]) - float(rel["fresh"]))
+            elif deg_start is not None and k >= deg_start + 15:
+                assert rel["phase"] == "BRIDGE", f"F3 failed after DEGRADED recovery: {rel}"
+                if vx > 0.05:
+                    resumed_positive_vx = True
+            x += 0.02 * vx
+            if deg_start is not None and k - deg_start >= 25:
+                break
+        assert deg_start is not None, "Did not reach bridge CROSS before injecting DEGRADED"
+        assert saw_degraded_zero_cmd >= 10, f"Too few DEGRADED ticks observed: {saw_degraded_zero_cmd}"
+        assert max_deg_age <= 0.08, f"Depth freshness stalled during ROS 2 DEGRADED: max_deg_age={max_deg_age:.3f}s"
+        assert resumed_positive_vx, f"Did not resume positive CROSS velocity after DEGRADED: {node.states[-1]}"
+        last_rel = node.states[-1]["relay"]
+        return {
+            "deg_start_tick": deg_start,
+            "degraded_ticks_observed": saw_degraded_zero_cmd,
+            "max_degraded_depth_age_s": round(max_deg_age, 4),
+            "end_phase": last_rel["phase"],
+            "end_reason": last_rel["reason"],
+            "resumed_positive_vx": resumed_positive_vx,
+        }
+    finally:
+        node.destroy_node()
+        _stop_proc_group(p_mgr)
+
+
 def main() -> int:
     rclpy.init()
     try:
         tf_res = _run_dual_node_tf_and_relay_check()
         hold_res = _run_unix_epoch_and_genuine_airborne_check()
+        deg_res = _run_bridge_cross_degraded_no_camera_stale_check()
         print("[PASS] Stage 7 ROS 2 mission_manager_node(relay_route) + leg_odom_node verified!")
         print("  dual_node_tf:", json.dumps(tf_res))
         print("  epoch_and_airborne:", json.dumps(hold_res))
+        print("  bridge_cross_degraded:", json.dumps(deg_res))
         return 0
     finally:
         rclpy.shutdown()

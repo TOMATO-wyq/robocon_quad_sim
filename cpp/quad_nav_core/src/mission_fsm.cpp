@@ -899,9 +899,16 @@ Status MissionManager::step(
         if (has_depth) {
             const double vr = compute_depth_valid_ratio(*depth_frame_opt);
             vis_valid = (vr >= 0.08);
+            // Strictly require healthy odometry at both capture and current step before feeding
+            // bridge entrance/exit geometry updates; degraded frames with valid depth still confirm
+            // camera liveness (vis_valid) without polluting p2/p4_odom or map->odom proposals.
+            const bool odom_pose_healthy =
+                (odom_state.health == LegOdomHealth::kHealthy) &&
+                (odom_at_capture.health == LegOdomHealth::kHealthy);
             const auto cur = bridge_fsm_.state();
-            if (cur == BridgeFsmState::kSearch || cur == BridgeFsmState::kLock ||
-                cur == BridgeFsmState::kAlign || cur == BridgeFsmState::kReacquire) {
+            if (odom_pose_healthy &&
+                (cur == BridgeFsmState::kSearch || cur == BridgeFsmState::kLock ||
+                 cur == BridgeFsmState::kAlign || cur == BridgeFsmState::kReacquire)) {
                 BridgeDetectionResult det{};
                 if (bridge_det_.detect(*depth_frame_opt, *imu_quat_wxyz_opt, det) == Status::kOk) {
                     if (det.verdict == EvidenceStatus::kPass &&
@@ -913,7 +920,7 @@ Status MissionManager::step(
                         tr_ptr = &tr_state;
                     }
                 }
-            } else if (cur == BridgeFsmState::kCross) {
+            } else if (odom_pose_healthy && cur == BridgeFsmState::kCross) {
                 const double exp_yaw_bg = wrap_angle(
                     active_axis_yaw_odom_ - quat_to_yaw(odom_at_capture.quat_odom_body_wxyz));
                 const double dx = odom_at_capture.pos_odom[0] - active_anchor_odom_[0];

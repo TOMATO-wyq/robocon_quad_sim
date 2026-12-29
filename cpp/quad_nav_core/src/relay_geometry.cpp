@@ -88,9 +88,26 @@ Route Route::parse(const std::string& json) {
     r.staging=number(j.at("staging_distance_m"));
     require(r.uncertainty>=0. && r.uncertainty<=.15 && r.staging>=.48 && r.staging<=.8);
     require(j.at("occupied").is_array() && j.at("no_turn").is_array() && !j.at("no_turn").empty());
+    const std::string bridge_id = b.at("id").get<std::string>();
+    const std::string slalom_id = l.at("id").get<std::string>();
+    auto is_active_stage = [&](const std::string& name) -> bool {
+        return name == "narrow_bridge" || name == "l_piles_slalom" || name == "pole_slalom" ||
+               name == bridge_id || name == slalom_id;
+    };
     for (const auto& item:j.at("occupied")) {
-        require(!item.at("type").get<std::string>().empty() && !item.at("reason").get<std::string>().empty());
-        r.occupied.push_back(box(item.at("rect")));
+        const std::string otype = item.at("type").get<std::string>();
+        require(!otype.empty() && !item.at("reason").get<std::string>().empty());
+        require(!is_active_stage(otype));
+        const Box occ_box = box(item.at("rect"));
+        // Reject exclusion boxes that intrude on the active bridge deck or active slalom poles.
+        const bool overlaps_bridge =
+            (occ_box.xmin <= r.bridge_end.x() && occ_box.xmax >= 0.0 &&
+             occ_box.ymin <= 0.20 && occ_box.ymax >= -0.20);
+        require(!overlaps_bridge);
+        for (const auto& post : r.poles) {
+            require(!occ_box.overlaps(post, 0.05));
+        }
+        r.occupied.push_back(occ_box);
     }
     for (const auto& zone:j.at("no_turn")) r.no_turn.push_back(box(zone));
     if (j.contains("bypassed_stages")) {
@@ -102,6 +119,7 @@ Route Route::parse(const std::string& json) {
             rec.reason = bs.at("reason").get<std::string>();
             rec.status = bs.value("status", std::string("BYPASSED"));
             require(!rec.type.empty() && !rec.reason.empty());
+            require(!is_active_stage(rec.type));
             r.bypassed_stages.push_back(std::move(rec));
         }
     }

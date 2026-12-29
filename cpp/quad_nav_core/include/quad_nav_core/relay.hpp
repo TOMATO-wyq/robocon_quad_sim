@@ -150,8 +150,17 @@ private:
     bool applied_ = false, ever_moved_ = false;
     bool blocked_ = false, corridor_safe_ = false, stopped_ = false;
     std::array<double,2> rear_seen_{{-1.,-1.}};
+    struct PoleTrack {
+        double first_t = -1.;
+        double last_t = -1.;
+        int hits = 0;
+        bool dynamic = false;
+        bool confirmed_static = false;
+        std::deque<std::pair<double,XY>> pts;
+    };
+    bool last_depth_healthy_ = false;
+    std::vector<PoleTrack> pole_tracks_;
     std::deque<std::pair<double,std::vector<XY>>> views_;
-    std::deque<std::pair<double,std::vector<XY>>> raw_views_;
     std::deque<Pose> bridge_votes_;
     XY staging_ = XY::Zero(), waypoint_ = XY::Zero();
 };

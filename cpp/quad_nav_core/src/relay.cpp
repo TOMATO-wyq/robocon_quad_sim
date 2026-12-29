@@ -37,6 +37,11 @@ Manager::Manager(const std::string& json, int mode)
     : config_(json),route_(Route::parse(json)),mode_(mode),
       skill_(one_stage(true,route_.bridge_end.x())),map_(route_.start) {
     if (mode<0 || mode>2) throw std::invalid_argument("relay mode");
+    for (const auto& bs : route_.bypassed_stages) {
+        if (bs.type == "narrow_bridge" || bs.type == "l_piles_slalom" || bs.type == "pole_slalom") {
+            throw std::invalid_argument("Active relay stage cannot be marked BYPASSED: " + bs.type);
+        }
+    }
     staging_=route_.entry.to_parent({-route_.staging,0.});
 }
 void Manager::reset() { *this=Manager(config_,mode_); }
@@ -54,7 +59,8 @@ void Manager::stop(const char* why) {
 }
 void Manager::clear_observations() {
     current_posts_={};
-    history_.reset(); views_.clear(); raw_views_.clear(); poles_.reset(); coverage_={};
+    history_.reset(); views_.clear(); pole_tracks_.clear(); poles_.reset(); coverage_={};
+    last_depth_healthy_=false;
     matches_=front_votes_=0;
     entry_refined_=false;
     stable_lock_=false;
@@ -112,25 +118,132 @@ void Manager::observe_poles(double stamp, const Pose& at) {
     if (poles_.detect_from_grid(stamp,grid_,seg,d)!=Status::kOk) return;
     seen_=d.num_poles;
     while (!views_.empty() && stamp-views_.front().first>1.5) views_.pop_front();
-    while (!raw_views_.empty() && stamp-raw_views_.front().first>0.65) raw_views_.pop_front();
-    std::vector<XY> raw_measurements;
+    // Prune stale odom-frame pole tracks before 1-to-1 nearest-neighbor association.
+    pole_tracks_.erase(
+        std::remove_if(pole_tracks_.begin(), pole_tracks_.end(),
+            [&](const PoleTrack& tr) { return stamp < tr.last_t || stamp - tr.last_t > 0.45; }),
+        pole_tracks_.end());
+
+    struct RawObs {
+        int pole_idx = -1;
+        XY xy = XY::Zero();
+        int track_idx = -1;
+    };
+    std::vector<RawObs> raw_obs;
+    raw_obs.reserve(static_cast<std::size_t>(std::max(0, d.num_poles)));
+    for (int i=0;i<d.num_poles;++i) {
+        const auto& p=d.poles[i];
+        if (!p.valid) continue;
+        raw_obs.push_back({i, at.to_parent({p.center_bg[0],p.center_bg[1]}), -1});
+    }
+
+    // 1-to-1 greedy nearest-neighbor matching between current raw pole detections and
+    // continuous-odom PoleTracks so a walking distractor can never hijack a static post's track.
+    struct AssocCand {
+        double dist;
+        std::size_t obs_i;
+        std::size_t tr_i;
+    };
+    std::vector<AssocCand> cands;
+    cands.reserve(raw_obs.size() * pole_tracks_.size());
+    for (std::size_t oi = 0; oi < raw_obs.size(); ++oi) {
+        for (std::size_t ti = 0; ti < pole_tracks_.size(); ++ti) {
+            const double dt = stamp - pole_tracks_[ti].last_t;
+            if (dt < 0.005 || pole_tracks_[ti].pts.empty()) continue;
+            const double max_step = std::min(0.28, std::max(0.14, 3.0 * dt));
+            const double dist = (raw_obs[oi].xy - pole_tracks_[ti].pts.back().second).norm();
+            if (dist <= max_step) {
+                cands.push_back({dist, oi, ti});
+            }
+        }
+    }
+    std::sort(cands.begin(), cands.end(),
+        [](const AssocCand& a, const AssocCand& b) { return a.dist < b.dist; });
+    std::vector<bool> obs_used(raw_obs.size(), false);
+    std::vector<bool> tr_used(pole_tracks_.size(), false);
+
+    auto retract_track = [&](const PoleTrack& tr) {
+        bool purged = false;
+        for (auto& view : views_) {
+            auto& vec = view.second;
+            const auto old_sz = vec.size();
+            vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const XY& vp) {
+                for (const auto& pt : tr.pts) {
+                    if ((vp - pt.second).norm() <= 0.25) return true;
+                }
+                return false;
+            }), vec.end());
+            if (vec.size() != old_sz) purged = true;
+        }
+        views_.erase(std::remove_if(views_.begin(), views_.end(),
+            [](const auto& view) { return view.second.empty(); }), views_.end());
+        if (purged) {
+            matches_ = 0;
+            stable_lock_ = false;
+        }
+    };
+
+    for (const auto& c : cands) {
+        if (obs_used[c.obs_i] || tr_used[c.tr_i]) continue;
+        obs_used[c.obs_i] = true;
+        tr_used[c.tr_i] = true;
+        auto& tr = pole_tracks_[c.tr_i];
+        const XY& xy = raw_obs[c.obs_i].xy;
+        tr.pts.emplace_back(stamp, xy);
+        while (tr.pts.size() > 1 && stamp - tr.pts.front().first > 0.50) {
+            tr.pts.pop_front();
+        }
+        tr.last_t = stamp;
+        ++tr.hits;
+
+        double max_disp = 0.0;
+        double best_speed = 0.0;
+        for (const auto& pt : tr.pts) {
+            const double d_xy = (xy - pt.second).norm();
+            if (d_xy > max_disp) max_disp = d_xy;
+            const double dt_p = stamp - pt.first;
+            if (dt_p >= 0.015 && d_xy > 0.065) {
+                const double spd = d_xy / dt_p;
+                if (spd > best_speed) best_speed = spd;
+            }
+        }
+        const bool was_dynamic = tr.dynamic;
+        if (tr.hits >= 2 && max_disp > 0.065 && best_speed > 0.25) {
+            tr.dynamic = true;
+            tr.confirmed_static = false;
+        }
+        if (tr.dynamic) {
+            if (!was_dynamic) {
+                matches_ = 0;
+                stable_lock_ = false;
+            }
+            retract_track(tr);
+        } else if (tr.hits >= 6 && (stamp - tr.first_t) >= 0.195 && max_disp <= 0.060) {
+            tr.confirmed_static = true;
+        }
+        raw_obs[c.obs_i].track_idx = static_cast<int>(c.tr_i);
+    }
+    for (std::size_t oi = 0; oi < raw_obs.size(); ++oi) {
+        if (obs_used[oi]) continue;
+        PoleTrack tr{};
+        tr.first_t = stamp;
+        tr.last_t = stamp;
+        tr.hits = 1;
+        tr.pts.emplace_back(stamp, raw_obs[oi].xy);
+        raw_obs[oi].track_idx = static_cast<int>(pole_tracks_.size());
+        pole_tracks_.push_back(std::move(tr));
+    }
+
     std::vector<XY> measurements;
     bool first=false, second=false;
     XY a=XY::Zero(), b=XY::Zero();
     current_posts_=d;
     current_posts_.num_poles=0;
-    // Always record raw pole positions (even when verdict != kPass, e.g. single moving leg/post)
-    // so long-baseline odom trajectory tracking catches walking objects immediately on arrival.
-    for (int i=0;i<d.num_poles;++i) {
-        const auto& p=d.poles[i];
-        if (!p.valid) continue;
-        raw_measurements.push_back(at.to_parent({p.center_bg[0],p.center_bg[1]}));
-    }
     if (d.verdict==EvidenceStatus::kPass) {
-        for (int i=0;i<d.num_poles;++i) {
-            const auto& p=d.poles[i];
-            if (!p.valid) continue;
-            XY obs=at.to_parent({p.center_bg[0],p.center_bg[1]});
+        for (const auto& ro : raw_obs) {
+            const auto& p=d.poles[ro.pole_idx];
+            const XY& obs=ro.xy;
+            const auto& tr=pole_tracks_[static_cast<std::size_t>(ro.track_idx)];
 
             // Anti-crowd Gate 4 (prior spatial layout gating): an unexpected object in open
             // space far from all nominal route posts is NEVER used for map->odom localization.
@@ -142,60 +255,24 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                 continue;
             }
 
-            // Anti-crowd Gate 3 (odom-based multi-frame dynamic point stripping):
-            // Walk backwards along nearest-neighbor associations in continuous odom over a
-            // >= 0.16..0.32 s baseline so normal walking speeds (0.5..1.5 m/s) as well as fast
-            // movers are 100% stripped without ever misclassifying true static posts.
-            bool looks_dynamic = false;
-            if (!raw_views_.empty()) {
-                XY cur = obs;
-                double cur_t = stamp;
-                double first_t = stamp;
-                double max_disp = 0.0;
-                double max_disp_span = 0.0;
-                int hops = 0;
-                for (auto it = raw_views_.rbegin(); it != raw_views_.rend(); ++it) {
-                    const double step_dt = cur_t - it->first;
-                    if (step_dt < 0.015) continue;
-                    if (step_dt > 0.22) break;
-                    double best_d = 1e9;
-                    XY best_pt = cur;
-                    for (const auto& prev_pt : it->second) {
-                        const double dist_p = (cur - prev_pt).norm();
-                        if (dist_p < best_d) {
-                            best_d = dist_p;
-                            best_pt = prev_pt;
-                        }
-                    }
-                    const double max_step = std::max(0.22, 3.0 * step_dt);
-                    if (best_d <= max_step) {
-                        cur = best_pt;
-                        cur_t = it->first;
-                        first_t = it->first;
-                        ++hops;
-                        const double d_obs = (obs - best_pt).norm();
-                        if (d_obs > max_disp) {
-                            max_disp = d_obs;
-                            max_disp_span = stamp - it->first;
-                        }
-                        if (stamp - first_t >= 0.28) break;
-                    } else {
-                        break;
-                    }
-                }
-                const double span_t = stamp - first_t;
-                const double est_speed = (max_disp_span > 1e-3) ? (max_disp / max_disp_span) : 0.0;
-                if ((hops >= 2 && span_t >= 0.15 && max_disp > 0.09 && est_speed > 0.32) ||
-                    (hops >= 1 && span_t >= 0.035 && max_disp > 0.12 && est_speed > 1.20)) {
-                    looks_dynamic = true;
-                }
-            }
-            if (looks_dynamic) {
+            // Anti-crowd Gate 3 (odom-frame dynamic stripping + Static-before-Vote):
+            // 1) Dynamic tracks are immediately stripped and retracted from views_.
+            // 2) Before Phase::Weave, a pole candidate MUST pass multi-frame stationary dwell
+            //    (>= 6 hits, >= 0.195 s span, <= 0.060 m max spread) before entering views_,
+            //    match_corner(), or front_votes_, blocking single-frame flashes and movers
+            //    (0.5/0.8/1.5 m/s) from ever locking a fake corner before stripping triggers.
+            if (tr.dynamic) {
                 ++dynamic_rejected_;
                 continue;
             }
+            const bool allow_slalom_post = (phase_==Phase::Weave) || tr.confirmed_static;
+            if (!allow_slalom_post) {
+                continue;
+            }
 
-            measurements.push_back(obs);
+            if (tr.confirmed_static) {
+                measurements.push_back(obs);
+            }
             // At handoff the other posts in this same L are landmarks.
             // Admit only observed, associated posts, never predicted map points.
             const double assoc_r = (phase_==Phase::Weave) ? 0.28 : 0.14;
@@ -206,12 +283,11 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                 const auto body_now=pose_.to_local(obs);
                 adjusted.center_bg={body_now.x(),body_now.y()};
             }
-            if ((m-route_.poles[0]).norm()<.12) { first=true; a=obs; }
-            if ((m-route_.poles[1]).norm()<.12) { second=true; b=obs; }
+            if (tr.confirmed_static) {
+                if ((m-route_.poles[0]).norm()<.12) { first=true; a=obs; }
+                if ((m-route_.poles[1]).norm()<.12) { second=true; b=obs; }
+            }
         }
-    }
-    if (!raw_measurements.empty()) {
-        raw_views_.emplace_back(stamp, raw_measurements);
     }
     if (phase_==Phase::Align || phase_==Phase::Accept) {
         if (first && second && applied_ && std::abs((b-a).norm()-route_.pitch)<.065) {
@@ -236,7 +312,7 @@ void Manager::observe_poles(double stamp, const Pose& at) {
     for (const auto& v:views_) all.insert(all.end(),v.second.begin(),v.second.end());
     const auto match=match_corner(route_,map_,all);
     if (!match) { stable_lock_=false; matches_=0; rejected_="ambiguous_or_conflicting_landmark"; return; }
-    // Require current positive measurements, not three reuses of a historical corner.
+    // Require current positive confirmed-static measurements, not reuses of a historical corner.
     int agree=0;
     for (const auto& pt:measurements) {
         for (const auto& pole:route_.poles) if ((match->map_odom.to_parent(pt)-pole).norm()<.055) {
@@ -269,15 +345,17 @@ void Manager::process_depth(const DepthFrameView& f,const std::array<double,4>& 
         cap.health==LegOdomHealth::kDegraded && cap.active_stance_legs>=1;
     if (!cap_healthy && !cap_skill_ok) return;
     last_depth_=stamp;
+    last_depth_healthy_=false;
     if (build_projected_ray_grid(f,tilt,poles_.config().support,grid_)!=Status::kOk ||
         grid_.valid_pixel_count < f.intrinsics.width*f.intrinsics.height/12) {
         fresh_=-1.; rejected_="depth_invalid"; return;
     }
     fresh_=stamp;
-    // Strictly require kHealthy for map->odom relocalization and Floor updates; during active
-    // bridge/slalom skills, brief kDegraded (>=1 stance leg) refreshes camera liveness and passes
-    // the depth frame to the dedicated skill FSM without falsely tripping camera_stale.
+    // Strictly decouple camera liveness (fresh_) from map->odom evidence: during active skills,
+    // kDegraded (>=1 stance leg) refreshes camera liveness only (preventing false camera_stale)
+    // and NEVER updates Floor, Coverage, observe_poles, bridge_proposal, or exit_votes_.
     if (!cap_healthy) return;
+    last_depth_healthy_=true;
     const Pose at=odom_pose(cap);
     half_fov_=std::atan(.5*f.intrinsics.width/f.intrinsics.fx);
     if (phase_==Phase::Observe || (phase_==Phase::Transit && station_==1)) coverage_.record(wrap(at.yaw+map_.yaw),half_fov_);
@@ -418,7 +496,10 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
         out=s;
         ever_moved_|=s.active_skill_state==BridgeFsmState::kCross;
         const auto& b=skill_.bridge_evidence();
-        if (s.active_target_locked && depth && !ever_moved_) {
+        // Only frames whose capture AND step odometry are strictly kHealthy may propose or
+        // vote on bridge_map_ / exit_votes_ for map->odom relocalization.
+        const bool healthy_depth = (depth!=nullptr && last_depth_healthy_ && od.health==LegOdomHealth::kHealthy);
+        if (s.active_target_locked && healthy_depth && !ever_moved_) {
             // Entrance is a measured end line. Never infer longitudinal progress
             // from a side edge alone. P2 is already in odom.
             const double angle=-b.bridge_axis_yaw_odom;
@@ -436,7 +517,7 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
                 bridge_map_=proposed;
             }
         }
-        if (b.exit_locked && b.exit_obs_votes>=2 && depth && b.bridge_length_m>0.) {
+        if (b.exit_locked && b.exit_obs_votes>=2 && healthy_depth && b.bridge_length_m>0.) {
             ++exit_votes_;
             // Use the independently observed far edge for the final station.
             if (bridge_fixed_ && std::abs(b.bridge_length_m-route_.bridge_end.x())<.18 &&
@@ -507,7 +588,8 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
         double predicted=wrap(body_.yaw+bearing(body_,visible));
         if (!scan_started_) { target_yaw_=predicted; scan_started_=true; }
         if (turn(wrap(target_yaw_-body_.yaw),out)) {
-            if (depth && ++settled_>=4) {
+            const int dwell_frames = (seen_>=2 || matches_>0) ? 10 : 4;
+            if (depth && ++settled_>=dwell_frames) {
                 target_yaw_=coverage_.next(predicted,half_fov_,direction_);
                 settled_=0;
             }
@@ -556,7 +638,8 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
         // Run the fresh skill on current data, suppress its SEARCH velocity.
         PoleSlalomFsmOutput s;
         const int min_posts = (phase_==Phase::Accept) ? 2 : 1;
-        const auto* observed=depth && current_posts_.num_poles>=min_posts &&
+        const auto* observed=depth && last_depth_healthy_ && od.health==LegOdomHealth::kHealthy &&
+            current_posts_.num_poles>=min_posts &&
             current_posts_.sim_time_s==depth->sim_time_s ? &current_posts_ : nullptr;
         if (elapsed>48. || slalom_.step(now_,od,0.,q,observed,s)!=Status::kOk ||
             s.state==BridgeFsmState::kHold) {
@@ -650,7 +733,7 @@ Status Manager::step(double now,const LegOdomState& od,double age,
                 unsupported_=0;
                 degraded_streak_=0;
                 degraded_since_=-1.;
-                ++healthy_;
+                if (od.health==LegOdomHealth::kHealthy) ++healthy_;
                 pose_=odom_pose(od);
                 body_=compose(map_,pose_);
                 speed_=std::hypot(od.vel_body[0],od.vel_body[1]);

@@ -145,10 +145,26 @@ std::string merge_course_bypass_into_relay_json(
     if (!j.contains("occupied") || !j["occupied"].is_array()) {
         j["occupied"] = nlohmann::json::array();
     }
+    auto is_active_relay_type = [&](const std::string& otype) -> bool {
+        if (j.contains("steps") && j["steps"].is_array()) {
+            for (const auto& step : j["steps"]) {
+                if (!step.is_object()) continue;
+                const std::string st = step.value("type", "");
+                if (otype == st || (st == "l_piles_slalom" && otype == "pole_slalom")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
     auto bypassed_arr = nlohmann::json::array();
     for (const auto& e : entries) {
         auto& occ = j["occupied"];
         if (e.mode == "bypass") {
+            if (is_active_relay_type(e.obstacle_type)) {
+                throw std::invalid_argument(
+                    "Active relay stage cannot be configured as bypass: " + e.obstacle_type);
+            }
             bypassed_arr.push_back({
                 {"type", e.obstacle_type},
                 {"reason", e.reason},
@@ -565,7 +581,16 @@ void MissionManagerNode::handle_odom_event(OdomPairBuffer::Event event) {
             last_odom_rx_steady_ = std::chrono::steady_clock::now();
         }
     }
-    pending_depth_ = false;
+    const bool relay_degraded_stance = relay_ &&
+        ((event == OdomPairBuffer::Event::kReady &&
+          latest_odom_.health == quad_nav_core::LegOdomHealth::kDegraded &&
+          latest_odom_.active_stance_legs >= 1) ||
+         (event == OdomPairBuffer::Event::kStopStatus &&
+          pairs_.stop_health() == quad_nav_core::LegOdomHealth::kDegraded &&
+          pairs_.stop_stance_legs() >= 1));
+    if (!relay_degraded_stance) {
+        pending_depth_ = false;
+    }
     // Do NOT pre-call relay_->invalidate() here for kAirborne/kDegraded: doing so advances
     // barrier_ to the current stamp before on_timer() runs relay_->step(), which would prevent
     // relay_->step() from counting sustained AIRBORNE ticks toward HOLD(lost_support).
@@ -706,8 +731,16 @@ void MissionManagerNode::on_timer() {
                 step_odom.stance_prob = {0.0, 0.0, 0.0, 0.0};
             }
         }
-        if (cand_ns <= last_step_stamp_ns_ && odom_fresh && healthy) {
-            publish_cmd(last_cmd_[0], last_cmd_[1], last_cmd_[2]);
+        const bool relay_degraded_stance =
+            (latest_odom_.health == quad_nav_core::LegOdomHealth::kDegraded &&
+             latest_odom_.active_stance_legs >= 1);
+        if (cand_ns <= last_step_stamp_ns_ && odom_fresh &&
+            (healthy || relay_degraded_stance)) {
+            if (healthy) {
+                publish_cmd(last_cmd_[0], last_cmd_[1], last_cmd_[2]);
+            } else {
+                publish_cmd(0.0, 0.0, 0.0);
+            }
             return;
         }
         last_step_stamp_ns_ = cand_ns;
@@ -721,7 +754,10 @@ void MissionManagerNode::on_timer() {
     quad_nav_core::DepthFrameView dv{};
     const quad_nav_core::DepthFrameView* dv_ptr = nullptr;
     const std::array<double, 4>* imu_ptr = nullptr;
-    if (pending_depth_ && !pairs_.valid_capture(last_depth_stamp_ns_)) pending_depth_ = false;
+    const bool depth_capture_ok = relay_
+        ? pairs_.valid_capture_for_relay(last_depth_stamp_ns_)
+        : pairs_.valid_capture(last_depth_stamp_ns_);
+    if (pending_depth_ && !depth_capture_ok) pending_depth_ = false;
     if (pending_depth_ && has_cam_info_) {
         dv.sim_time_s = relay_ ? relay_rel_time_s(pending_depth_stamp_ns_) : pending_depth_time_s_;
         dv.step_index = depth_frame_counter_;

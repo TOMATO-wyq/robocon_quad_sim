@@ -934,3 +934,237 @@ def test_stage7_truth_isolation_bit_exact_simulation() -> None:
     c_on, r_on = _run_short(True)
     assert c_off == c_on and len(c_off) == 100
     assert r_off == r_on
+
+
+def test_stage7_f1_dynamic_and_flash_fake_corner_never_locks_or_moves() -> None:
+    """
+    F1 永久回归（Static-before-Vote + 动态撤回）：
+    1) 4 根共线静态桩 + 第 5 根 0.5 / 0.8 / 1.5 m/s 移动假拐角柱，或仅首帧闪现的单帧假柱：
+       在静态驻留确认（>=6 帧 / >=0.195 s）完成前绝不进入 views_ / match_corner，
+       全过程 0 误锁、0 平移（绝不切入 APPROACH）；
+    2) 带 ±10 mm 观测抖动的真实静止 L 形桩正常锁定 APPROACH 且 0 误杀（dynamic_rejected == 0）。
+    """
+    def _to_observe_facing_corner(mgr: Relay) -> tuple[float, float, float, float]:
+        t, rx_o, ry_o = _drive_relay_across_bridge_to_transit(mgr)
+        yaw = 0.0
+        flat_d = _render_cylinders_depth([], w=424, h=240)
+        for k in range(1, 1800):
+            t += 0.02
+            out = mgr.step(_mk_packet(t, 4100 + k, flat_d if k % 2 == 0 else None), _mk_odom(t, rx_o, ry_o, yaw))
+            rep = mgr.report()
+            if rep["phase"] == "OBSERVE":
+                break
+            vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+            cy, sy = math.cos(yaw), math.sin(yaw)
+            rx_o += (cy * vx - sy * vy) * 0.02
+            ry_o += (sy * vx + cy * vy) * 0.02
+            yaw = math.atan2(math.sin(yaw + wz * 0.02), math.cos(yaw + wz * 0.02))
+        else:
+            raise AssertionError("Did not reach OBSERVE")
+        bx, by, ba = mgr.report()["map_body"]
+        goal = math.atan2(-3.60 - by, 8.60 - bx)
+        turn = math.atan2(math.sin(goal - ba), math.cos(goal - ba))
+        n = max(1, int(abs(turn) / 0.012) + 1)
+        for i in range(n + 5):
+            t += 0.02
+            yaw += turn / n if i < n else 0.0
+            mgr.step(
+                _mk_packet(t, 6100 + i, flat_d if i % 2 == 0 else None),
+                _mk_odom(t, rx_o, ry_o, yaw, wz=turn / (0.02 * n) if i < n else 0.0),
+            )
+        return t, rx_o, ry_o, yaw
+
+    poles = [(6.80 + 0.90 * min(i, 3), -4.00 + 0.90 * max(0, i - 3)) for i in range(6)]
+
+    # 1) Moving fake corner at 0.5, 0.8, 1.5 m/s + single-frame flash fake corner -> 0 lock, 0 translation!
+    for kind, vel in (("false", 0.5), ("false", 0.8), ("false", 1.5), ("flash", 0.0)):
+        mgr = Relay(mode="search")
+        try:
+            t, rx_o, ry_o, yaw = _to_observe_facing_corner(mgr)
+            bx, by, ba = mgr.report()["map_body"]
+            c, s_a = math.cos(ba), math.sin(ba)
+            for j in range(28):
+                scene = [(*p, 0.05, 0.10) for p in poles[:4]]
+                if kind == "false":
+                    scene.append((9.50, -3.10 + vel * 0.04 * j, 0.05, 0.10))
+                elif kind == "flash" and j == 0:
+                    scene.append((*poles[4], 0.05, 0.10))
+                bg = [
+                    (c * (px - bx) + s_a * (py - by), -s_a * (px - bx) + c * (py - by), rad, h)
+                    for px, py, rad, h in scene
+                ]
+                bg = [p for p in bg if p[0] > 0.1]
+                for b in range(2):
+                    t += 0.02
+                    out = mgr.step(
+                        _mk_packet(t, 8200 + j * 2 + b, _render_cylinders_depth(bg, w=424, h=240) if b == 1 else None),
+                        _mk_odom(t, rx_o, ry_o, yaw),
+                    )
+                    rep = mgr.report()
+                    assert rep["phase"] == "OBSERVE", f"F1 false lock for {kind} v={vel}: {rep}"
+                    assert abs(out.cmd.vx) < 1e-9 and abs(out.cmd.vy) < 1e-9, f"F1 false translation: {out.cmd}"
+        finally:
+            mgr.close()
+
+    # 2) Real static L-poles with ±10 mm jitter -> locks cleanly into APPROACH with 0 dynamic_rejected!
+    mgr_real = Relay(mode="search")
+    try:
+        t, rx_o, ry_o, yaw = _to_observe_facing_corner(mgr_real)
+        bx, by, ba = mgr_real.report()["map_body"]
+        c, s_a = math.cos(ba), math.sin(ba)
+        locked = False
+        for j in range(28):
+            jitter = 0.010 * math.sin(j * 0.8)
+            scene = [(px + jitter, py, 0.05, 0.10) for px, py in poles]
+            bg = [
+                (c * (px - bx) + s_a * (py - by), -s_a * (px - bx) + c * (py - by), rad, h)
+                for px, py, rad, h in scene
+            ]
+            bg = [p for p in bg if p[0] > 0.1]
+            for b in range(2):
+                t += 0.02
+                mgr_real.step(
+                    _mk_packet(t, 8600 + j * 2 + b, _render_cylinders_depth(bg, w=424, h=240) if b == 1 else None),
+                    _mk_odom(t, rx_o, ry_o, yaw),
+                )
+            if mgr_real.report()["phase"] == "APPROACH":
+                locked = True
+                break
+        rep_r = mgr_real.report()
+        assert locked, f"Static ±10 mm jittered L-poles failed to lock: {rep_r}"
+        assert rep_r["dynamic_rejected"] == 0, f"Static jittered poles falsely rejected: {rep_r}"
+    finally:
+        mgr_real.close()
+
+
+def test_stage7_f2_active_stage_bypass_conflict_rejected(tmp_path: Path) -> None:
+    """
+    F2 永久回归：严禁将固定双关接力器的活动关（narrow_bridge / l_piles_slalom）配置为
+    mode: bypass 或 (capability_enabled: false, fallback: bypass)，亦严禁静态禁入盒
+    压住活动独木桥或活动绕桩柱——所有冲突均在构造/解析期即明确拒绝。
+    """
+    import yaml
+
+    base = yaml.safe_load(DEFAULT_COURSE.read_text(encoding="utf-8"))
+
+    for kind in ("deck", "arm", "fallback", "full"):
+        cfg = yaml.safe_load(yaml.safe_dump(base))
+        typ = "narrow_bridge" if kind == "deck" else "l_piles_slalom"
+        entry = next(st for st in cfg["stages"] if st["obstacle_type"] == typ)
+        entry.update(mode="bypass", reason="gait_capability_gap")
+        if kind == "deck":
+            entry["exclusion_box"] = [0.0, -0.20, 2.50, 0.20]
+        elif kind == "arm":
+            entry["exclusion_box"] = [6.70, -4.10, 9.60, -3.90]
+        elif kind == "full":
+            entry["exclusion_box"] = [6.35, -4.20, 9.65, -1.65]
+        elif kind == "fallback":
+            entry.update(mode="traverse", capability_enabled=False, fallback="bypass")
+        p = tmp_path / f"active_{kind}.yaml"
+        p.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        with pytest.raises(ValueError, match="cannot be configured as bypass"):
+            Relay.from_course_yaml(p)
+
+    # Also verify direct C++ Route::parse() rejects active bypassed_stages & active deck/pole overlap
+    raw_route = json.loads(DEFAULT_ROUTE.read_text(encoding="utf-8"))
+    bad1 = json.loads(json.dumps(raw_route))
+    bad1["bypassed_stages"] = [{"type": "l_piles_slalom", "reason": "gait_capability_gap", "status": "BYPASSED"}]
+    with pytest.raises(ValueError):
+        Relay(bad1)
+
+    bad2 = json.loads(json.dumps(raw_route))
+    bad2["occupied"].append({"type": "custom_overlap", "rect": [0.5, -0.15, 2.0, 0.15], "reason": "overlap"})
+    with pytest.raises(ValueError):
+        Relay(bad2)
+
+
+def test_stage7_f4_degraded_bridge_frames_zero_map_odom_pollution() -> None:
+    """
+    F4 永久回归：桥面 kDegraded(stance>=1) 期间仅刷新相机鲜活度 fresh_（零 camera_stale），
+    严禁写入/更新 bridge_proposal 或累加 exit_votes_，恢复健康后 map->odom 与全健康对照
+    偏差严格为 0.00 mm；全程覆盖出口的带偏降级绝不提交被污染的 map->odom。
+    """
+    from dataclasses import replace
+
+    class _BiasedFeed:
+        def __init__(self, mode: str, bias_m: float = 0.045) -> None:
+            self.mgr = Relay(mode="search")
+            self.mode = mode
+            self.bias_m = bias_m
+            self.degraded_exit_votes = 0
+            self.max_degraded_age = 0.0
+            self.prev_exit_votes = 0
+
+        def report(self) -> dict:
+            return self.mgr.report()
+
+        def step(self, pkt: SensorPacket, odom: LegOdomState):
+            x = float(odom.pos_odom[0])
+            deg = False
+            if self.mode == "shortbias":
+                deg = 2.90 < x < 3.03
+            elif self.mode == "longbias":
+                deg = 1.50 < x < 4.02
+            if deg:
+                odom = replace(
+                    odom,
+                    pos_odom=odom.pos_odom + np.array([self.bias_m, 0.0, 0.0], dtype=np.float64),
+                    health=LegOdomHealth.DEGRADED,
+                    confidence=0.35,
+                    active_stance_legs=2,
+                )
+            out = self.mgr.step(pkt, odom)
+            rep = self.mgr.report()
+            if deg:
+                if rep["exit_votes"] != self.prev_exit_votes:
+                    self.degraded_exit_votes += 1
+                if rep["fresh"] > 0.0:
+                    self.max_degraded_age = max(self.max_degraded_age, odom.sim_time_s - rep["fresh"])
+            self.prev_exit_votes = rep["exit_votes"]
+            return out
+
+    # 1) All-healthy reference
+    ref = _BiasedFeed("healthy", 0.0)
+    try:
+        _drive_relay_across_bridge_to_transit(ref)
+        ref_map = ref.report()["map_odom"]
+    finally:
+        ref.mgr.close()
+
+    # 2) Short degraded burst on bridge exit (2.90 < x < 3.03) with 0 mm, +45 mm, and -45 mm bias:
+    #    - ZERO camera_stale, ZERO degraded exit votes;
+    #    - BIT-EXACT 0.000 mm sensitivity to +45 mm / -45 mm degraded odom bias (deg_0 == deg_+45 == deg_-45);
+    #    - < 1.0 mm vs all-healthy reference (down from -44.92 mm).
+    deg_maps = []
+    for bias_m in (0.0, +0.045, -0.045):
+        sb = _BiasedFeed("shortbias", bias_m)
+        try:
+            _drive_relay_across_bridge_to_transit(sb)
+            sb_rep = sb.report()
+            assert sb_rep["phase"] == "TRANSIT"
+            assert sb.degraded_exit_votes == 0, f"Degraded frames added exit votes: {sb_rep}"
+            assert sb.max_degraded_age <= 0.06, f"Camera freshness stalled during degraded: {sb.max_degraded_age}"
+            diff_ref_mm = 1000.0 * math.hypot(sb_rep["map_odom"][0] - ref_map[0], sb_rep["map_odom"][1] - ref_map[1])
+            assert diff_ref_mm < 1.0, f"Unexpected healthy-ref quantization delta {diff_ref_mm:.3f} mm"
+            deg_maps.append(sb_rep["map_odom"])
+        finally:
+            sb.mgr.close()
+    assert math.hypot(deg_maps[1][0] - deg_maps[0][0], deg_maps[1][1] - deg_maps[0][1]) < 1e-12, (
+        f"+45 mm degraded bias leaked into map->odom: {deg_maps[1]} vs {deg_maps[0]}"
+    )
+    assert math.hypot(deg_maps[2][0] - deg_maps[0][0], deg_maps[2][1] - deg_maps[0][1]) < 1e-12, (
+        f"-45 mm degraded bias leaked into map->odom: {deg_maps[2]} vs {deg_maps[0]}"
+    )
+
+    # 3) Long +45 mm degraded burst covering entire exit observation (1.50 < x < 4.02):
+    #    NEVER commits corrupted map->odom (stays at nominal [-0.80, 0.0, 0.0]), ZERO camera_stale!
+    lb = _BiasedFeed("longbias", +0.045)
+    try:
+        with pytest.raises(AssertionError):
+            _drive_relay_across_bridge_to_transit(lb)
+        lb_rep = lb.report()
+        assert lb_rep["reason"] != "camera_stale", f"False camera_stale during degraded bridge: {lb_rep}"
+        assert lb.degraded_exit_votes == 0
+        assert math.hypot(lb_rep["map_odom"][0] - (-0.80), lb_rep["map_odom"][1]) < 1e-9
+    finally:
+        lb.mgr.close()

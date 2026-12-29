@@ -37,6 +37,14 @@ public:
             // Stop on receipt. Preserve valid transient states for the FSM and
             // jump handshake without authorizing walking or interpolation.
             fault_ns_ = ns;
+            // Distinguish hard faults (AIRBORNE / zero stance / collapsed confidence) from
+            // transient kDegraded with >=1 stance leg so Relay can still check camera liveness
+            // during active bridge/slalom skills without falsely tripping camera_stale.
+            const bool degraded_with_stance =
+                (health == Health::kDegraded && static_cast<int>(v.z) >= 1 && v.y >= min_confidence);
+            if (!degraded_with_stance) {
+                hard_fault_ns_ = ns;
+            }
             pending_.erase(pending_.begin(), pending_.lower_bound(ns));
             stop_health_ = health;
             stop_confidence_ = v.y;
@@ -120,6 +128,20 @@ public:
         const auto it = pending_.lower_bound(ns - 100000000LL);
         return it == pending_.end() || it->first > ns + 5000000LL;
     }
+    // Relay-specific capture check: keeps strict rejection on hard faults (AIRBORNE / FAULT /
+    // zero stance / stream gap) while allowing valid depth frames captured during kDegraded
+    // with >=1 stance leg to reach relay_->step() for camera-liveness (fresh_) refresh ONLY.
+    bool valid_capture_for_relay(int64_t ns) const {
+        if (!committed_ns_ || committed_ns_ <= hard_fault_ns_ || ns < hard_valid_since_ns_ || skewed() ||
+            std::abs(ns - committed_ns_) > 100000000LL ||
+            std::chrono::duration<double>(Clock::now() - received()).count() > timeout_s_) return false;
+        const auto& st = current_.state;
+        const bool state_ok = (st.health == Health::kHealthy) ||
+            (st.health == Health::kDegraded && st.active_stance_legs >= 1);
+        if (!state_ok) return false;
+        const auto it = pending_.lower_bound(ns - 100000000LL);
+        return it == pending_.end() || it->first > ns + 5000000LL;
+    }
 
 private:
     struct Sample {
@@ -146,11 +168,13 @@ private:
         if (std::chrono::duration<double>(Clock::now() - received()).count() <= timeout_s &&
             ns - committed_ns_ <= std::llround(timeout_s * 1e9)) return false;
         fault_ns_ = newest();
+        hard_fault_ns_ = fault_ns_;
         pending_.clear();
         return true;
     }
     Event invalidate(int64_t ns) {
         fault_ns_ = ns;
+        hard_fault_ns_ = ns;
         pending_.erase(pending_.begin(), pending_.upper_bound(ns));
         return Event::kFault;
     }
@@ -165,6 +189,7 @@ private:
             return invalidate(ns);
         }
         if (committed_ns_ <= fault_ns_) valid_since_ns_ = ns;
+        if (committed_ns_ <= hard_fault_ns_) hard_valid_since_ns_ = ns;
         timeout_s_ = timeout_s;
         current_ = sample;
         committed_ns_ = ns;
@@ -181,9 +206,11 @@ private:
     int64_t odom_ns_ = 0;
     int64_t status_ns_ = 0;
     int64_t fault_ns_ = 0;
+    int64_t hard_fault_ns_ = 0;
     int64_t stop_ns_ = 0;
     int64_t committed_ns_ = 0;
     int64_t valid_since_ns_ = 0;
+    int64_t hard_valid_since_ns_ = 0;
 };
 
 }  // namespace quad_nav_ros2

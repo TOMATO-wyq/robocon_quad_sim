@@ -43,6 +43,13 @@ def load_course_bypass_plan(
     """
     raw_course = yaml.safe_load(Path(course_yaml).read_text(encoding="utf-8")) or {}
     route = json.loads(DEFAULT_ROUTE.read_text(encoding="utf-8")) if base_route is None else json.loads(json.dumps(base_route))
+    active_step_types: set[str] = set()
+    for step in route.get("steps", []):
+        st_type = str(step.get("type", ""))
+        if st_type:
+            active_step_types.add(st_type)
+            if st_type == "l_piles_slalom":
+                active_step_types.add("pole_slalom")
     bypassed: list[BypassedStageRecord] = []
     traversed: list[str] = []
     occupied: list[dict] = list(route.get("occupied", []))
@@ -53,6 +60,11 @@ def load_course_bypass_plan(
         fallback = str(st.get("fallback", ""))
         is_bypass = (mode == "bypass") or (not cap_en and fallback == "bypass")
         if is_bypass:
+            if otype in active_step_types:
+                raise ValueError(
+                    f"Active fixed-relay stage '{otype}' cannot be configured as bypass "
+                    f"(mode={mode!r}, capability_enabled={cap_en}, fallback={fallback!r})"
+                )
             reason = str(st.get("reason", "gait_capability_gap"))
             ebox_raw = st.get("exclusion_box")
             ebox = tuple(float(v) for v in ebox_raw) if ebox_raw is not None else None

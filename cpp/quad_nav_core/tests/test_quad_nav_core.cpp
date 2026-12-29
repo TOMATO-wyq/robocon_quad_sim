@@ -2399,6 +2399,58 @@ void test_stage7_relay_and_anticrowd() {
         for (const auto& st_pt : replanned.stations) {
             check(replanned.open(st_pt, 0.43, true), "Stage7 replanned bypass station clears exclusion boxes");
         }
+
+        // F2: Reject active-stage bypass conflicts (bypassed_stages or occupied overlapping bridge/poles)
+        auto expect_route_throw = [&](const std::string& bad_json, const char* msg) {
+            bool threw = false;
+            try {
+                (void)rr::Route::parse(bad_json);
+            } catch (const std::invalid_argument&) {
+                threw = true;
+            }
+            check(threw, msg);
+        };
+        const std::string base_ok = R"({
+            "frame":"bridge_entrance_x_forward_y_left",
+            "start":[-0.8,0,0],
+            "layout_error_m":0.06,
+            "bounds":[-3.5,-5.0,10.5,1.0],
+            "steps":[
+                {"id":"deck","type":"narrow_bridge","next":"weave","direction":1,
+                 "entry":[0,0,0],"exit":[3,0,0],"width":0.4,"height":0.1},
+                {"id":"weave","type":"l_piles_slalom","next":null,"direction":1,
+                 "entry":[6.35,-4.0,0],"exit":[9.50,-1.75,90],"pitch":0.9,"diameter":0.1,"height":0.1}
+            ],
+            "observation_route":[[3.69,0.0],[3.95,-1.54],[5.92,-1.93],[6.68,-2.46]],
+            "staging_distance_m":0.59,
+            "occupied":[{"type":"high_wall","rect":[4.66,-0.4,4.74,0.4],"reason":"ACTION_JUMP"}],
+            "no_turn":[[-0.1,-0.3,3.04,0.3]],
+            "budget":{"timeout_s":180,"search_s":12,"scan_deg":225,"retries":2,"relocations":3}
+        })";
+        {
+            std::string j_bp_bridge = base_ok;
+            j_bp_bridge.insert(j_bp_bridge.rfind('}'),
+                R"(,"bypassed_stages":[{"type":"narrow_bridge","reason":"gait_capability_gap","status":"BYPASSED"}])");
+            expect_route_throw(j_bp_bridge, "F2 Route::parse rejects narrow_bridge in bypassed_stages");
+        }
+        {
+            std::string j_bp_slalom = base_ok;
+            j_bp_slalom.insert(j_bp_slalom.rfind('}'),
+                R"(,"bypassed_stages":[{"type":"l_piles_slalom","reason":"gait_capability_gap","status":"BYPASSED"}])");
+            expect_route_throw(j_bp_slalom, "F2 Route::parse rejects l_piles_slalom in bypassed_stages");
+        }
+        {
+            std::string j_occ_deck = base_ok;
+            const auto pos = j_occ_deck.find(R"("occupied":[)");
+            j_occ_deck.insert(pos + 12, R"({"type":"extra_box","rect":[0.0,-0.20,2.50,0.20],"reason":"overlap"},)");
+            expect_route_throw(j_occ_deck, "F2 Route::parse rejects occupied box overlapping active bridge deck");
+        }
+        {
+            std::string j_occ_arm = base_ok;
+            const auto pos = j_occ_arm.find(R"("occupied":[)");
+            j_occ_arm.insert(pos + 12, R"({"type":"extra_box","rect":[6.70,-4.10,9.60,-3.90],"reason":"overlap"},)");
+            expect_route_throw(j_occ_arm, "F2 Route::parse rejects occupied box overlapping active slalom poles");
+        }
     }
 }
 
