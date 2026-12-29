@@ -218,8 +218,8 @@ void MissionManager::set_action_feedback(const ActionFeedback& fb) noexcept {
         (mission_state_ != MissionState::kCapabilityHold || !action_request_.trigger_ready)) return;
     action_feedback_ = fb;
     if (fb.failed) action_feedback_.completed = false;
-    action_feedback_.suppress_airborne_estop = fb.active && !fb.failed && !fb.completed &&
-        fb.suppress_airborne_estop;
+    action_feedback_.suppress_airborne_estop =
+        executing_jump(mission_state_, stage_index_, action_request_, fb);
 }
 
 void MissionManager::interrupt_observations() noexcept {
@@ -736,7 +736,8 @@ Status MissionManager::step(
         populate_output(sim_time_s, odom_state, out);
         return Status::kOk;
     }
-    if (odom_state.health == LegOdomHealth::kAirborne && !action_feedback_.suppress_airborne_estop) {
+    const bool jumping = executing_jump(mission_state_, stage_index_, action_request_, action_feedback_);
+    if (odom_state.health == LegOdomHealth::kAirborne && !jumping) {
         ++airborne_ticks_;
         if (airborne_ticks_ >= 8) {
             enter_safety_hold(BridgeHoldReason::kOdomLowConfidence, MissionFailureAttribution::kOdomDrift, out);
@@ -752,8 +753,7 @@ Status MissionManager::step(
 
     // When external action controller (jump/crouch/foothold) is executing with airborne exemption,
     // keep MissionManager alive & yield velocity control cleanly without inner walk-FSM e-stop.
-    if (odom_state.health == LegOdomHealth::kAirborne &&
-        action_feedback_.active && action_feedback_.suppress_airborne_estop) {
+    if (odom_state.health == LegOdomHealth::kAirborne && jumping) {
         out.vx_cmd = 0.0;
         out.vy_cmd = 0.0;
         out.wz_cmd = 0.0;
@@ -1101,7 +1101,8 @@ Status MissionManager::step(
                     rough_pit_fsm_.state() == BridgeFsmState::kSearch &&
                     !candidate_passes_guards(pdet.entrance_bg[0], pdet.entrance_bg[1])) {
                     pdet.verdict = EvidenceStatus::kReject;
-                } else if (pdet.verdict == EvidenceStatus::kPass) {
+                } else if (pdet.verdict == EvidenceStatus::kPass ||
+                           (rough_pit_fsm_.state() == BridgeFsmState::kCross && pdet.paired_wall_ends)) {
                     const double yaw_cap = quat_to_yaw(odom_at_capture.quat_odom_body_wxyz);
                     const double yaw_now = quat_to_yaw(odom_state.quat_odom_body_wxyz);
                     const double dyaw = wrap_angle(yaw_cap - yaw_now);
@@ -1112,6 +1113,13 @@ Status MissionManager::step(
                     const double ex = pdet.entrance_bg[0], ey = pdet.entrance_bg[1];
                     pdet.entrance_bg[0] = (cn * dx_o + sn * dy_o) + cd * ex - sd * ey;
                     pdet.entrance_bg[1] = (-sn * dx_o + cn * dy_o) + sd * ex + cd * ey;
+                    if (pdet.paired_wall_ends) {
+                        const auto e = pdet.far_edge_bg;
+                        pdet.far_edge_bg = {
+                            (cn * dx_o + sn * dy_o) + cd * e[0] - sd * e[1],
+                            (-sn * dx_o + cn * dy_o) + sd * e[0] + cd * e[1],
+                        };
+                    }
                     const double cx = pdet.rough_center_bg[0], cy_p = pdet.rough_center_bg[1];
                     pdet.rough_center_bg[0] = (cn * dx_o + sn * dy_o) + cd * cx - sd * cy_p;
                     pdet.rough_center_bg[1] = (-sn * dx_o + cn * dy_o) + sd * cx + cd * cy_p;

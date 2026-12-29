@@ -275,7 +275,123 @@ Status RoughPitDetector::detect_from_grid(
     out.wall_point_count = static_cast<int32_t>(wall_pts.size());
     out.walls_detected = (out.wall_point_count >= 80);
 
+    // Helper: check whether two parallel side walls terminate together with
+    // observed flat floor beyond (rejecting single-side crops or diagonal separators).
+    auto check_paired_wall_ends = [&](double yaw_est, double t_mid_est) {
+        if (out.separator_detected || wall_pts.size() < 50) {
+            return;
+        }
+        const Eigen::Vector2d u_a(std::cos(yaw_est), std::sin(yaw_est));
+        const Eigen::Vector2d u_l(-u_a.y(), u_a.x());
+        std::vector<double> sides[2];
+        for (const auto& p : wall_pts) {
+            const double offset = p.dot(u_l) - t_mid_est;
+            if (std::abs(std::abs(offset) - 0.5 * cfg_.nominal_inner_width_m) < 0.11) {
+                sides[offset > 0.0].push_back(p.dot(u_a));
+            }
+        }
+        if (sides[0].size() < 25 || sides[1].size() < 25) {
+            return;
+        }
+        for (auto& v : sides) {
+            std::sort(v.begin(), v.end());
+        }
+        const double l_end = quantile_sorted(sides[0], 0.99);
+        const double r_end = quantile_sorted(sides[1], 0.99);
+        const double end = std::max(l_end, r_end);
+        if (std::abs(l_end - r_end) < 0.09 &&
+            end < cfg_.roi_x_max_m - 0.35 &&
+            (l_end - sides[0].front()) > 0.25 &&
+            (r_end - sides[1].front()) > 0.25) {
+            int floor_cnt[2] = {0, 0};
+            for (std::size_t i = 0; i < n_pix; ++i) {
+                if (!grid.valid[i] || std::abs(grid.h_rel[i]) > 0.06) {
+                    continue;
+                }
+                const Eigen::Vector2d p(grid.px[i], grid.py[i]);
+                const double along = p.dot(u_a) - end;
+                const double lateral = p.dot(u_l) - t_mid_est;
+                if (along > 0.12 && along < 0.45 && std::abs(lateral) < 0.38) {
+                    ++floor_cnt[lateral > 0.0];
+                }
+            }
+            if (floor_cnt[0] >= 15 && floor_cnt[1] >= 15) {
+                out.paired_wall_ends = true;
+                const Eigen::Vector2d edge = end * u_a + t_mid_est * u_l;
+                out.far_edge_bg = {edge.x(), edge.y()};
+            }
+        }
+    };
+
+    auto pca_dir = [](const std::vector<Eigen::Vector2d>& pts, Eigen::Vector2d& dir_out) -> bool {
+        if (pts.size() < 25) {
+            return false;
+        }
+        Eigen::Vector2d m = Eigen::Vector2d::Zero();
+        for (const auto& p : pts) {
+            m += p;
+        }
+        m /= static_cast<double>(pts.size());
+        Eigen::Matrix2d cov = Eigen::Matrix2d::Zero();
+        for (const auto& p : pts) {
+            const Eigen::Vector2d d = p - m;
+            cov += d * d.transpose();
+        }
+        Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> es(cov);
+        if (es.info() != Eigen::Success || es.eigenvalues()(1) < 1e-4) {
+            return false;
+        }
+        Eigen::Vector2d v = es.eigenvectors().col(1);
+        if (v.x() < 0.0) {
+            v = -v;
+        }
+        dir_out = v.normalized();
+        return true;
+    };
+
     if (n_rough < cfg_.min_rough_windows || rough_area < cfg_.min_rough_area_m2) {
+        // Even near the pit exit where flat ground dominates the FOV (and verdict
+        // stays kReject so search never false-locks), still report paired exit walls
+        // for an active pit traversal if both parallel side walls are visible.
+        if (wall_pts.size() >= 60) {
+            double y_lo = 1e9, y_hi = -1e9;
+            for (const auto& wp : wall_pts) {
+                y_lo = std::min(y_lo, wp.y());
+                y_hi = std::max(y_hi, wp.y());
+            }
+            const double y_mid = 0.5 * (y_lo + y_hi);
+            // Isolate side-wall strips near +/-0.5*nominal_inner_width so a perpendicular
+            // exit curb/end-wall across the centre does not hijack the side-wall PCA.
+            std::vector<Eigen::Vector2d> lw, rw, dw;
+            for (const auto& wp : wall_pts) {
+                const double dy = wp.y() - y_mid;
+                if (dy > 0.34 && dy < 0.62) lw.push_back(wp);
+                else if (dy < -0.34 && dy > -0.62) rw.push_back(wp);
+                else if (std::abs(dy) <= 0.30) dw.push_back(wp);
+            }
+            Eigen::Vector2d dl(1.0, 0.0), dr(1.0, 0.0), dd(1.0, 0.0);
+            const bool okl = pca_dir(lw, dl) && std::abs(dl.x()) > 0.70;
+            const bool okr = pca_dir(rw, dr) && std::abs(dr.x()) > 0.70;
+            if (okl && okr && std::abs(dl.dot(dr)) > 0.90) {
+                const Eigen::Vector2d avg = (dl + dr).normalized();
+                const double yaw_w = std::atan2(avg.y(), avg.x());
+                if (pca_dir(dw, dd)) {
+                    const double ang_deg = std::acos(std::clamp(std::abs(dd.dot(avg)), 0.0, 1.0)) *
+                                           (180.0 / 3.14159265358979323846);
+                    if (ang_deg >= 28.0 && ang_deg <= 62.0) {
+                        out.separator_detected = true;
+                    }
+                }
+                const Eigen::Vector2d u_l(-avg.y(), avg.x());
+                double ml = 0.0, mr = 0.0;
+                for (const auto& p : lw) ml += p.dot(u_l);
+                for (const auto& p : rw) mr += p.dot(u_l);
+                ml /= static_cast<double>(lw.size());
+                mr /= static_cast<double>(rw.size());
+                out.axis_yaw_bg = yaw_w;
+                check_paired_wall_ends(yaw_w, 0.5 * (ml + mr));
+            }
+        }
         out.verdict = EvidenceStatus::kReject;
         return Status::kOk;
     }
@@ -295,54 +411,30 @@ Status RoughPitDetector::detect_from_grid(
     // Estimate pit axis from lateral walls (if present) or rough zone bounding box
     double axis_yaw = 0.0;
     if (wall_pts.size() >= 80) {
-        // Fit line to side walls on left (y > mean_c.y + 0.30) or right (y < mean_c.y - 0.30)
+        // Fit line to side walls on left/right strips, avoiding any perpendicular end wall
         std::vector<Eigen::Vector2d> left_w;
         std::vector<Eigen::Vector2d> right_w;
         std::vector<Eigen::Vector2d> diag_w;
         for (const auto& wp : wall_pts) {
-            if (wp.y() > mean_c.y() + 0.28) {
+            const double dy = wp.y() - mean_c.y();
+            if (dy > 0.34 && dy < 0.64) {
                 left_w.push_back(wp);
-            } else if (wp.y() < mean_c.y() - 0.28) {
+            } else if (dy < -0.34 && dy > -0.64) {
                 right_w.push_back(wp);
-            } else if (wp.x() > mean_c.x() + 0.15) {
+            } else if (wp.x() > mean_c.x() + 0.15 && std::abs(dy) <= 0.30) {
                 diag_w.push_back(wp);
             }
         }
-        auto pca_dir = [](const std::vector<Eigen::Vector2d>& pts, Eigen::Vector2d& dir_out) -> bool {
-            if (pts.size() < 25) {
-                return false;
-            }
-            Eigen::Vector2d m = Eigen::Vector2d::Zero();
-            for (const auto& p : pts) {
-                m += p;
-            }
-            m /= static_cast<double>(pts.size());
-            Eigen::Matrix2d cov = Eigen::Matrix2d::Zero();
-            for (const auto& p : pts) {
-                const Eigen::Vector2d d = p - m;
-                cov += d * d.transpose();
-            }
-            Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> es(cov);
-            if (es.info() != Eigen::Success || es.eigenvalues()(1) < 1e-4) {
-                return false;
-            }
-            Eigen::Vector2d v = es.eigenvectors().col(1);
-            if (v.x() < 0.0) {
-                v = -v;
-            }
-            dir_out = v.normalized();
-            return true;
-        };
 
         Eigen::Vector2d d_left(1.0, 0.0), d_right(1.0, 0.0);
-        const bool ok_l = pca_dir(left_w, d_left);
-        const bool ok_r = pca_dir(right_w, d_right);
+        const bool ok_l = pca_dir(left_w, d_left) && std::abs(d_left.x()) > 0.70;
+        const bool ok_r = pca_dir(right_w, d_right) && std::abs(d_right.x()) > 0.70;
         if (ok_l && ok_r && std::abs(d_left.dot(d_right)) > 0.90) {
             Eigen::Vector2d avg = (d_left + d_right).normalized();
             axis_yaw = std::atan2(avg.y(), avg.x());
-        } else if (ok_l && std::abs(d_left.x()) > 0.70) {
+        } else if (ok_l) {
             axis_yaw = std::atan2(d_left.y(), d_left.x());
-        } else if (ok_r && std::abs(d_right.x()) > 0.70) {
+        } else if (ok_r) {
             axis_yaw = std::atan2(d_right.y(), d_right.x());
         }
 
@@ -375,6 +467,8 @@ Status RoughPitDetector::detect_from_grid(
     const double t_hi = quantile_sorted(rt_vals, 0.95) + 0.10;
     const double t_mid = 0.5 * (t_lo + t_hi);
     const double est_width = t_hi - t_lo;
+
+    check_paired_wall_ends(axis_yaw, t_mid);
 
     out.axis_yaw_bg = axis_yaw;
     out.inner_width_m = std::clamp(est_width, 0.40, 1.60);

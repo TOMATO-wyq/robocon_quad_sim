@@ -66,7 +66,13 @@ from quad_nav import (
     VelocityCmd,
 )
 from quad_nav.adapters import PerturbationConfig, PerturbedSensorAdapter, SimSensorAdapter
-from quad_nav.eval.mission_metrics import PoleContactReplay, arena_exit_reached, course_exit_checks
+from quad_nav.eval.mission_metrics import (
+    PoleContactReplay,
+    arena_exit_reached,
+    arena_feet,
+    course_exit_checks,
+    foot_snapshot,
+)
 from quad_nav.eval import TruthLogger, is_robot_fallen
 from quad_sim.runner import MuJoCoSim2SimRunner
 from quad_sim.scene_manager import register_terrain_extension
@@ -92,7 +98,15 @@ ATTRIBUTION_KEYS = [
     "exit_mismatch",
     "order_error",
     "pole_contact",
+    "trial_limit",
+    "slalom_sequence",
+    "unclassified",
 ]
+
+
+def valid_passages(replay):
+    p = replay["passages"]
+    return p["ordered"] and p["alternating"] and p["legacy_350mm"]
 
 
 def _yaw_quat(yaw: float) -> tuple[float, float, float, float]:
@@ -105,10 +119,10 @@ def _attribute_failure(mout, fell: bool, timed_out: bool) -> str:
     if mout is not None and mout.failure_attribution != MissionFailureAttribution.NONE:
         return mout.failure_attribution.label
     if timed_out:
-        return "timeout"
+        return "trial_limit"
     if mout is not None and not mout.active_target_locked:
         return "vision_fail"
-    return "timeout"
+    return "unclassified"
 
 
 # =============================================================================
@@ -304,15 +318,18 @@ def _run_single_stage_chunk(args_tuple: tuple) -> list[dict]:
                     break
 
             exit_reached = arena_exit_reached(obstacle_key, rec.pos_world_m)
-            passed = bool(completed and not fell and exit_reached)
+            feet = arena_feet(runner, obstacle_key)
+            passed = bool(completed and not fell and exit_reached and feet["cleared"] and feet["in_bounds"])
             contacts = replay.score(runner) if replay is not None else None
             if obstacle_key == "l_piles_slalom" and passed:
                 # Verify all 3 required circles A/C/B were genuinely visited within reasonable body overlap (<= 0.35 m)
                 circles_ok = all(d <= 0.35 for d in min_circle_dist.values())
                 passed = bool(passed and circles_ok)
-            attr = "none" if passed else _attribute_failure(mout, fell, not completed)
+            attr = "none" if passed else _attribute_failure(mout, fell, k + 1 == max_steps and not completed)
             if completed and not fell and not passed:
                 attr = "exit_mismatch"
+            if passed and contacts and not valid_passages(contacts):
+                passed, attr = False, "slalom_sequence"
             if contacts and contacts["contact_steps"]:
                 passed = False
                 if not fell:
@@ -325,6 +342,7 @@ def _run_single_stage_chunk(args_tuple: tuple) -> list[dict]:
                     "fell": fell,
                     "completed": completed,
                     "exit_reached": exit_reached,
+                    "foot_check": feet,
                     "final_position": rec.pos_world_m.tolist(),
                     "spawn": [*spawn, yaw0],
                     "state": mout.mission_state.name,
@@ -583,6 +601,7 @@ def _run_random_course_worker(args_tuple: tuple) -> list[dict]:
             wrong_order = False
             last_stage_idx = 0
             clears = []
+            feet = []
             has_poles = any(sp["type"] == "l_piles_slalom" for sp in perm_specs)
             replay = PoleContactReplay(runner, procedural=True) if has_poles else None
             max_steps = 3600
@@ -602,6 +621,7 @@ def _run_random_course_worker(args_tuple: tuple) -> list[dict]:
                     if mout.completed_stages != len(clears) + 1:
                         wrong_order = True
                     clears.append(rec.pos_world_m.tolist())
+                    feet.append(foot_snapshot(runner))
                 if mout.active_stage_index < last_stage_idx or mout.active_stage_index > last_stage_idx + 1:
                     wrong_order = True
                 last_stage_idx = max(last_stage_idx, mout.active_stage_index)
@@ -612,7 +632,7 @@ def _run_random_course_worker(args_tuple: tuple) -> list[dict]:
                     break
 
             logs = mgr.get_stage_logs()
-            checks = course_exit_checks(perm_specs, clears)
+            checks = course_exit_checks(perm_specs, clears, feet)
             wrong_order |= any(
                 lg.stage_index != i or lg.obstacle_type != stage_specs[i].obstacle_type or
                 (lg.entered and i > 0 and (not logs[i - 1].completed or lg.enter_time_s < logs[i - 1].clear_time_s))
@@ -624,10 +644,19 @@ def _run_random_course_worker(args_tuple: tuple) -> list[dict]:
             if completed:
                 missed_stage |= len(clears) != len(stage_specs) or not all(lg.completed for lg in logs)
             passed = bool(completed and not fell and not wrong_order and not missed_stage)
-            attr = "none" if passed else _attribute_failure(mout, fell, not completed)
+            attr = "none" if passed else _attribute_failure(mout, fell, k + 1 == max_steps and not completed)
             if not fell and (wrong_order or missed_stage):
                 attr = "order_error" if wrong_order else "exit_mismatch"
-            contacts = replay.score(runner) if replay is not None else None
+            contacts = None
+            if replay is not None:
+                pole_log = logs[[sp["type"] for sp in perm_specs].index("l_piles_slalom")]
+                contacts = replay.score(
+                    runner,
+                    round(pole_log.enter_time_s * 50) if pole_log.entered else k + 1,
+                    round(pole_log.clear_time_s * 50) if pole_log.completed else None,
+                )
+            if passed and contacts and not valid_passages(contacts):
+                passed, attr = False, "slalom_sequence"
             if contacts and contacts["contact_steps"]:
                 passed = False
                 if not (fell or wrong_order or missed_stage):
@@ -1009,9 +1038,17 @@ def _plot_stage6_overview(
 
     # Panel 2: 100 Random Course Permutations Attribution Matrix
     ax2 = fig.add_subplot(gs[0, 1], facecolor="#1e293b")
-    attr_labels = ["passed\n(none)", "vision\nfail", "odom\ndrift", "tracker\nsat", "cap\ngap", "gait\nfail", "timeout", "exit", "order", "pole"]
+    attr_labels = [
+        "passed\n(none)", "vision\nfail", "odom\ndrift", "tracker\nsat",
+        "cap\ngap", "gait\nfail", "timeout", "exit", "order", "pole",
+        "trial\nlimit", "slalom\nseq", "unclass",
+    ]
     attr_vals = [course_stats["attributions"].get(k, 0) for k in ATTRIBUTION_KEYS]
-    a_cols = ["#22c55e", "#f43f5e", "#fb923c", "#facc15", "#a855f7", "#ef4444", "#64748b", "#dc2626", "#be123c", "#f97316"]
+    a_cols = [
+        "#22c55e", "#f43f5e", "#fb923c", "#facc15",
+        "#a855f7", "#ef4444", "#64748b", "#dc2626", "#be123c", "#f97316",
+        "#94a3b8", "#e11d48", "#475569",
+    ]
     abars = ax2.bar(np.arange(len(ATTRIBUTION_KEYS)), attr_vals, color=a_cols, width=0.62)
     for b, v in zip(abars, attr_vals):
         ax2.text(b.get_x() + b.get_width() / 2.0, v + 1.2, str(v), ha="center", va="bottom", color="#f8fafc", fontsize=9.2, fontweight="bold")

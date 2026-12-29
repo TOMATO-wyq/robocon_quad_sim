@@ -1,3 +1,4 @@
+#include "landing.hpp"
 #include "quad_nav_core/rough_pit_fsm.hpp"
 
 #include <algorithm>
@@ -91,6 +92,11 @@ void RoughPitSkillFSM::reset() noexcept {
     active_path_.total_length = 0.0;
     low_conf_ticks_ = 0;
     verify_settled_ticks_ = 0;
+    edge_votes_ = 0;
+    edge_stamp_ = -1.0;
+    candidate_edge_ = 0.0;
+    measured_edge_ = 0.0;
+    confirmed_edge_ = false;
     last_rear_foot_past_exit_ = -10.0;
     tracker_.reset();
 }
@@ -115,6 +121,10 @@ double RoughPitSkillFSM::compute_rear_foot_past_exit(
     const double ca = std::cos(exit_yaw_odom_);
     const double sa = std::sin(exit_yaw_odom_);
 
+    // Never shorten the nominal path on a possibly truncated observation.
+    const double extension = confirmed_edge_
+        ? std::max(0.0, measured_edge_ - ca * exit_odom_[0] - sa * exit_odom_[1])
+        : 0.0;
     double min_past = 1e9;
     for (std::size_t leg = 0; leg < kNumLegs; ++leg) {
         const Eigen::Vector3d q_leg(
@@ -129,7 +139,7 @@ double RoughPitSkillFSM::compute_rear_foot_past_exit(
         const double s_past = ca * dx + sa * dy - kXz2FootRadiusM;
         min_past = std::min(min_past, s_past);
     }
-    return min_past;
+    return min_past - extension;
 }
 
 bool RoughPitSkillFSM::build_pit_traversal_path(double rx, double ry) noexcept {
@@ -191,6 +201,7 @@ bool RoughPitSkillFSM::build_pit_traversal_path(double rx, double ry) noexcept {
     tcfg.min_confidence = cfg_.min_odom_confidence;
     tcfg.max_tilt_stop_rad = cfg_.max_tilt_stop_rad;
     tcfg.max_tilt_slow_rad = std::max(0.42, cfg_.max_tilt_stop_rad - 0.14);
+    tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, 5.0);
     tracker_.configure(tcfg);
     tracker_.set_path(active_path_);
     return true;
@@ -224,7 +235,8 @@ void RoughPitSkillFSM::populate_output(RoughPitFsmOutput& out) const noexcept {
     out.axis_yaw_odom = axis_yaw_odom_;
     out.exit_yaw_odom = exit_yaw_odom_;
     out.rear_foot_min_s_past_exit_m = last_rear_foot_past_exit_;
-    out.all_feet_cleared_exit = (last_rear_foot_past_exit_ >= cfg_.rear_foot_clear_margin_m);
+    out.all_feet_cleared_exit =
+        confirmed_edge_ && (last_rear_foot_past_exit_ >= cfg_.rear_foot_clear_margin_m);
     out.skill_completed = (state_ == BridgeFsmState::kNext);
 }
 
@@ -354,25 +366,47 @@ Status RoughPitSkillFSM::step(
     }
 
     if (state_ == BridgeFsmState::kCross) {
-        // Carbon P1: keep live pit visual feedback during CROSS to gently correct lateral centerline drift!
-        if (det_opt != nullptr && !det_opt->is_duplicate_frame &&
-            det_opt->verdict == EvidenceStatus::kPass) {
+        // Carbon P1: keep live pit visual feedback during CROSS to gently correct lateral centerline drift
+        // and confirm the real paired-wall exit line!
+        if (det_opt != nullptr && !det_opt->is_duplicate_frame) {
             const double cy = std::cos(ryaw);
             const double sy = std::sin(ryaw);
-            const double cx_o = rx + cy * det_opt->rough_center_bg[0] - sy * det_opt->rough_center_bg[1];
-            const double cy_o = ry + sy * det_opt->rough_center_bg[0] + cy * det_opt->rough_center_bg[1];
-            const double ca = std::cos(axis_yaw_odom_);
-            const double sa = std::sin(axis_yaw_odom_);
-            // Only apply lateral centerline correction along arm 1 before turning into arm 2
-            const double prog = ca * (rx - entrance_odom_[0]) + sa * (ry - entrance_odom_[1]);
-            if (prog >= -0.20 && prog <= 0.70 * cfg_.arm1_length_m) {
-                const double lat_err = -sa * (cx_o - entrance_odom_[0]) + ca * (cy_o - entrance_odom_[1]);
-                if (std::abs(lat_err) <= 0.14) {
-                    const double shift = 0.12 * lat_err;
-                    entrance_odom_[0] += -sa * shift;
-                    entrance_odom_[1] += ca * shift;
-                    exit_odom_[0] += -sa * shift;
-                    exit_odom_[1] += ca * shift;
+            if (det_opt->paired_wall_ends && det_opt->sim_time_s > edge_stamp_ &&
+                std::abs(wrap_angle(ryaw + det_opt->axis_yaw_bg - exit_yaw_odom_)) < 0.24) {
+                const auto& e = det_opt->far_edge_bg;
+                const double a = std::cos(exit_yaw_odom_);
+                const double b = std::sin(exit_yaw_odom_);
+                const double edge = a * (rx + cy * e[0] - sy * e[1]) + b * (ry + sy * e[0] + cy * e[1]);
+                if (std::abs(edge - a * exit_odom_[0] - b * exit_odom_[1]) < 0.45) {
+                    if (edge_stamp_ >= 0.0 &&
+                        (det_opt->sim_time_s - edge_stamp_ > 0.20 || std::abs(candidate_edge_ - edge) > 0.08)) {
+                        edge_votes_ = 0;
+                    }
+                    candidate_edge_ = edge;
+                    edge_stamp_ = det_opt->sim_time_s;
+                    const int32_t req_edge_votes = std::max(2, cfg_.min_lock_votes - 1);
+                    if (++edge_votes_ >= req_edge_votes) {
+                        measured_edge_ = confirmed_edge_ ? std::max(measured_edge_, edge) : edge;
+                        confirmed_edge_ = true;
+                    }
+                }
+            }
+            if (det_opt->verdict == EvidenceStatus::kPass) {
+                const double cx_o = rx + cy * det_opt->rough_center_bg[0] - sy * det_opt->rough_center_bg[1];
+                const double cy_o = ry + sy * det_opt->rough_center_bg[0] + cy * det_opt->rough_center_bg[1];
+                const double ca = std::cos(axis_yaw_odom_);
+                const double sa = std::sin(axis_yaw_odom_);
+                // Only apply lateral centerline correction along arm 1 before turning into arm 2
+                const double prog = ca * (rx - entrance_odom_[0]) + sa * (ry - entrance_odom_[1]);
+                if (prog >= -0.20 && prog <= 0.70 * cfg_.arm1_length_m) {
+                    const double lat_err = -sa * (cx_o - entrance_odom_[0]) + ca * (cy_o - entrance_odom_[1]);
+                    if (std::abs(lat_err) <= 0.14) {
+                        const double shift = 0.12 * lat_err;
+                        entrance_odom_[0] += -sa * shift;
+                        entrance_odom_[1] += ca * shift;
+                        exit_odom_[0] += -sa * shift;
+                        exit_odom_[1] += ca * shift;
+                    }
                 }
             }
         }
@@ -398,7 +432,9 @@ Status RoughPitSkillFSM::step(
 
     if (state_ == BridgeFsmState::kVerify) {
         last_rear_foot_past_exit_ = compute_rear_foot_past_exit(odom_state, q_joints);
-        if (last_rear_foot_past_exit_ < cfg_.rear_foot_clear_margin_m) {
+        // Add extra run-out clearance beyond the confirmed wall end to absorb loose-gravel slip.
+        const double clear_req = cfg_.rear_foot_clear_margin_m + 0.08;
+        if (last_rear_foot_past_exit_ < clear_req) {
             out.vx_cmd = 0.22;
             out.vy_cmd = 0.0;
             out.wz_cmd = 0.0;
@@ -408,12 +444,19 @@ Status RoughPitSkillFSM::step(
             out.vy_cmd = 0.0;
             out.wz_cmd = 0.0;
             const double speed = std::hypot(odom_state.vel_body[0], odom_state.vel_body[1]);
-            if (tilt <= cfg_.verify_max_tilt_rad && speed <= cfg_.verify_max_speed_m_s) {
+            if (tilt <= cfg_.verify_max_tilt_rad && speed <= cfg_.verify_max_speed_m_s &&
+                on_level_landing(odom_state, q_joints, exit_odom_, exit_yaw_odom_, 0.475)) {
                 ++verify_settled_ticks_;
             } else {
                 verify_settled_ticks_ = 0;
             }
             if (verify_settled_ticks_ >= cfg_.verify_settle_ticks) {
+                // Neither a nominal path length nor a level stance proves that
+                // the rear feet cleared the rough bed after slip or a turn.
+                if (!confirmed_edge_) {
+                    enter_hold(BridgeHoldReason::kSupportLengthInsufficient, out);
+                    return Status::kOk;
+                }
                 state_ = BridgeFsmState::kNext;
             }
         }

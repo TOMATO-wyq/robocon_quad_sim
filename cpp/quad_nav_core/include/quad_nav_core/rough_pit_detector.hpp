@@ -57,6 +57,8 @@ struct RoughPitDetectionResult {
 
     // Pit structure flags
     bool walls_detected = false;
+    bool paired_wall_ends = false;
+    std::array<double, 2> far_edge_bg = {0.0, 0.0};
     bool separator_detected = false;
     int32_t wall_point_count = 0;
 

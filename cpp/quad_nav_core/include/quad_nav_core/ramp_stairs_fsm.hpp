@@ -127,6 +127,9 @@ private:
     Path2D active_path_{};
     int32_t low_conf_ticks_ = 0;
     int32_t verify_settled_ticks_ = 0;
+    int32_t climb_incline_ticks_ = 0;
+    bool crest_leveled_ = false;
+    double crest_level_s_ = 0.0;
     double last_rear_foot_past_exit_ = -10.0;
 };
 

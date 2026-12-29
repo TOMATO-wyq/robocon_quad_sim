@@ -87,6 +87,10 @@ void PoleSlalomSkillFSM::reset() noexcept {
     upstream_clear_seen_ = false;
     corner_observed_ = false;
     active_turn_sign_ = cfg_.default_l_turn_sign;
+    next_pole_ = 0;
+    have_previous_ = false;
+    previous_xy_ = {0.0, 0.0};
+    approaching_a_ = false;
     circle_a_reached_ = false;
     circle_c_reached_ = false;
     circle_b_reached_ = false;
@@ -168,19 +172,23 @@ bool PoleSlalomSkillFSM::update_pole_map(
         }
         if (best_idx >= 0) {
             auto& tp = pole_map_[static_cast<std::size_t>(best_idx)];
-            const double old_x = tp.x;
-            const double old_y = tp.y;
             const double a = cfg_.pole_ema_alpha;
             tp.x = (1.0 - a) * tp.x + a * px_o;
             tp.y = (1.0 - a) * tp.y + a * py_o;
             ++tp.votes;
             tp.last_seen_s = sim_time_s;
+            // Compare cumulative shift since last replan (a single EMA step of 0.25*err
+            // can miss 40-100 mm drifts if tested against the 35 mm single-step threshold).
+            const double cum_shift = std::hypot(tp.x - tp.plan_x, tp.y - tp.plan_y);
             if (tp.votes == cfg_.min_pole_votes ||
-                std::hypot(tp.x - old_x, tp.y - old_y) > cfg_.replan_pole_shift_thresh_m) {
+                (tp.votes > cfg_.min_pole_votes &&
+                 cum_shift > std::min(cfg_.replan_pole_shift_thresh_m, 0.015))) {
+                tp.plan_x = tp.x;
+                tp.plan_y = tp.y;
                 significant_shift = true;
             }
         } else if (pole_map_.size() < 24) {
-            pole_map_.push_back(TrackedPole{px_o, py_o, 1, sim_time_s});
+            pole_map_.push_back(TrackedPole{px_o, py_o, px_o, py_o, 1, sim_time_s});
         }
     }
     return significant_shift;
@@ -272,6 +280,10 @@ bool PoleSlalomSkillFSM::reconstruct_l_array_and_circles(const LegOdomState& odo
         const Eigen::Vector2d p_up_pred = p0_cur - pitch * u_long_cur;
         for (const auto& pt : conf) {
             if ((pt - p_up_pred).norm() < 0.24) {
+                // A newly discovered upstream slot invalidates progress on the old indexing.
+                circle_a_reached_ = false;
+                next_pole_ = 0;
+                have_previous_ = false;
                 for (int k = 0; k < 4; ++k) {
                     const Eigen::Vector2d pk = pt + static_cast<double>(k) * pitch * u_long_cur;
                     est_poles_odom_[static_cast<std::size_t>(k)] = {pk.x(), pk.y()};
@@ -306,9 +318,14 @@ bool PoleSlalomSkillFSM::reconstruct_l_array_and_circles(const LegOdomState& odo
         }
     }
 
-    // Update each pole slot P0..P5 from matching confirmed poles
+    // Update each pole slot P0..P5 from matching confirmed poles.
+    // Once Circle C is reached, freeze P0..P3 and Circle A/C while continuing
+    // to refine P4, P5, short-arm heading and Circle B from head-on observations.
+    const int k_start = circle_c_reached_ ? 4 : 0;
+    bool snapped_p4 = false;
+    bool snapped_p5 = false;
     const Eigen::Vector2d u_short(std::cos(short_arm_yaw_odom_), std::sin(short_arm_yaw_odom_));
-    for (int k = 0; k < 6; ++k) {
+    for (int k = k_start; k < 6; ++k) {
         const Eigen::Vector2d pred(est_poles_odom_[static_cast<std::size_t>(k)][0],
                                    est_poles_odom_[static_cast<std::size_t>(k)][1]);
         double best_d = 0.26;
@@ -327,23 +344,120 @@ bool PoleSlalomSkillFSM::reconstruct_l_array_and_circles(const LegOdomState& odo
                 const Eigen::Vector2d p3_new(est_poles_odom_[3][0], est_poles_odom_[3][1]);
                 est_poles_odom_[4] = {p3_new.x() + pitch * u_short.x(), p3_new.y() + pitch * u_short.y()};
                 est_poles_odom_[5] = {p3_new.x() + 2.0 * pitch * u_short.x(), p3_new.y() + 2.0 * pitch * u_short.y()};
+            } else if (k == 4) {
+                snapped_p4 = true;
+            } else if (k == 5) {
+                snapped_p5 = true;
             }
         }
     }
+    if (snapped_p4 && snapped_p5) {
+        const Eigen::Vector2d d45(
+            est_poles_odom_[5][0] - est_poles_odom_[4][0],
+            est_poles_odom_[5][1] - est_poles_odom_[4][1]);
+        if (d45.norm() >= pitch_lo && d45.norm() <= pitch_hi) {
+            short_arm_yaw_odom_ = std::atan2(d45.y(), d45.x());
+        }
+    } else if (snapped_p4 && !snapped_p5) {
+        const Eigen::Vector2d u_s_cur(std::cos(short_arm_yaw_odom_), std::sin(short_arm_yaw_odom_));
+        est_poles_odom_[5] = {
+            est_poles_odom_[4][0] + pitch * u_s_cur.x(),
+            est_poles_odom_[4][1] + pitch * u_s_cur.y(),
+        };
+    }
 
     // Recompute required circles A, C, B in odom
+    const Eigen::Vector2d u_short_fin(std::cos(short_arm_yaw_odom_), std::sin(short_arm_yaw_odom_));
     const Eigen::Vector2d p0(est_poles_odom_[0][0], est_poles_odom_[0][1]);
     const Eigen::Vector2d p3(est_poles_odom_[3][0], est_poles_odom_[3][1]);
     const Eigen::Vector2d p5(est_poles_odom_[5][0], est_poles_odom_[5][1]);
     const double off = cfg_.required_circle_offset_m;
-    const Eigen::Vector2d ca = p0 - off * u_long;
-    const Eigen::Vector2d cb = p5 + off * u_short;
-    const Eigen::Vector2d diag_out = (u_long - u_short).normalized();
-    const Eigen::Vector2d cc = p3 + off * diag_out;
-
-    circle_a_odom_ = {ca.x(), ca.y()};
-    circle_c_odom_ = {cc.x(), cc.y()};
+    if (!circle_c_reached_) {
+        const Eigen::Vector2d ca = p0 - off * u_long;
+        const Eigen::Vector2d diag_out = (u_long - u_short_fin).normalized();
+        const Eigen::Vector2d cc = p3 + off * diag_out;
+        circle_a_odom_ = {ca.x(), ca.y()};
+        circle_c_odom_ = {cc.x(), cc.y()};
+    }
+    const Eigen::Vector2d cb = p5 + off * u_short_fin;
     circle_b_odom_ = {cb.x(), cb.y()};
+    return true;
+}
+
+// Evaluate both samples against the same current post estimate so a map
+// refinement alone cannot generate a crossing. The corner uses the bisector.
+bool PoleSlalomSkillFSM::track_passages(double x, double y) noexcept {
+    const Eigen::Vector2d now(x, y);
+    const Eigen::Vector2d prev(previous_xy_[0], previous_xy_[1]);
+    previous_xy_ = {x, y};
+    auto near = [&](const std::array<double, 2>& point, double extra) {
+        return std::hypot(x - point[0], y - point[1]) <= cfg_.required_circle_hit_tol_m + extra;
+    };
+    if (next_pole_ == 0 && near(circle_a_odom_, 0.0)) {
+        circle_a_reached_ = true;
+    }
+    if (next_pole_ == 3 && circle_a_reached_ && near(circle_c_odom_, 0.08)) {
+        circle_c_reached_ = true;
+    }
+
+    if (have_previous_ && next_pole_ < 6) {
+        const auto& pole = est_poles_odom_[static_cast<std::size_t>(next_pole_)];
+        const Eigen::Vector2d p(pole[0], pole[1]);
+        const Eigen::Vector2d u(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
+        const Eigen::Vector2d v(std::cos(short_arm_yaw_odom_), std::sin(short_arm_yaw_odom_));
+        Eigen::Vector2d tangent = (next_pole_ < 3) ? u : v;
+        if (next_pole_ == 3) {
+            tangent = (u + v).normalized();
+        }
+        const double a = (prev - p).dot(tangent);
+        const double b = (now - p).dot(tangent);
+        if (a < 0.0 && b >= 0.0) {
+            if (!circle_a_reached_ || (next_pole_ >= 3 && !circle_c_reached_)) {
+                return false;
+            }
+            const Eigen::Vector2d crossing = prev - p - (a / (b - a)) * (now - prev);
+            const double side = tangent.x() * crossing.y() - tangent.y() * crossing.x();
+            const int sign = active_turn_sign_ * (next_pole_ < 3 ? cfg_.first_weave_sign : 1);
+            if (side * sign * ((next_pole_ % 2) ? -1 : 1) <= 0.05) {
+                return false;
+            }
+            ++next_pole_;
+        }
+    }
+    have_previous_ = true;
+    if (next_pole_ == 6 && near(circle_b_odom_, 0.0)) {
+        circle_b_reached_ = true;
+    }
+    return true;
+}
+
+bool PoleSlalomSkillFSM::build_entry_to_a_path(const LegOdomState& odom) noexcept {
+    const Eigen::Vector2d r_pos(odom.pos_odom[0], odom.pos_odom[1]);
+    const Eigen::Vector2d ca(circle_a_odom_[0], circle_a_odom_[1]);
+    const Eigen::Vector2d u_long(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
+    if ((ca - r_pos).norm() < 0.04) {
+        return false;
+    }
+    // Aim slightly past Circle A along the long-arm axis so the tracker does not
+    // brake to a crawl before reaching A; we switch to the slalom spline as soon
+    // as the robot passes within 0.09 m of Circle A's centre.
+    const Eigen::Vector2d target = ca + 0.22 * u_long;
+    Path2D seg{};
+    if (generate_straight_path(
+            r_pos, target, cfg_.path_ds_m, seg, true, long_arm_yaw_odom_, long_arm_yaw_odom_) != Status::kOk) {
+        return false;
+    }
+    active_path_ = std::move(seg);
+    has_active_path_ = true;
+    ++plan_version_;
+    PathTrackerConfig tcfg = cfg_.tracker;
+    tcfg.cruise_speed_m_s = std::max(cfg_.slalom_cruise_speed_m_s, 0.50);
+    tcfg.decel_m_s2 = std::max(tcfg.decel_m_s2, 0.85);
+    tcfg.min_confidence = cfg_.min_odom_confidence;
+    tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, 4.0);
+    tcfg.goal_pos_tol_m = 0.08;
+    tracker_.configure(tcfg);
+    tracker_.set_path(active_path_);
     return true;
 }
 
@@ -355,7 +469,7 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     const Eigen::Vector2d u_short(std::cos(short_arm_yaw_odom_), std::sin(short_arm_yaw_odom_));
     const Eigen::Vector2d n_short(-u_short.y(), u_short.x());
 
-    const double w = cfg_.slalom_lateral_offset_m;
+    const double w = std::max(cfg_.slalom_lateral_offset_m, 0.42);
     // Choose initial weave sign so P2->P3 transitions smoothly outside corner P3 through Circle C!
     const double s_long = static_cast<double>(active_turn_sign_ * cfg_.first_weave_sign);
     const double s_short = static_cast<double>(active_turn_sign_);
@@ -370,12 +484,15 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     const Eigen::Vector2d ca(circle_a_odom_[0], circle_a_odom_[1]);
     const Eigen::Vector2d cc(circle_c_odom_[0], circle_c_odom_[1]);
     const Eigen::Vector2d cb(circle_b_odom_[0], circle_b_odom_[1]);
+    // Anchor the short-arm gap midpoints to the freshly observed short-arm posts (P4, P5)
+    // so accumulated long-arm odom drift along u_short does not pull wp8/wp10 backward.
+    const Eigen::Vector2d p3_short = p4 - cfg_.pole_pitch_m * u_short;
 
     // Smooth Catmull-Rom control waypoints:
-    // Start -> Circle A -> weave P0, P1, P2 -> outside corner P3 through Circle C -> weave P4, P5 -> Circle B
+    // Circle A -> weave P0, P1, P2 -> outside corner P3 through Circle C -> weave P4, P5 -> Circle B
     std::vector<Eigen::Vector2d> wps;
-    wps.reserve(32);
-    if (!preserve_progress && (r_pos - ca).norm() > 0.12) {
+    wps.reserve(48);
+    if (!preserve_progress && !circle_a_reached_ && (r_pos - ca).norm() > 0.12) {
         wps.push_back(r_pos);
     }
     wps.push_back(ca);
@@ -383,54 +500,62 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     const Eigen::Vector2d wp2 = 0.5 * (p0 + p1);
     const Eigen::Vector2d wp3 = p1 - s_long * w * n_long;
     const Eigen::Vector2d wp4 = 0.5 * (p1 + p2);
-    const Eigen::Vector2d wp5 = p2 + s_long * w * n_long;
+    const Eigen::Vector2d wp5 = p2 + s_long * (w + 0.025) * n_long;
     const Eigen::Vector2d wp6 = 0.5 * (p2 + p3);
     // Corner wrap outside P3 passing right over Circle C
-    const Eigen::Vector2d wp_c_in = p3 - s_long * (w + 0.04) * n_long;
-    const Eigen::Vector2d wp_c_out = p3 + (w + 0.04) * u_long;
-    const Eigen::Vector2d wp8 = 0.5 * (p3 + p4);
+    const Eigen::Vector2d wp_c_in = p3 - s_long * (w + 0.05) * n_long;
+    const Eigen::Vector2d wp_c_out = p3 + (w + 0.065) * u_long;
+    const Eigen::Vector2d wp8 = 0.5 * (p3_short + p4);
     const Eigen::Vector2d wp9 = p4 + s_short * w * n_short;
     const Eigen::Vector2d wp10 = 0.5 * (p4 + p5);
     const Eigen::Vector2d wp11 = p5 - s_short * w * n_short;
 
-    // Preserve clearance for the swept foot envelope on both sides of each post.
-    // Defer the lateral switch to the middle of the gap so the trailing
-    // shank clears the current post before the leading foot crosses over.
-    const double along = cfg_.pole_pitch_m * 0.36;
-    constexpr double kShoulderFraction = 0.82;
+    // Asymmetric shoulders + forward-biased transverse lane change balanced between
+    // front-foot clearance before P_{k+1} and rear-shank clearance past P_k.
+    const double along_in = cfg_.pole_pitch_m * 0.34;
+    const double along_out = cfg_.pole_pitch_m * 0.41;
+    constexpr double kShoulderFraction = 0.88;
     auto weave = [&](const Eigen::Vector2d& pole, const Eigen::Vector2d& peak,
-                     const Eigen::Vector2d& tangent) {
+                     const Eigen::Vector2d& tangent, bool include_entry) {
         const Eigen::Vector2d shoulder = pole + kShoulderFraction * (peak - pole);
-        wps.push_back(shoulder - along * tangent);
+        if (include_entry) {
+            wps.push_back(shoulder - along_in * tangent);
+        }
         wps.push_back(peak);
-        wps.push_back(shoulder + along * tangent);
+        wps.push_back(shoulder + along_out * tangent);
     };
-    weave(p0, wp1, u_long);
-    wps.push_back(wp2);
-    weave(p1, wp3, u_long);
-    wps.push_back(wp4);
-    weave(p2, wp5, u_long);
-    wps.push_back(wp6);
-    wps.push_back(p3 - along * u_long - s_long * kShoulderFraction * w * n_long);
+    const double bias = 0.070 * cfg_.pole_pitch_m;
+    const double bias_corner = 0.072 * cfg_.pole_pitch_m;
+    auto switch_side = [&](const Eigen::Vector2d& mid, const Eigen::Vector2d& axis,
+                           const Eigen::Vector2d& outside, double shift) {
+        const Eigen::Vector2d centre = mid + shift * axis;
+        wps.push_back(centre + 0.56 * outside);
+        wps.push_back(centre);
+        wps.push_back(centre - 0.56 * outside);
+    };
+    // Step sideways out of Circle A before advancing past P0
+    wps.push_back(ca + 0.04 * u_long + 0.55 * (wp1 - p0));
+    wps.push_back(p0 - 0.34 * cfg_.pole_pitch_m * u_long + kShoulderFraction * (wp1 - p0));
+    weave(p0, wp1, u_long, false);
+    switch_side(wp2, u_long, wp1 - p0, bias);
+    weave(p1, wp3, u_long, true);
+    switch_side(wp4, u_long, wp3 - p1, bias);
+    weave(p2, wp5, u_long, true);
+    switch_side(wp6, u_long, wp5 - p2, bias);
+    wps.push_back(p3 - along_in * u_long - s_long * kShoulderFraction * (w + 0.01) * n_long);
     wps.push_back(wp_c_in);
     wps.push_back(cc);
     wps.push_back(wp_c_out);
-    wps.push_back(p3 + along * u_short + kShoulderFraction * w * u_long);
-    // Cross the short arm perpendicular to its axis. A diagonal transition
-    // while finishing the turn swings the rear shank into the previous pole.
-    const Eigen::Vector2d cross_offset = 0.45 * w * u_long;
-    wps.push_back(wp8 + cross_offset);
-    wps.push_back(wp8);
-    wps.push_back(wp8 - cross_offset);
-    weave(p4, wp9, u_short);
-    wps.push_back(wp10 - cross_offset);
-    wps.push_back(wp10);
-    wps.push_back(wp10 + cross_offset);
-    weave(p5, wp11, u_short);
-    // Stay outboard until the trailing leg has passed the last post.
-    // Centre the braking window on B with a transverse final approach.
-    const Eigen::Vector2d goal = cb + 0.5 * kExitBrakeWindowM * u_short;
+    wps.push_back(p3_short + along_out * u_short + kShoulderFraction * (w + 0.045) * u_long);
+    // Cross the short arm perpendicular to its axis after clearing P3 and finishing the turn.
+    switch_side(wp8, u_short, (w + 0.045) * u_long, bias_corner);
+    weave(p4, wp9, u_short, true);
+    switch_side(wp10, u_short, wp9 - p4, bias);
+    weave(p5, wp11, u_short, true);
+    // Stay outboard until the trailing leg has passed the last post, then centre tightly on B.
+    const Eigen::Vector2d goal = cb + 0.065 * u_short;
     wps.push_back(goal + kShoulderFraction * (wp11 - p5));
+    wps.push_back(goal + 0.45 * (wp11 - p5));
     wps.push_back(goal);
 
     Path2D spline{};
@@ -486,8 +611,19 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     ++plan_version_;
 
     PathTrackerConfig tcfg = cfg_.tracker;
-    tcfg.cruise_speed_m_s = cfg_.slalom_cruise_speed_m_s;
+    // Keep corner curvature speed conservative (max_lat_accel=0.35 m/s^2) and raise yaw rate
+    // authority (max_wz=0.72 rad/s, max_awz=2.4 rad/s^2) so the 90-deg turn at corner P3 finishes
+    // without rear-leg yaw lag, while faster straight cruise (0.48 m/s) and crisp endpoint decel
+    // (0.90 m/s^2) finish cleanly well inside the 39 s single-stage budget.
+    tcfg.cruise_speed_m_s = std::max(cfg_.slalom_cruise_speed_m_s, 0.48);
+    tcfg.max_lat_accel_m_s2 = std::min(std::max(tcfg.max_lat_accel_m_s2, 0.35), 0.36);
+    tcfg.decel_m_s2 = std::max(tcfg.decel_m_s2, 0.90);
+    tcfg.max_vy_m_s = std::min(tcfg.max_vy_m_s, 0.30);
+    tcfg.max_vy_ff_m_s = std::min(tcfg.max_vy_ff_m_s, 0.29);
+    tcfg.max_wz_rad_s = std::max(tcfg.max_wz_rad_s, 0.72);
+    tcfg.max_awz_rad_s2 = std::max(tcfg.max_awz_rad_s2, 2.40);
     tcfg.min_confidence = cfg_.min_odom_confidence;
+    tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, 4.0);
     tracker_.configure(tcfg);
     tracker_.set_path(active_path_);
     // CRITICAL (Carbon P0): NEVER trim Circle A out of the path before circle_a_reached_ is true!
@@ -534,7 +670,7 @@ bool PoleSlalomSkillFSM::build_search_path(double rx, double ry, double ryaw) no
     has_active_path_ = true;
     ++plan_version_;
     PathTrackerConfig tcfg = cfg_.tracker;
-    tcfg.cruise_speed_m_s = cfg_.search_speed_m_s;
+    tcfg.cruise_speed_m_s = std::max(cfg_.search_speed_m_s, 0.44);
     tcfg.min_confidence = cfg_.min_odom_confidence;
     tracker_.configure(tcfg);
     tracker_.set_path(active_path_);
@@ -621,7 +757,20 @@ Status PoleSlalomSkillFSM::step(
         }
         if (reconstruct_l_array_and_circles(odom_state)) {
             state_ = BridgeFsmState::kCross;
-            build_slalom_spline_path(odom_state, false);
+            const Eigen::Vector2d u_long(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
+            const double dist_a = std::hypot(rx - circle_a_odom_[0], ry - circle_a_odom_[1]);
+            const double along_a =
+                (rx - circle_a_odom_[0]) * u_long.x() + (ry - circle_a_odom_[1]) * u_long.y();
+            if (dist_a <= 0.09) {
+                circle_a_reached_ = true;
+                approaching_a_ = false;
+                build_slalom_spline_path(odom_state, false);
+            } else if (along_a <= 0.12 && build_entry_to_a_path(odom_state)) {
+                approaching_a_ = true;
+            } else {
+                approaching_a_ = false;
+                build_slalom_spline_path(odom_state, false);
+            }
         } else {
             const double moved = std::hypot(rx - search_origin_x_, ry - search_origin_y_);
             if (moved > cfg_.search_max_dist_m) {
@@ -643,23 +792,51 @@ Status PoleSlalomSkillFSM::step(
     }
 
     if (state_ == BridgeFsmState::kCross) {
-        if (pole_updated && !circle_c_reached_) {
+        if (approaching_a_) {
+            if (pole_updated) {
+                if (reconstruct_l_array_and_circles(odom_state)) {
+                    build_entry_to_a_path(odom_state);
+                }
+            }
+            const double dist_a = std::hypot(rx - circle_a_odom_[0], ry - circle_a_odom_[1]);
+            const Eigen::Vector2d u_long_a(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
+            const double along_a =
+                (rx - circle_a_odom_[0]) * u_long_a.x() + (ry - circle_a_odom_[1]) * u_long_a.y();
+            if (dist_a <= 0.09 || (along_a >= 0.02 && dist_a <= 0.14)) {
+                circle_a_reached_ = true;
+                approaching_a_ = false;
+                previous_xy_ = {rx, ry};
+                have_previous_ = true;
+                build_slalom_spline_path(odom_state, false);
+            } else {
+                TrackerOutput tout{};
+                tracker_.track(odom_state, dt, tout, odom_age_s);
+                out.tracker_out = tout;
+                out.vx_cmd = tout.vx_cmd;
+                out.vy_cmd = tout.vy_cmd;
+                out.wz_cmd = tout.wz_cmd;
+                if (tout.reached) {
+                    if (dist_a <= cfg_.required_circle_hit_tol_m) {
+                        circle_a_reached_ = true;
+                    }
+                    approaching_a_ = false;
+                    previous_xy_ = {rx, ry};
+                    have_previous_ = true;
+                    build_slalom_spline_path(odom_state, false);
+                }
+                populate_output(out);
+                return Status::kOk;
+            }
+        }
+
+        if (pole_updated && next_pole_ < 5) {
             if (reconstruct_l_array_and_circles(odom_state)) {
                 build_slalom_spline_path(odom_state, true);
             }
         }
-        // Track required circle visits (A -> C -> B)
-        if (!circle_a_reached_ &&
-            std::hypot(rx - circle_a_odom_[0], ry - circle_a_odom_[1]) <= cfg_.required_circle_hit_tol_m) {
-            circle_a_reached_ = true;
-        }
-        if (!circle_c_reached_ &&
-            std::hypot(rx - circle_c_odom_[0], ry - circle_c_odom_[1]) <= cfg_.required_circle_hit_tol_m + 0.08) {
-            circle_c_reached_ = true;
-        }
-        if (circle_c_reached_ &&
-            std::hypot(rx - circle_b_odom_[0], ry - circle_b_odom_[1]) <= cfg_.required_circle_hit_tol_m) {
-            circle_b_reached_ = true;
+        if (!track_passages(rx, ry)) {
+            enter_hold(BridgeHoldReason::kClearanceMarginInsufficient, out);
+            return Status::kOk;
         }
 
         TrackerOutput tout{};
@@ -669,10 +846,14 @@ Status PoleSlalomSkillFSM::step(
         out.vy_cmd = tout.vy_cmd;
         out.wz_cmd = tout.wz_cmd;
 
-        if (tout.reached || (circle_b_reached_ && tout.dist_to_goal_m <= kExitBrakeWindowM)) {
-            circle_b_reached_ = true;
-            state_ = BridgeFsmState::kVerify;
-            verify_settled_ticks_ = 0;
+        if (tout.reached || (next_pole_ == 6 && circle_b_reached_ && tout.dist_to_goal_m <= 0.06)) {
+            if (next_pole_ == 6 && circle_b_reached_) {
+                state_ = BridgeFsmState::kVerify;
+                verify_settled_ticks_ = 0;
+            } else if (tout.reached) {
+                enter_hold(BridgeHoldReason::kClearanceMarginInsufficient, out);
+                return Status::kOk;
+            }
         }
         populate_output(out);
         return Status::kOk;

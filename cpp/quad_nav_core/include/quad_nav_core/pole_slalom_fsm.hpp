@@ -117,6 +117,8 @@ private:
     struct TrackedPole {
         double x = 0.0;
         double y = 0.0;
+        double plan_x = 0.0;
+        double plan_y = 0.0;
         int32_t votes = 0;
         double last_seen_s = 0.0;
     };
@@ -127,8 +129,10 @@ private:
         const LegOdomState& odom,
         const PoleSlalomDetectionResult& det) noexcept;
     bool reconstruct_l_array_and_circles(const LegOdomState& odom) noexcept;
+    bool build_entry_to_a_path(const LegOdomState& odom) noexcept;
     bool build_slalom_spline_path(const LegOdomState& odom, bool preserve_progress) noexcept;
     bool build_search_path(double rx, double ry, double ryaw) noexcept;
+    bool track_passages(double x, double y) noexcept;
     void populate_output(PoleSlalomFsmOutput& out) const noexcept;
 
     PoleSlalomFsmConfig cfg_{};
@@ -155,6 +159,10 @@ private:
     double long_arm_yaw_odom_ = 0.0;
     double short_arm_yaw_odom_ = 0.0;
 
+    int32_t next_pole_ = 0;
+    bool have_previous_ = false;
+    std::array<double, 2> previous_xy_ = {0.0, 0.0};
+    bool approaching_a_ = false;
     bool circle_a_reached_ = false;
     bool circle_c_reached_ = false;
     bool circle_b_reached_ = false;

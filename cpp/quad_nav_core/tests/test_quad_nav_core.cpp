@@ -1872,8 +1872,8 @@ void test_stage6_detectors_skills_mission_and_abi_v8() {
         check(out.state == BridgeFsmState::kNext && out.skill_completed, "Stage6 level landing verified");
     }
 
-    // A straight rough traversal has a planned run-out beyond the nominal exit.
-    // FK alone can report clearance early when the feet slip on the approach.
+    // A straight rough traversal has a planned run-out beyond the nominal exit,
+    // and requires confirmed paired wall ends (not nominal length alone) to complete.
     {
         RoughPitFsmConfig cfg{};
         RoughPitSkillFSM skill(cfg);
@@ -1898,13 +1898,127 @@ void test_stage6_detectors_skills_mission_and_abi_v8() {
         };
         for (int i = 0; i < cfg.min_lock_votes; ++i) tick(0., true);
         const double edge = det.entrance_bg[0] + cfg.arm1_length_m;
+        // Without paired-wall-end confirmation, settling at nominal run-out must HOLD (not claim clear).
         for (int i = 0; i < 10; ++i) tick(edge + 0.40, false);
         check(out.rear_foot_min_s_past_exit_m >= cfg.rear_foot_clear_margin_m &&
               out.state == BridgeFsmState::kCross && !out.skill_completed,
               "Stage6 straight pit needs the run-out even after FK clearance");
-        for (int i = 0; i < 10; ++i) tick(edge + cfg.exit_clear_extra_m, false);
-        check(out.state == BridgeFsmState::kNext && out.skill_completed,
-              "Stage6 straight pit completed after run-out and settled clearance");
+        for (int i = 0; i < 12; ++i) tick(edge + cfg.exit_clear_extra_m, false);
+        check(out.state == BridgeFsmState::kHold &&
+              out.hold_reason == BridgeHoldReason::kSupportLengthInsufficient &&
+              !out.skill_completed,
+              "Stage6 straight pit refuses to claim clear without observed paired wall ends");
+
+        // Now repeat WITH confirmed paired wall ends: must complete cleanly after clearance.
+        skill.reset();
+        odom.sim_time_s = 0.0;
+        for (int i = 0; i < cfg.min_lock_votes; ++i) tick(0., true);
+        det.paired_wall_ends = true;
+        for (int i = 0; i < cfg.min_lock_votes; ++i) {
+            const double rx = edge - 0.60 + 0.04 * i;
+            det.far_edge_bg = {edge - rx, 0.0};
+            tick(rx, true);
+        }
+        det.paired_wall_ends = false;
+        for (int i = 0; i < 12; ++i) tick(edge + cfg.exit_clear_extra_m, false);
+        check(out.state == BridgeFsmState::kNext && out.skill_completed && out.all_feet_cleared_exit,
+              "Stage6 straight pit completed after confirmed paired wall ends and settled clearance");
+    }
+
+    // RoughPitDetector paired_wall_ends geometry check:
+    // 1) Dual parallel side walls ending together with observed flat floor beyond -> paired_wall_ends = true
+    // 2) Single cropped wall (only left wall visible, right wall continues past FOV) -> paired_wall_ends = false
+    // 3) Diagonal separator inside pit -> paired_wall_ends = false
+    {
+        const auto intr = make_d435i_default_intrinsics(424, 240, 58.0);
+        std::array<double, 16> T_bc{};
+        check(extrinsics_to_T_body_optical(make_d435i_default_extrinsics(), T_bc) == Status::kOk,
+              "Stage6 rough pit T_bc");
+        const std::array<double, 4> q_id = {1.0, 0.0, 0.0, 0.0};
+        const double z_ground = -0.303;
+        std::vector<float> depth;
+        std::vector<uint8_t> mask;
+        RoughPitDetector pit_det;
+        DepthFrameView fv{};
+        fv.intrinsics = intr;
+        fv.T_body_optical = T_bc;
+
+        // Case 1: Dual parallel side walls x in [0.60, 1.80], y = +/- 0.50, height = 0.15 m, flat floor beyond 1.80 m
+        const SynthBox wall_l{1.20, +0.50, z_ground + 0.15, 0.60, 0.025, 0.0};
+        const SynthBox wall_r{1.20, -0.50, z_ground + 0.15, 0.60, 0.025, 0.0};
+        render_synthetic_scene(intr, T_bc, z_ground, {wall_l, wall_r}, false, false, depth, mask);
+        fv.sim_time_s = 1.00;
+        fv.step_index = 1;
+        fv.depth_m = depth.data();
+        fv.valid_mask = mask.data();
+        RoughPitDetectionResult r_paired{};
+        check(pit_det.detect(fv, q_id, r_paired) == Status::kOk, "Stage6 paired walls detect ok");
+        check(r_paired.paired_wall_ends && std::abs(r_paired.far_edge_bg[0] - 1.80) < 0.15,
+              "Stage6 dual parallel wall ends + flat floor beyond confirms exit line");
+
+        // Case 2: Asymmetric / single cropped wall (left ends at 1.40, right continues to 2.80)
+        const SynthBox wall_l_short{1.00, +0.50, z_ground + 0.15, 0.40, 0.025, 0.0};
+        const SynthBox wall_r_long{1.70, -0.50, z_ground + 0.15, 1.10, 0.025, 0.0};
+        render_synthetic_scene(intr, T_bc, z_ground, {wall_l_short, wall_r_long}, false, false, depth, mask);
+        fv.sim_time_s = 1.04;
+        fv.step_index = 2;
+        fv.depth_m = depth.data();
+        fv.valid_mask = mask.data();
+        RoughPitDetectionResult r_asym{};
+        check(pit_det.detect(fv, q_id, r_asym) == Status::kOk, "Stage6 asymmetric walls detect ok");
+        check(!r_asym.paired_wall_ends, "Stage6 cropped/asymmetric single wall end must NOT claim exit");
+
+        // Case 3: Perpendicular end-wall / L-pit separator blocking floor beyond walls
+        const SynthBox wall_end{1.82, 0.0, z_ground + 0.15, 0.025, 0.52, 0.0};
+        render_synthetic_scene(intr, T_bc, z_ground, {wall_l, wall_r, wall_end}, false, false, depth, mask);
+        fv.sim_time_s = 1.08;
+        fv.step_index = 3;
+        fv.depth_m = depth.data();
+        fv.valid_mask = mask.data();
+        RoughPitDetectionResult r_blocked{};
+        check(pit_det.detect(fv, q_id, r_blocked) == Status::kOk, "Stage6 blocked end-wall detect ok");
+        check(!r_blocked.paired_wall_ends, "Stage6 perpendicular blocking end wall must NOT claim exit");
+    }
+
+    // PoleSlalomSkillFSM strict ordered alternating passage enforcement:
+    // Crossing P0 on the WRONG side must trigger HOLD immediately instead of claiming completion.
+    {
+        PoleSlalomFsmConfig pcfg{};
+        PoleSlalomSkillFSM pskill(pcfg);
+        LegOdomState odom{};
+        odom.initialized = true;
+        odom.health = LegOdomHealth::kHealthy;
+        odom.active_stance_legs = 4;
+        odom.confidence = 0.95;
+        odom.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
+        const std::array<double, 12> stand = {
+            0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44};
+        PoleSlalomDetectionResult pdet{};
+        pdet.verdict = EvidenceStatus::kPass;
+        pdet.num_poles = 2;
+        pdet.poles[0].valid = true;
+        pdet.poles[0].center_bg = {1.0, 0.0};
+        pdet.poles[1].valid = true;
+        pdet.poles[1].center_bg = {1.9, 0.0};
+        PoleSlalomFsmOutput pout{};
+        // Lock L-array with P0 at x=1.0, P1 at x=1.9 (Circle A at x=0.55)
+        for (int k = 0; k < 2; ++k) {
+            odom.sim_time_s = 0.02 * (k + 1);
+            pdet.sim_time_s = odom.sim_time_s;
+            check(pskill.step(odom.sim_time_s, odom, 0.0, stand, &pdet, pout) == Status::kOk,
+                  "Stage6 slalom lock step");
+        }
+        check(pout.state == BridgeFsmState::kCross, "Stage6 slalom locked into CROSS");
+        // Pass through Circle A (0.55, 0.0), then cross P0 (1.0, 0.0) on the WRONG side (y = -0.40 instead of +0.40)
+        odom.sim_time_s = 0.06; odom.pos_odom = {0.55, 0.0, 0.0};
+        check(pskill.step(odom.sim_time_s, odom, 0.0, stand, nullptr, pout) == Status::kOk, "Stage6 reach Circle A");
+        check(pout.circle_a_reached, "Stage6 Circle A reached");
+        odom.sim_time_s = 0.08; odom.pos_odom = {0.95, -0.40, 0.0};
+        check(pskill.step(odom.sim_time_s, odom, 0.0, stand, nullptr, pout) == Status::kOk, "Stage6 approach wrong side");
+        odom.sim_time_s = 0.10; odom.pos_odom = {1.05, -0.40, 0.0};
+        check(pskill.step(odom.sim_time_s, odom, 0.0, stand, nullptr, pout) == Status::kOk, "Stage6 cross wrong side");
+        check(pout.state == BridgeFsmState::kHold && !pout.skill_completed,
+              "Stage6 crossing P0 on wrong side triggers HOLD");
     }
 
     // 2. MissionManager airborne e-stop & multi-stage config validation
@@ -2055,7 +2169,22 @@ void test_stage6_detectors_skills_mission_and_abi_v8() {
         check(qnc_mission_manager_set_action_feedback(mmgr, &afb) ==
                   static_cast<int32_t>(Status::kOk),
               "ABI v8 action feedback ok");
-        // Verify airborne does NOT trigger SAFETY_HOLD when suppress_airborne_estop is active
+        // A normal bridge has no jump request, even if a sender claims flight.
+        ActionRequest ready{};
+        ready.valid = ready.trigger_ready = true;
+        ready.action_gate = ActionGateLabel::kActionJump;
+        ActionFeedback flying{};
+        flying.active = flying.suppress_airborne_estop = true;
+        auto permitted = [&] { return executing_jump(MissionState::kCapabilityHold, 0, ready, flying); };
+        check(permitted(), "ready active jump owns flight");
+        check(!executing_jump(MissionState::kRunningStage, 0, ready, flying) &&
+              !executing_jump(MissionState::kCapabilityHold, 1, ready, flying),
+              "wrong stage or state cannot authorize flight");
+        flying.completed = true;
+        check(!permitted(), "terminal feedback revokes flight");
+        flying.completed = false;
+        ready.action_gate = ActionGateLabel::kHoldUnknown;
+        check(!permitted(), "non-jump action cannot authorize flight");
         qnc_leg_odom_state_t o_air = ost;
         o_air.health = static_cast<int32_t>(LegOdomHealth::kAirborne);
         o_air.confidence = 0.0;
@@ -2064,8 +2193,9 @@ void test_stage6_detectors_skills_mission_and_abi_v8() {
                       mmgr, 0.04 + 0.02 * k, &o_air, 0.0, q12, 0, 0.0, 0, nullptr, nullptr, 0, 0,
                       nullptr, nullptr, nullptr, &mout) == static_cast<int32_t>(Status::kOk),
                   "ABI v8 airborne step with suppress_airborne_estop ok");
-            check(mout.mission_state != static_cast<int32_t>(MissionState::kSafetyHold),
-                  "ABI v8 suppress_airborne_estop prevents SAFETY_HOLD during jump");
+            check((mout.mission_state == static_cast<int32_t>(MissionState::kSafetyHold)) == (k >= 7) &&
+                  mout.vx_cmd == 0.0 && mout.vy_cmd == 0.0 && mout.wz_cmd == 0.0,
+                  "unsolicited suppression still stops and latches after eight samples");
         }
         for (uint32_t bad_sz : {0U, 1U}) {
             std::vector<qnc_path_point_2d_t> m_pts(256);

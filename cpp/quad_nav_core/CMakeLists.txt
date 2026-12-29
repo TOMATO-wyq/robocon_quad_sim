@@ -51,6 +51,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 if(QUAD_NAV_CORE_BUILD_C_API)
+    # Standalone evaluator. Neither the controller nor ROS links this library.
+    add_library(quad_nav_pole_disk SHARED tests/pole_disk.cpp)
+    target_compile_features(quad_nav_pole_disk PRIVATE cxx_std_17)
     add_library(quad_nav_core_c SHARED
         src/c_api.cpp
     )

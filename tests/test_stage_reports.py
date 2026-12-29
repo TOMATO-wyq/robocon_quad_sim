@@ -93,8 +93,10 @@ def test_stage6_slalom_replay_checks_all_six_poles_and_required_circles(trial_id
     trial, = _run_single_stage_chunk(("l_piles_slalom", [trial_id], 202706))
     assert trial["passed"] and trial["exit_reached"] and not trial["fell"]
     assert all(trial["circle_dists_m"][k] <= .35 for k in ("A", "C", "B"))
-    assert trial["pole_replay"] == {
-        "physics_steps": trial["steps"] * 4,
-        "contact_steps": 0,
-        "hit_poles": [],
-    }
+    pr = trial["pole_replay"]
+    assert pr["physics_steps"] == trial["steps"] * 4
+    assert pr["contact_steps"] == 0 and pr["hit_poles"] == []
+    assert pr["projection_clear"] is True
+    assert pr["mesh_above_post_centre_steps"] == [0] * 6
+    assert pr["passages"]["alternating"] is True and pr["passages"]["ordered"] is True
+    assert pr["passages"]["centre_in_150mm"] == [True, True, True]

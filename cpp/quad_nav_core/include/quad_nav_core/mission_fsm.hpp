@@ -98,6 +98,14 @@ struct ActionFeedback {
     bool suppress_airborne_estop = false;
 };
 
+// Only the controller holding this stage's ready jump may own flight.
+inline bool executing_jump(MissionState state, int stage, const ActionRequest& r,
+                           const ActionFeedback& f) noexcept {
+    return state == MissionState::kCapabilityHold && r.valid && r.trigger_ready &&
+           r.stage_index == stage && r.action_gate == ActionGateLabel::kActionJump &&
+           f.active && f.suppress_airborne_estop && !f.completed && !f.failed;
+}
+
 struct MissionCourseConfig {
     int32_t num_stages = 0;
     std::array<MissionStageSpec, kMaxMissionStages> stages{};

@@ -116,6 +116,11 @@ private:
     Path2D active_path_{};
     int32_t low_conf_ticks_ = 0;
     int32_t verify_settled_ticks_ = 0;
+    int32_t edge_votes_ = 0;
+    double edge_stamp_ = -1.0;
+    double candidate_edge_ = 0.0;
+    double measured_edge_ = 0.0;
+    bool confirmed_edge_ = false;
     double last_rear_foot_past_exit_ = -10.0;
 };
 
