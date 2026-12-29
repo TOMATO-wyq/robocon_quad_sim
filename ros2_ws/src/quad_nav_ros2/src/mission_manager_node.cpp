@@ -419,6 +419,7 @@ void MissionManagerNode::on_joint_states(const sensor_msgs::msg::JointState::Sha
     if (!parse_valid_stamp_ns(msg->header.stamp, stamp_ns)) {
         return;
     }
+    if (pairs_.joint_too_old(stamp_ns)) return;
     if (has_joints_ && stamp_ns <= last_joint_stamp_ns_) {
         return;
     }
@@ -492,7 +493,12 @@ void MissionManagerNode::on_timer() {
     const auto now_steady = std::chrono::steady_clock::now();
     const double odom_age_s = std::chrono::duration<double>(now_steady - last_odom_rx_steady_).count();
     const double joint_age_s = std::chrono::duration<double>(now_steady - last_joint_rx_steady_).count();
-    if (joint_age_s > joint_timeout_sec_) {
+    // Also guard the cached-command return below. AIRBORNE must still
+    // reach the emergency monitor even when no new joints are available;
+    // the final health gate always prohibits a command in that state.
+    const bool airborne = latest_odom_.health == quad_nav_core::LegOdomHealth::kAirborne;
+    if (joint_age_s > joint_timeout_sec_ ||
+        (!airborne && !pairs_.joint_matches(last_joint_stamp_ns_))) {
         publish_cmd(0.0, 0.0, 0.0);
         return;
     }

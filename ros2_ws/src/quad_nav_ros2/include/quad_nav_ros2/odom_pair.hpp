@@ -97,6 +97,15 @@ public:
     double stop_confidence() const { return stop_confidence_; }
     Clock::time_point received() const { return current_.first_rx; }
     bool skewed() const { return newest() - committed_ns_ > kMaxSkewNs; }
+    // FK must be contemporaneous with the pair. The wall watchdog alone
+    // cannot tell a fresh joint state from a freshly delivered stale one.
+    bool joint_too_old(int64_t ns) const {
+        return committed_ns_ && ns < committed_ns_ - kMaxSkewNs;
+    }
+    bool joint_matches(int64_t ns) const {
+        return committed_ns_ && ns >= valid_since_ns_ &&
+               std::abs(ns - committed_ns_) <= kMaxSkewNs;
+    }
     bool valid_capture(int64_t ns) const {
         // A depth between the fault and the first good pair would still interpolate
         // against pre-fault state. Do not allow it even after more pairs arrive.

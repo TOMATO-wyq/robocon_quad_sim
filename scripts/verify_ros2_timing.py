@@ -192,6 +192,9 @@ def downstream(exe):
         invalid.child_frame_id = "base_link"
         n.odom_pub.publish(invalid)
         spin(n, 0.025)
+        # The previous complete pair is over 100 ms old by now. Supply
+        # a joint sample from the recovery epoch, not the old 1.02 sample.
+        n.publish_joints(1.04)
         n.publish_odom(1.04, 0., 0., 0.)
         spin(n, 0.04)
         assert not _is_zero_cmd(n.cmds[-1]), "empty frame blocked subsequent valid pair"
@@ -242,6 +245,61 @@ def downstream(exe):
         assert n.cmds and all(map(_is_zero_cmd, n.cmds)), "old odom restarted motion"
 
 
+def joint_timeout(exe):
+    mission = exe == "mission_manager_node"
+    probe = Stage6Verifier if mission else Stage5LoopbackVerifier
+    args = ["--ros-args", "-p", "course_stages:=['narrow_bridge']"] if mission else []
+    with running(exe, probe("joint_gap"), *args) as n:
+        def pair(t):
+            n.publish_imu(t)
+            n.publish_odom_status(t)
+            n.publish_odom(t, 0., 0., 0.)
+            spin(n, .021)
+
+        # Joint stamps may trail by two 50 Hz ticks in steady operation.
+        for i in range(28):
+            t = 1. + i*.02
+            if i < 5 or 7 <= i < 9:
+                n.publish_joints(t)
+            pair(t)
+            if i in (6, 8):
+                assert not _is_zero_cmd(n.cmds[-1]), ("not moving before timeout", exe)
+        assert all(map(_is_zero_cmd, n.cmds[-3:])), (exe, "joint watchdog")
+        n.cmds.clear()
+        n.publish_joints(1.18)
+        spin(n, .040)
+        for i in range(28, 32):
+            pair(1. + i*.02)
+        assert n.cmds, exe
+        single = max(abs(m.twist.linear.x) for m in n.cmds)
+        single_safe = all(map(_is_zero_cmd, n.cmds))
+        n.cmds.clear()
+        for i in range(32, 50):
+            t = 1. + i*.02
+            n.publish_joints(t - .44)
+            pair(t)
+        delayed = max(abs(m.twist.linear.x) for m in n.cmds)
+        print(exe, "late once", single, "late stream", delayed)
+        assert single_safe and all(map(_is_zero_cmd, n.cmds)), (exe, "stale joints restarted motion")
+        for i in range(50, 54):
+            t = 1. + i*.02
+            n.publish_joints(t)
+            pair(t)
+        assert not _is_zero_cmd(n.cmds[-1]), (exe, "matched fresh input did not recover")
+        # Fresh pairs alone must stop when joint capture age exceeds 45 ms
+        # even before the 250 ms receive-time watchdog elapses.
+        for i in range(54, 59):
+            pair(1. + i*.02)
+        assert _is_zero_cmd(n.cmds[-1]), (exe, "capture watchdog")
+        # A receive-time interruption also breaks freshness if capture time pauses.
+        spin(n, .29)
+        assert _is_zero_cmd(n.cmds[-1]), (exe, "both streams expired")
+        n.cmds.clear()
+        pair(2.18)
+        pair(2.20)
+        assert n.cmds and all(map(_is_zero_cmd, n.cmds)), (exe, "fresh pair reused stale joint")
+
+
 def main():
     if os.environ.get("ROS_LOCALHOST_ONLY") != "1" or not os.environ.get("ROS_DOMAIN_ID"):
         raise SystemExit("Use a dedicated simulation ROS_DOMAIN_ID and ROS_LOCALHOST_ONLY=1")
@@ -254,6 +312,7 @@ def main():
                     tracker()
                 elif case in ("bridge_fsm_node", "mission_manager_node"):
                     downstream(case)
+                    joint_timeout(case)
                 else:
                     detector(case)
                 print("PASS", case)
