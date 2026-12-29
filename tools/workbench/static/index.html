@@ -130,8 +130,11 @@
             </select>
           </div>
 
-          <!-- 右上悬浮：单画面 / 画中画 / 双视角 -->
+          <!-- 右上悬浮：视觉 Debug 总开关 + 单画面 / 画中画 / 双视角 -->
           <div class="pane-corner corner-tr">
+            <button id="btnVisionDebug" type="button" class="pill-single active" aria-pressed="true" title="一键开关视觉感知 Debug 叠加层（语义着色 / 几何投影 / 2D点云 / 诊断HUD）">
+              <span class="vdbg-dot" aria-hidden="true"></span><span>视觉Debug</span>
+            </button>
             <button id="btnVideoLayout" type="button" class="pill-single" aria-haspopup="menu" aria-expanded="false" title="切换视频区画面组合（不影响左右分栏）">
               <span id="videoLayoutLabel">单画面</span><span class="caret" aria-hidden="true">▾</span>
             </button>
@@ -377,6 +380,27 @@
               </div>
             </div>
 
+            <!-- 视觉感知 Debug 子开关与实时指标 -->
+            <details id="visionDbgDetails" class="diag-collapse mt-12" open>
+              <summary class="diag-summary">
+                <span>视觉感知 Debug</span>
+                <span id="visionDbgStatusTag" class="inline-tag">IDLE</span>
+              </summary>
+              <div class="diag-body">
+                <label class="chk-item">
+                  <input type="checkbox" id="chkVdbgEnabled" checked />
+                  <span>开启视觉 Debug 总叠加（真实深度图与 C++ 检测器）</span>
+                </label>
+                <div class="vdbg-subgrid mt-8">
+                  <label class="chk-item"><input type="checkbox" id="chkVdbgSemantic" checked /><span>语义着色</span></label>
+                  <label class="chk-item"><input type="checkbox" id="chkVdbgGeometry" checked /><span>几何投影</span></label>
+                  <label class="chk-item"><input type="checkbox" id="chkVdbgMapPoints" checked /><span>2D 点云/检测</span></label>
+                  <label class="chk-item"><input type="checkbox" id="chkVdbgHud" checked /><span>诊断 HUD</span></label>
+                </div>
+                <div id="visionDbgMetrics" class="vdbg-metrics tabular mt-8">等待深度帧...</div>
+              </div>
+            </details>
+
             <!-- 故障注入折叠区 -->
             <details id="faultDetails" class="diag-collapse mt-12" open>
               <summary class="diag-summary">
@@ -567,10 +591,13 @@
     <div class="pop-body">
       <label class="chk-item"><input type="checkbox" id="chkShowTraj" checked /><span>显示真值与 odom 轨迹</span></label>
       <label class="chk-item mt-8"><input type="checkbox" id="chkShowFov" checked /><span>显示 D435i 视野扇形 (88.8°)</span></label>
+      <label class="chk-item mt-8"><input type="checkbox" id="chkShowVisionMap" checked /><span>显示视觉点云与检测锁定几何</span></label>
       <div class="legend-full mt-12">
         <div><i class="leg-line leg-gt"></i>青色实线：真值机身轮廓 + 朝向 + 四足(绿) + 后弯小腿(黄)</div>
         <div><i class="leg-line leg-odom"></i>琥珀虚线：leg_odom 估计位姿 + 漂移连线</div>
         <div><i class="leg-line leg-plan"></i>草绿点线：当前规划路径</div>
+        <div><i class="leg-dot-obs"></i>橙点 / 绿点：真实深度反投影障碍与地面点云（按 odom 位姿）</div>
+        <div><i class="leg-line leg-vdet"></i>亮青虚框：C++ 检测器实时锁定的障碍几何</div>
         <div><i class="leg-wedge"></i>半透明扇形：D435i 视锥（盲区/丢帧时显示斜纹与文字）</div>
       </div>
     </div>

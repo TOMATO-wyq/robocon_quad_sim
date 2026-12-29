@@ -70,6 +70,7 @@ from .params import (
     default_params,
     load_default_course_stages,
 )
+from .vision_debug import VisionDebugProcessor
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_POLICY_ONNX = Path(
@@ -204,6 +205,13 @@ class WorkbenchSimEngine:
         self._ext_renderer: mujoco.Renderer | None = None
         self._bridge_skill: NarrowBridgeSkill | None = None
         self._mission_mgr: CppMissionManager | None = None
+        self._vision_dbg: VisionDebugProcessor | None = None
+        self._last_bridge_track: Any = None
+        self._last_pkt: SensorPacket | None = None
+        self._last_ost: LegOdomState | None = None
+        self._last_odom_map_pose: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._last_active_obstacle_type: ObstacleType | None = None
+        self._last_mission_target_locked: bool = False
 
         self._running: bool = not self._start_paused
         self._speed_scale: float = 1.0
@@ -394,6 +402,9 @@ class WorkbenchSimEngine:
             self._active_views = set(valid) if valid else {"third_person", "d435i_depth"}
         return {"ok": True, "active_views": sorted(self._active_views)}
 
+    def set_vision_debug(self, patch: dict[str, Any]) -> dict[str, Any]:
+        return self._submit("vision_debug", dict(patch or {}))
+
     # ------------------------------------------------------------------
     # Sim thread lifecycle & main loop
     # ------------------------------------------------------------------
@@ -411,6 +422,7 @@ class WorkbenchSimEngine:
         self._odom = CppLegOdomEstimator()
         self._truth = TruthLogger(purpose="evaluation_only")
         self._ext_renderer = mujoco.Renderer(self._runner.model, height=288, width=448)
+        self._vision_dbg = VisionDebugProcessor(DEFAULT_BRIDGE_DET_YAML)
 
         # Index robot & pole geoms once
         m = self._runner.model
@@ -447,6 +459,9 @@ class WorkbenchSimEngine:
         if self._mission_mgr is not None:
             self._mission_mgr.close()
             self._mission_mgr = None
+        if self._vision_dbg is not None:
+            self._vision_dbg.close()
+            self._vision_dbg = None
         if self._ext_renderer is not None:
             self._ext_renderer.close()
             self._ext_renderer = None
@@ -593,7 +608,12 @@ class WorkbenchSimEngine:
                 self._update_course_stages(payload["course_stages"])
             self._mode = mode
             self._manual_cmd = VelocityCmd(0.0, 0.0, 0.0)
+            self._last_bridge_track = None
+            self._last_active_obstacle_type = None
+            self._last_mission_target_locked = False
             self._rebuild_active_controller()
+            self._refresh_vision_debug_on_pause()
+            self._render_all_views(force_all=True)
             self._publish_state()
             return {"ok": True, "mode": self._mode, "course_stages": self._course_stages}
 
@@ -617,7 +637,18 @@ class WorkbenchSimEngine:
             return {"ok": True, "params": self._params.to_dict()}
 
         if op == "fault":
-            return self._apply_fault(payload)
+            res = self._apply_fault(payload)
+            self._refresh_vision_debug_on_pause()
+            return res
+
+        if op == "vision_debug":
+            if self._vision_dbg is not None:
+                self._vision_dbg.config = self._vision_dbg.config.update(payload)
+                self._refresh_vision_debug_on_pause()
+                self._render_all_views(force_all=True)
+                self._publish_state()
+                return {"ok": True, "vision_debug": self._vision_dbg.get_state_dict()}
+            return {"ok": False, "error": "VisionDebugProcessor 未初始化"}
 
         if op == "record":
             act = str(payload.get("action", "")).lower()
@@ -777,9 +808,26 @@ class WorkbenchSimEngine:
         rec = self._truth.record_from_runner(self._runner)
         self._map_origin_xyz = rec.pos_world_m.copy()
         self._map_origin_yaw = float(rec.rpy_rad[2])
+        self._last_bridge_track = None
+        self._last_active_obstacle_type = None
+        self._last_mission_target_locked = False
+        if self._vision_dbg is not None:
+            self._vision_dbg.reset()
 
+        self._last_pkt = pkt
+        self._last_ost = ost
         self._rebuild_active_controller()
         self._record_step_telemetry(pkt, ost, rec, abnormal_contacts=[])
+        self._update_vision_debug_step(
+            pkt=pkt,
+            ost=ost,
+            depth_override=None,
+            drop_active=False,
+            nan_active=False,
+            bridge_det_live=None,
+            bridge_track_live=None,
+        )
+        self._publish_state()
 
     def _build_mission_tracker_overrides(self) -> dict[str, Any]:
         """构造保留各关卡默认 C++ 跟踪器字段、仅覆盖工作台滑块参数的配置字典。"""
@@ -1027,6 +1075,7 @@ class WorkbenchSimEngine:
             depth_override = _make_all_nan_depth_frame(pkt.depth_frame)
 
         # Run autonomous skill / mission manager (strictly whitelist SensorPacket + LegOdomState!)
+        bridge_det_live = None
         if self._mode == "manual":
             self._last_cmd = self._manual_cmd
             self._fsm_state_name = "MANUAL"
@@ -1041,6 +1090,9 @@ class WorkbenchSimEngine:
                 force_drop_vision=drop_active,
             )
             fo = res.fsm_out
+            bridge_det_live = res.detection
+            if res.track is not None and res.track.is_locked:
+                self._last_bridge_track = res.track
             self._last_cmd = fo.cmd
             self._fsm_state_name = fo.state.name
             self._mission_state_name = "COMPLETED" if fo.skill_completed else "RUNNING_BRIDGE"
@@ -1070,6 +1122,8 @@ class WorkbenchSimEngine:
             self._action_gate_name = mout.action_gate.name
             self._active_stage_index = int(mout.active_stage_index)
             self._completed_stages = int(mout.completed_stages)
+            self._last_active_obstacle_type = mout.active_obstacle_type
+            self._last_mission_target_locked = bool(mout.active_target_locked)
             if self._mode == "full_course":
                 logs = self._mission_mgr.get_stage_logs()
                 statuses = ["bypassed" if s["action"] == "bypass" else "pending" for s in self._course_stages]
@@ -1114,12 +1168,94 @@ class WorkbenchSimEngine:
 
         self._record_step_telemetry(pkt, ost, rec, abnormal_contacts=abnormal)
 
+        # Update real Vision Debug processor on camera frames (or fault/forced render ticks)
+        if self._vision_dbg is not None and (pkt.depth_frame is not None or drop_active or nan_active or render_views):
+            if pkt.depth_frame is not None or drop_active or nan_active:
+                self._last_ost = ost_raw
+                self._update_vision_debug_step(
+                    pkt=pkt,
+                    ost=ost,
+                    depth_override=depth_override,
+                    drop_active=drop_active,
+                    nan_active=nan_active,
+                    bridge_det_live=bridge_det_live,
+                    bridge_track_live=self._last_bridge_track,
+                )
+                self._publish_state()
+
         if render_views or self._rec_writer is not None:
             # Render at ~16 Hz (every 3 steps @ 50Hz)
             if render_views or (cur_step % 3 == 0):
                 self._render_all_views(force_all=(self._rec_writer is not None))
                 if self._rec_writer is not None:
                     self._write_recording_frame()
+
+    def _update_vision_debug_step(
+        self,
+        *,
+        pkt: SensorPacket,
+        ost: LegOdomState,
+        depth_override: DepthFrame | None,
+        drop_active: bool,
+        nan_active: bool,
+        bridge_det_live: Any,
+        bridge_track_live: Any,
+    ) -> None:
+        if self._vision_dbg is None:
+            return
+        self._last_pkt = pkt
+        eff_depth = None if drop_active else (depth_override if depth_override is not None else pkt.depth_frame)
+        self._vision_dbg.process_frame(
+            depth_frame=eff_depth,
+            imu=pkt.imu,
+            odom=ost,
+            odom_map_pose=self._last_odom_map_pose,
+            mode=self._mode,
+            preset_id=self._current_preset_id,
+            fsm_state_name=self._fsm_state_name,
+            drop_active=drop_active,
+            nan_active=nan_active,
+            bridge_det_live=bridge_det_live,
+            bridge_track_live=bridge_track_live,
+            mission_target_locked=self._last_mission_target_locked,
+            active_obstacle_type=self._last_active_obstacle_type,
+        )
+
+    def _refresh_vision_debug_on_pause(self) -> None:
+        if self._vision_dbg is None or self._last_pkt is None or self._last_ost is None or self._runner is None:
+            return
+        cur_step = int(self._runner._control_step_count)
+        nan_active = self._fault_nan_persistent or (cur_step <= self._fault_nan_until_step)
+        drop_active = self._fault_cam_drop_persistent or (cur_step <= self._fault_cam_drop_until_step)
+        # Apply current odom fault offset if active
+        ost_eff = self._apply_odom_fault(self._last_ost)
+        c0 = math.cos(self._map_origin_yaw)
+        s0 = math.sin(self._map_origin_yaw)
+        ox, oy = float(ost_eff.pos_odom[0]), float(ost_eff.pos_odom[1])
+        self._last_odom_map_pose = (
+            float(self._map_origin_xyz[0]) + c0 * ox - s0 * oy,
+            float(self._map_origin_xyz[1]) + s0 * ox + c0 * oy,
+            _wrap_pi(self._map_origin_yaw + _quat_wxyz_to_yaw(ost_eff.quat_odom_body_wxyz)),
+        )
+        # Obtain fresh DepthFrame from last packet (or synthesize NaN if nan_active)
+        df = self._last_pkt.depth_frame
+        if df is not None and nan_active and not drop_active:
+            df = _make_all_nan_depth_frame(df)
+        self._vision_dbg.process_frame(
+            depth_frame=None if drop_active else df,
+            imu=self._last_pkt.imu,
+            odom=ost_eff,
+            odom_map_pose=self._last_odom_map_pose,
+            mode=self._mode,
+            preset_id=self._current_preset_id,
+            fsm_state_name=self._fsm_state_name,
+            drop_active=drop_active,
+            nan_active=nan_active,
+            bridge_det_live=None,
+            bridge_track_live=self._last_bridge_track,
+            mission_target_locked=self._last_mission_target_locked,
+            active_obstacle_type=self._last_active_obstacle_type,
+        )
 
     def _record_step_telemetry(
         self,
@@ -1156,6 +1292,7 @@ class WorkbenchSimEngine:
         odom_map_z = float(self._map_origin_xyz[2]) + oz
         odom_yaw_local = _quat_wxyz_to_yaw(ost.quat_odom_body_wxyz)
         odom_map_yaw = _wrap_pi(self._map_origin_yaw + odom_yaw_local)
+        self._last_odom_map_pose = (odom_map_x, odom_map_y, odom_map_yaw)
 
         gt_x, gt_y, gt_z = float(rec.pos_world_m[0]), float(rec.pos_world_m[1]), float(rec.pos_world_m[2])
         gt_roll, gt_pitch, gt_yaw = float(rec.rpy_rad[0]), float(rec.rpy_rad[1]), float(rec.rpy_rad[2])
@@ -1267,6 +1404,8 @@ class WorkbenchSimEngine:
                 ) if self._rec_writer is not None else 0.0,
                 "last_saved": self._last_saved_video,
             }
+            if self._vision_dbg is not None:
+                base["vision_debug"] = self._vision_dbg.get_state_dict()
             self._state_snapshot = base
             self._state_seq += 1
             self._state_cond.notify_all()
@@ -1326,6 +1465,9 @@ class WorkbenchSimEngine:
         if frame is None:
             frame = self._runner.camera.capture(self._runner.sensor_data, step_index=self._runner._physics_step_count)
 
+        dbg_on = self._vision_dbg is not None and self._vision_dbg.config.enabled
+        dbg_hud = dbg_on and self._vision_dbg.config.hud
+
         rgb = frame.rgb.copy()
         if drop_active:
             rgb = (rgb * 0.25).astype(np.uint8)
@@ -1355,30 +1497,35 @@ class WorkbenchSimEngine:
             far_oor = (~frame.valid_mask) & (~near_blind)
             depth_vis[near_blind] = np.array([190, 30, 140], dtype=np.uint8)
             depth_vis[far_oor] = np.array([42, 22, 58], dtype=np.uint8)
-            nan_pct = float((~frame.valid_mask).mean()) * 100.0
-            cv2.rectangle(depth_vis, (0, depth_vis.shape[0] - 20), (depth_vis.shape[1], depth_vis.shape[0]), (14, 18, 26), -1)
+            if not dbg_hud:
+                nan_pct = float((~frame.valid_mask).mean()) * 100.0
+                cv2.rectangle(depth_vis, (0, depth_vis.shape[0] - 20), (depth_vis.shape[1], depth_vis.shape[0]), (14, 18, 26), -1)
+                cv2.putText(
+                    depth_vis,
+                    f"NaN/OOR:{nan_pct:4.1f}%  [Violet=Far/NaN  Magenta<0.28m]",
+                    (6, depth_vis.shape[0] - 6),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.36,
+                    (216, 180, 254),
+                    1,
+                    cv2.LINE_AA,
+                )
+
+        if dbg_on and self._vision_dbg is not None:
+            rgb = self._vision_dbg.render_overlay(rgb, is_depth=False)
+            depth_vis = self._vision_dbg.render_overlay(depth_vis, is_depth=True)
+        else:
+            cv2.rectangle(rgb, (0, 0), (rgb.shape[1], 20), (14, 18, 26), -1)
             cv2.putText(
-                depth_vis,
-                f"NaN/OOR:{nan_pct:4.1f}%  [Violet=Far/NaN  Magenta<0.28m]",
-                (6, depth_vis.shape[0] - 6),
+                rgb,
+                f"D435i RGB  t={frame.sim_time_s:.2f}s  FOV=88.8deg",
+                (6, 14),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.36,
-                (216, 180, 254),
+                0.40,
+                (226, 232, 240),
                 1,
                 cv2.LINE_AA,
             )
-
-        cv2.rectangle(rgb, (0, 0), (rgb.shape[1], 20), (14, 18, 26), -1)
-        cv2.putText(
-            rgb,
-            f"D435i RGB  t={frame.sim_time_s:.2f}s  FOV=88.8deg",
-            (6, 14),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.40,
-            (226, 232, 240),
-            1,
-            cv2.LINE_AA,
-        )
         return rgb, depth_vis
 
     def _render_all_views(self, *, force_all: bool) -> None:

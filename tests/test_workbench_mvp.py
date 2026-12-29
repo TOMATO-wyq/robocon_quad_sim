@@ -277,3 +277,67 @@ def test_mjpeg_snapshots_and_mp4_recording(workbench_server: WorkbenchServer, tm
     assert ok and frame is not None
     assert frame_count >= 5
     assert width == 960 and height > 500
+
+
+def test_vision_debug_overlay_and_fault_response(workbench_server: WorkbenchServer) -> None:
+    base = workbench_server.url.rstrip("/")
+
+    # 1. Narrow bridge entrance: real C++ bridge detector should lock & populate 2D point cloud + geometry
+    _http_post_json(base + "/api/vision_debug", {"enabled": True, "semantic": True, "geometry": True, "map_points": True, "hud": True})
+    _http_post_json(base + "/api/tp", {"preset_id": "bridge_e2w"})
+    _http_post_json(base + "/api/mode", {"mode": "skill_bridge"})
+    for _ in range(8):
+        _http_post_json(base + "/api/control", {"action": "step"})
+
+    st = json.loads(_http_get(base + "/api/state")[1])
+    vd = st["vision_debug"]
+    assert vd["config"]["enabled"] is True
+    assert vd["detector_name"] == "CppBridgeDetector"
+    assert vd["status"] == "LOCKED"
+    assert 0.20 < vd["valid_ratio"] < 1.0
+    assert vd["valid_ratio"] + vd["nan_ratio"] == pytest.approx(1.0, abs=1e-3)
+    assert vd["obstacle_points"] > 50
+    assert len(vd["map_obs_pts"]) > 10
+    assert any(g["type"] == "bridge" for g in vd["map_geoms"])
+
+    # Toggle Vision Debug OFF vs ON changes rendered D435i depth JPEG genuinely
+    _, jpg_on, _ = _http_get(f"{base}/api/snapshot/d435i_depth.jpg")
+    r_off = _http_post_json(base + "/api/vision_debug", {"enabled": False})
+    assert r_off["vision_debug"]["config"]["enabled"] is False
+    _, jpg_off, _ = _http_get(f"{base}/api/snapshot/d435i_depth.jpg")
+    assert len(jpg_on) > 2000 and len(jpg_off) > 2000
+    assert jpg_on != jpg_off
+    _http_post_json(base + "/api/vision_debug", {"enabled": True})
+
+    # 2. L-piles slalom entrance: real C++ pole detector detects poles & 2D point cloud
+    _http_post_json(base + "/api/tp", {"preset_id": "slalom_entry_a"})
+    _http_post_json(base + "/api/mode", {"mode": "skill_slalom"})
+    for _ in range(8):
+        _http_post_json(base + "/api/control", {"action": "step"})
+    st_sl = json.loads(_http_get(base + "/api/state")[1])
+    vd_sl = st_sl["vision_debug"]
+    assert vd_sl["detector_name"] == "CppPoleSlalomDetector"
+    assert vd_sl["obstacle_points"] > 30
+    assert len(vd_sl["map_obs_pts"]) > 5
+    assert any(g["type"] == "poles" and len(g["poles"]) >= 1 for g in vd_sl["map_geoms"])
+
+    # 3. Inject all-NaN blind zone fault -> must honestly reflect NaN ~ 100% & lose lock (zero fake geometry!)
+    _http_post_json(base + "/api/faults", {"action": "nan_1s"})
+    for _ in range(3):
+        _http_post_json(base + "/api/control", {"action": "step"})
+    st_nan = json.loads(_http_get(base + "/api/state")[1])
+    vd_nan = st_nan["vision_debug"]
+    assert vd_nan["nan_ratio"] > 0.98
+    assert vd_nan["valid_ratio"] < 0.02
+    assert vd_nan["status"] == "REJECTED"
+    assert vd_nan["reject_reason"] == "all_nan_blind_zone"
+    assert len(vd_nan["map_obs_pts"]) == 0
+    assert len(vd_nan["map_geoms"]) == 0
+
+    # Clear fault -> perception recovers cleanly
+    _http_post_json(base + "/api/faults", {"action": "clear_all"})
+    for _ in range(3):
+        _http_post_json(base + "/api/control", {"action": "step"})
+    st_rec = json.loads(_http_get(base + "/api/state")[1])
+    assert st_rec["vision_debug"]["valid_ratio"] > 0.20
+    assert len(st_rec["vision_debug"]["map_obs_pts"]) > 5

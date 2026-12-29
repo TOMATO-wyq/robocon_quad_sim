@@ -1240,6 +1240,7 @@
     renderCourseList(st.course_stages || []);
     syncTuningSliders(st.params || {});
     syncFaultControls(st.faults || {});
+    syncVisionDebugControls(st.vision_debug || null);
     updateCameraOverlays();
 
     if (activePopoverId === "infoPopover" && activeInfoKind) {
@@ -1337,6 +1338,53 @@
     $("faultSummaryCount").textContent = active.length ? `注入 ${active.length}` : "无注入";
     $("faultStatusLine").textContent = active.length ? active.join(" | ") : "当前无注入故障";
     $("faultStatusLine").classList.toggle("is-active", active.length > 0);
+  }
+
+  function syncVisionDebugControls(vd) {
+    if (!vd) return;
+    const cfg = vd.config || { enabled: true, semantic: true, geometry: true, map_points: true, hud: true };
+    const en = Boolean(cfg.enabled);
+    const btn = $("btnVisionDebug");
+    if (btn) {
+      btn.classList.toggle("active", en);
+      btn.setAttribute("aria-pressed", en ? "true" : "false");
+    }
+    if ($("chkVdbgEnabled")) $("chkVdbgEnabled").checked = en;
+    if ($("chkVdbgSemantic")) $("chkVdbgSemantic").checked = Boolean(cfg.semantic);
+    if ($("chkVdbgGeometry")) $("chkVdbgGeometry").checked = Boolean(cfg.geometry);
+    if ($("chkVdbgMapPoints")) $("chkVdbgMapPoints").checked = Boolean(cfg.map_points);
+    if ($("chkVdbgHud")) $("chkVdbgHud").checked = Boolean(cfg.hud);
+    if ($("chkShowVisionMap")) $("chkShowVisionMap").checked = en && Boolean(cfg.map_points);
+
+    const status = vd.status || "IDLE";
+    if ($("visionDbgStatusTag")) $("visionDbgStatusTag").textContent = status;
+    const metEl = $("visionDbgMetrics");
+    if (metEl) {
+      const validPct = ((vd.valid_ratio || 0) * 100).toFixed(1);
+      const nanPct = ((vd.nan_ratio || 0) * 100).toFixed(1);
+      const rmsStr = vd.rms_mm != null ? ` | RMS ${Number(vd.rms_mm).toFixed(1)}mm` : "";
+      const rejStr = vd.reject_reason && vd.reject_reason !== "NONE" && status !== "LOCKED" ? ` | 原因: ${vd.reject_reason}` : "";
+      metEl.textContent =
+        `${vd.detector_name || "NONE"} [${status}] 置信 ${(vd.confidence || 0).toFixed(2)}${rmsStr}\n` +
+        `有效 ${validPct}% | NaN ${nanPct}% | 障碍点 ${vd.obstacle_points || 0} | 耗时 ${(vd.compute_ms || 0).toFixed(1)}ms${rejStr}`;
+    }
+  }
+
+  async function updateVisionDebug(patch) {
+    try {
+      const res = await postJson("/api/vision_debug", patch);
+      if (res && res.vision_debug) {
+        if (liveState) liveState.vision_debug = res.vision_debug;
+        syncVisionDebugControls(res.vision_debug);
+        if (snapshotOnly) {
+          loadStreamImage($("imgPrimary"), primaryView, $("primaryStatusOverlay"));
+          if (videoMode !== "single") loadStreamImage($("imgSecondary"), secondaryView, $("secondaryStatusOverlay"));
+        }
+        drawArena2D();
+      }
+    } catch (e) {
+      showToast(`视觉 Debug 切换失败：${e.message}`);
+    }
   }
 
   // =========================================================================
@@ -1637,6 +1685,16 @@
     $("btnVideoLayout").addEventListener("click", () => {
       openPopover("videoLayoutPopover", $("btnVideoLayout"), { align: "right" });
     });
+    $("btnVisionDebug").addEventListener("click", () => {
+      const curEn = Boolean(liveState && liveState.vision_debug && liveState.vision_debug.config && liveState.vision_debug.config.enabled);
+      updateVisionDebug({ enabled: !curEn });
+    });
+    $("chkVdbgEnabled").addEventListener("change", (ev) => updateVisionDebug({ enabled: ev.target.checked }));
+    $("chkVdbgSemantic").addEventListener("change", (ev) => updateVisionDebug({ semantic: ev.target.checked }));
+    $("chkVdbgGeometry").addEventListener("change", (ev) => updateVisionDebug({ geometry: ev.target.checked }));
+    $("chkVdbgMapPoints").addEventListener("change", (ev) => updateVisionDebug({ map_points: ev.target.checked }));
+    $("chkVdbgHud").addEventListener("change", (ev) => updateVisionDebug({ hud: ev.target.checked }));
+    $("chkShowVisionMap").addEventListener("change", (ev) => updateVisionDebug({ map_points: ev.target.checked }));
     for (const item of $("videoLayoutPopover").querySelectorAll("[data-vmode]")) {
       item.addEventListener("click", () => {
         updateVideoLayoutMode(item.dataset.vmode, { syncBackend: true });
@@ -2283,6 +2341,103 @@
         ctx.restore();
       }
 
+      // Real Vision Debug 2D Point Cloud & C++ Detector Locked Geometry (odom-projected!)
+      const vd = liveState.vision_debug;
+      if (vd && vd.config && vd.config.enabled && vd.config.map_points) {
+        const gPts = vd.map_ground_pts || [];
+        if (gPts.length > 0) {
+          ctx.fillStyle = "rgba(46, 204, 113, 0.45)";
+          for (let i = 0; i < gPts.length; i++) {
+            ctx.fillRect(toX(gPts[i][0]) - 1.2, toY(gPts[i][1]) - 1.2, 2.4, 2.4);
+          }
+        }
+        const oPts = vd.map_obs_pts || [];
+        if (oPts.length > 0) {
+          ctx.fillStyle = "rgba(255, 112, 42, 0.88)";
+          for (let i = 0; i < oPts.length; i++) {
+            ctx.beginPath();
+            ctx.arc(toX(oPts[i][0]), toY(oPts[i][1]), 2.3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        for (const mg of vd.map_geoms || []) {
+          ctx.save();
+          if (mg.type === "bridge") {
+            const col = mg.locked ? "#38E8FF" : "#FACC15";
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 2.0;
+            ctx.setLineDash([5, 3]);
+            ctx.beginPath();
+            ctx.moveTo(toX(mg.left[0][0]), toY(mg.left[0][1]));
+            ctx.lineTo(toX(mg.left[1][0]), toY(mg.left[1][1]));
+            ctx.lineTo(toX(mg.right[1][0]), toY(mg.right[1][1]));
+            ctx.lineTo(toX(mg.right[0][0]), toY(mg.right[0][1]));
+            ctx.closePath();
+            ctx.stroke();
+
+            ctx.strokeStyle = "#84F54C";
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(toX(mg.center[0][0]), toY(mg.center[0][1]));
+            ctx.lineTo(toX(mg.center[1][0]), toY(mg.center[1][1]));
+            ctx.stroke();
+
+            if (mg.entrance) {
+              ctx.setLineDash([]);
+              ctx.fillStyle = col;
+              ctx.beginPath();
+              ctx.arc(toX(mg.entrance[0]), toY(mg.entrance[1]), 4, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.font = "600 11px ui-monospace, monospace";
+              ctx.textAlign = "left";
+              ctx.fillText(mg.label || "Bridge", toX(mg.entrance[0]) + 6, toY(mg.entrance[1]) - 6);
+            }
+          } else if (mg.type === "poles") {
+            for (const pl of mg.poles || []) {
+              const col = pl.is_corner ? "#FACC15" : (pl.locked ? "#38E8FF" : "#FB923C");
+              ctx.strokeStyle = col;
+              ctx.lineWidth = 2.0;
+              ctx.setLineDash([3, 2]);
+              ctx.beginPath();
+              ctx.arc(toX(pl.x), toY(pl.y), Math.max(5.5, toS(pl.r + 0.03)), 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.fillStyle = col;
+              ctx.font = "600 11px ui-monospace, monospace";
+              ctx.textAlign = "center";
+              ctx.fillText(pl.label || "P", toX(pl.x), toY(pl.y) - Math.max(8, toS(pl.r + 0.06)));
+            }
+          } else if (mg.type === "circles") {
+            ctx.strokeStyle = "#F472B6";
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash([3, 3]);
+            for (const ci of mg.circles || []) {
+              ctx.beginPath();
+              ctx.arc(toX(ci.x), toY(ci.y), Math.max(6, toS(ci.r)), 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          } else if (mg.type === "front_axis") {
+            const col = mg.locked ? "#38E8FF" : "#FACC15";
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 2.2;
+            ctx.setLineDash([5, 3]);
+            ctx.beginPath();
+            ctx.moveTo(toX(mg.front[0][0]), toY(mg.front[0][1]));
+            ctx.lineTo(toX(mg.front[1][0]), toY(mg.front[1][1]));
+            ctx.stroke();
+            ctx.strokeStyle = "#84F54C";
+            ctx.beginPath();
+            ctx.moveTo(toX(mg.axis[0][0]), toY(mg.axis[0][1]));
+            ctx.lineTo(toX(mg.axis[1][0]), toY(mg.axis[1][1]));
+            ctx.stroke();
+            ctx.fillStyle = col;
+            ctx.font = "600 11px ui-monospace, monospace";
+            ctx.textAlign = "left";
+            ctx.fillText(mg.label || "", toX(mg.axis[0][0]) + 6, toY(mg.axis[0][1]) - 6);
+          }
+          ctx.restore();
+        }
+      }
+
       // Dual trajectories
       if (cam2d.showTraj) {
         const tOdom = liveState.traj_odom || [];
@@ -2571,6 +2726,7 @@
     setPrimaryView: (v) => setPrimaryView(v),
     swapViews: () => swapPrimarySecondary(),
     setSplit: (r) => setPreferredSplit(r),
+    setVisionDebug: (patch) => updateVisionDebug(patch),
   };
 
   window.addEventListener("DOMContentLoaded", init);

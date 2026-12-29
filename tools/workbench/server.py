@@ -285,6 +285,10 @@ class _WorkbenchRequestHandler(BaseHTTPRequestHandler):
                 res = self.engine.set_active_views([str(v) for v in views])
                 self._send_json(res)
                 return
+            if path == "/api/vision_debug":
+                res = self.engine.set_vision_debug(body)
+                self._send_json(res)
+                return
             if path == "/api/rviz":
                 act = str(body.get("action", "status")).lower()
                 if act == "launch":

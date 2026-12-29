@@ -5,6 +5,7 @@ __all__ = [
     "arena_map",
     "params",
     "rviz_bridge",
+    "vision_debug",
     "sim_engine",
     "server",
 ]
