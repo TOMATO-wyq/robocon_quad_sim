@@ -169,6 +169,41 @@ class Stage4LoopbackVerifier(Node):
         while time.monotonic() - t0 < duration_s:
             rclpy.spin_once(self, timeout_sec=0.005)
 
+    def links(self):
+        counts = {p.topic_name: p.get_subscription_count() for p in
+                  (self.info_pub, self.imu_pub, self.odom_pub, self.odom_status_pub, self.depth_pub)}
+        counts.update({topic: self.count_publishers("/quad_nav/" + topic)
+                       for topic in ("bridge_markers", "bridge_track", "bridge_status")})
+        return counts
+
+    def wait_for_links(self, proc):
+        start = time.monotonic()
+        ready = None
+        while time.monotonic() - start < 6.:
+            assert proc.poll() is None, ("detector exited", proc.returncode)
+            rclpy.spin_once(self, timeout_sec=.01)
+            links = self.links()
+            if not all(links.values()):
+                ready = None
+                continue
+            if ready is None:
+                ready = time.monotonic()
+            elif time.monotonic() - ready >= .1:
+                print("DDS discovery", links, "elapsed", round(time.monotonic()-start, 3))
+                return
+        raise AssertionError(("DDS discovery incomplete", self.links()))
+
+    def expect_status(self, t_cap, before, sent):
+        # Exactly one publication, no retransmissions or skipped test frames.
+        while len(self.statuses) == before and time.monotonic() - sent < .35:
+            rclpy.spin_once(self, timeout_sec=.003)
+        received = self.statuses[before:]
+        assert len(received) == 1 and abs(received[0]["sim_time_s"] - t_cap) < 1e-6, (
+            "exposure not acknowledged", t_cap, "elapsed", time.monotonic() - sent,
+            self.links(), "prior", before, "received", received, "markers", len(self.markers))
+        print("depth", round(t_cap, 3), "votes", received[0]["consistent_votes"],
+              "latency_ms", round((time.monotonic() - sent)*1000., 2))
+
     def publish_camera_info(self, w: int = 424, h: int = 240, *, bad: bool = False) -> None:
         fx, fy, cx, cy = _make_d435i_intrinsics(w, h, 58.0)
         msg = CameraInfo()
@@ -289,35 +324,18 @@ def _terminate_process_group(proc: subprocess.Popen) -> None:
 
 
 def main() -> int:
+    if os.environ.get("ROS_LOCALHOST_ONLY") != "1" or not os.environ.get("ROS_DOMAIN_ID"):
+        raise SystemExit("Use localhost and a dedicated simulation ROS domain")
     rclpy.init()
     node_proc = subprocess.Popen(
         ["ros2", "run", "quad_nav_ros2", "bridge_detector_node"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
     )
     verifier = Stage4LoopbackVerifier()
     try:
         # 1. Wait for bidirectional pub/sub matching
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < 6.0:
-            rclpy.spin_once(verifier, timeout_sec=0.01)
-            if (
-                verifier.info_pub.get_subscription_count() >= 1
-                and verifier.imu_pub.get_subscription_count() >= 1
-                and verifier.odom_pub.get_subscription_count() >= 1
-                and verifier.odom_status_pub.get_subscription_count() >= 1
-                and verifier.depth_pub.get_subscription_count() >= 1
-                and verifier.count_publishers("/quad_nav/bridge_markers") >= 1
-                and verifier.count_publishers("/quad_nav/bridge_track") >= 1
-                and verifier.count_publishers("/quad_nav/bridge_status") >= 1
-            ):
-                break
-        assert verifier.depth_pub.get_subscription_count() >= 1, "depth 订阅未建立"
-        assert verifier.odom_pub.get_subscription_count() >= 1, "odom 订阅未建立"
-        assert verifier.count_publishers("/quad_nav/bridge_markers") >= 1, "markers 发布未建立"
-
+        verifier.wait_for_links(node_proc)
         verifier.publish_camera_info()
         verifier.spin_wait(0.08)
 
@@ -354,10 +372,18 @@ def main() -> int:
             verifier.info_pub.publish(bad_ci)
         verifier.publish_imu(t_sim + 0.02, bad_nan=True)
         verifier.publish_odom(t_sim + 0.02, 0.0, 0.0, 0.0, sec_override=-1)
+        # Do not flood the shared DDS transport with a burst of five
+        # 407 kB payloads. A missing reliable odom half then blocks its
+        # successors until retransmission, outside the watchdog window.
+        verifier.spin_wait(.02)
         verifier.publish_depth(t_sim, d_flat)                                       # duplicate stamp
+        verifier.spin_wait(.04)
         verifier.publish_depth(t_sim - 0.5, d_flat)                                 # regressing stamp
+        verifier.spin_wait(.04)
         verifier.publish_depth(t_sim + 0.02, d_flat, sec_override=0, nsec_override=0)
+        verifier.spin_wait(.04)
         verifier.publish_depth(t_sim + 0.02, d_flat, sec_override=-2)
+        verifier.spin_wait(.04)
         verifier.publish_depth(t_sim + 0.02, d_flat, corrupt_buffer=True)
         verifier.spin_wait(0.06)
         assert node_proc.poll() is None, "非法消息导致 bridge_detector_node 崩溃！"
@@ -374,6 +400,18 @@ def main() -> int:
 
         t_base = t_sim + 0.10
         robot_vx = 0.30
+        # Render outside the live watchdog interval. Each measured exposure
+        # still uses the midpoint between the same two 50 Hz poses.
+        positives = {}
+        for step in range(2, 14, 2):
+            t_cap = t_base + .02 * step - .01
+            rx_cap = robot_vx * (t_cap - t_base)
+            # Bridge center in robot frame B_g (robot yaw == 0)
+            ex_bg = true_ex - rx_cap
+            ey_bg = true_ey
+            cx_bg = ex_bg + 1.50 * math.cos(true_yaw)
+            cy_bg = ey_bg + 1.50 * math.sin(true_yaw)
+            positives[step] = _render_synth_depth([(cx_bg, cy_bg, -0.203, 1.50, 0.20, true_yaw)])
         for step in range(14):
             t_o = t_base + 0.02 * step
             rx = robot_vx * (t_o - t_base)
@@ -384,16 +422,12 @@ def main() -> int:
             # Every 2 odom ticks (25 Hz), capture depth at midpoint t_o - 0.01s
             if step >= 2 and step % 2 == 0:
                 t_cap = t_o - 0.01
-                rx_cap = robot_vx * (t_cap - t_base)
-                # Bridge center in robot frame B_g (robot yaw == 0)
-                ex_bg = true_ex - rx_cap
-                ey_bg = true_ey
-                cx_bg = ex_bg + 1.50 * math.cos(true_yaw)
-                cy_bg = ey_bg + 1.50 * math.sin(true_yaw)
-                d_pos = _render_synth_depth([(cx_bg, cy_bg, -0.203, 1.50, 0.20, true_yaw)])
+                d_pos = positives[step]
                 enc = "16UC1" if (step % 4 == 0) else "32FC1"
+                sent, before = time.monotonic(), len(verifier.statuses)
                 verifier.publish_depth(t_cap, d_pos, encoding=enc, big_endian=(step == 4))
-                verifier.spin_wait(0.04)
+                verifier.expect_status(t_cap, before, sent)
+                verifier.spin_wait(.006)
 
                 # Send duplicate timestamp depth frame -> MUST NOT vote!
                 status_cnt_before = len(verifier.statuses)
@@ -440,6 +474,7 @@ def main() -> int:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
         )
         tf_checker = Node("stage4_tf_tree_checker")
+        tf_listener = None
         try:
             tf_buf = tf2_ros.Buffer(cache_time=Duration(seconds=30.0))
             tf_listener = tf2_ros.TransformListener(tf_buf, tf_checker, spin_thread=False)
@@ -457,14 +492,19 @@ def main() -> int:
                 rclpy.spin_once(tf_checker, timeout_sec=0.01)
                 if (
                     js_pub.get_subscription_count() >= 1
-                    and imu_tf_pub.get_subscription_count() >= 2
+                    and imu_tf_pub.get_subscription_count() >= 3
+                    and tf_checker.count_publishers("/quad_nav/points_base_gravity") >= 1
+                    and tf_checker.count_publishers("/tf") >= 2
                     and info_tf_pub.get_subscription_count() >= 2
                     and depth_tf_pub.get_subscription_count() >= 2
                 ):
                     break
             assert js_pub.get_subscription_count() >= 1, "leg_odom_node /joint_states 订阅未建立"
             assert depth_tf_pub.get_subscription_count() >= 2, "depth_pointcloud_node 深度订阅未建立"
-            for _ in range(10):
+            assert imu_tf_pub.get_subscription_count() >= 3
+            assert tf_checker.count_publishers("/quad_nav/points_base_gravity") >= 1
+            assert tf_checker.count_publishers("/tf") >= 2
+            for _ in range(15):
                 rclpy.spin_once(tf_checker, timeout_sec=0.01)
 
             fx, fy, cx, cy = _make_d435i_intrinsics(424, 240, 58.0)
@@ -510,13 +550,22 @@ def main() -> int:
                 img_m.header.frame_id = "camera_color_optical_frame"
                 img_m.height = 240; img_m.width = 424; img_m.encoding = "32FC1"
                 img_m.is_bigendian = 0; img_m.step = 424 * 4
-                img_m.data = np.ascontiguousarray(d_tf, dtype="<f4").tobytes()
+                img_m.data = array("B", np.ascontiguousarray(d_tf, dtype="<f4").tobytes())
+                # Give both IMU callbacks a chance to run before the depth callback.
+                rclpy.spin_once(tf_checker, timeout_sec=.005)
                 depth_tf_pub.publish(img_m)
 
                 t_step = time.monotonic()
-                while time.monotonic() - t_step < 0.035:
+                while time.monotonic() - t_step < .35:
+                    if len(bg_pcs) == idx + 1 and tf_buf.can_transform(
+                            "odom", "base_gravity", Time(seconds=sec, nanoseconds=nsec)):
+                        break
                     rclpy.spin_once(tf_checker, timeout_sec=0.005)
                     rclpy.spin_once(verifier, timeout_sec=0.002)
+
+                assert len(bg_pcs) == idx + 1, ("missing cloud", idx, len(bg_pcs))
+                assert bg_pcs[-1].header.stamp == img_m.header.stamp
+                verifier.spin_wait(max(0., .035-(time.monotonic()-t_step)))
 
             # Drain remaining messages
             t_drain = time.monotonic()
@@ -537,6 +586,11 @@ def main() -> int:
             assert tf_ok_count == 25, f"odom -> base_gravity TF 变换未达 25/25: {tf_ok_count}"
             assert odom_proc.poll() is None and pc_proc.poll() is None, "联调节点意外退出"
         finally:
+            # Break the listener/subscription cycle while the node and
+            # rclpy context still exist (Humble unregisters in __del__).
+            if tf_listener is not None:
+                tf_listener.unregister()
+                del tf_listener
             tf_checker.destroy_node()
             _terminate_process_group(odom_proc)
             _terminate_process_group(pc_proc)
@@ -548,25 +602,11 @@ def main() -> int:
         _terminate_process_group(node_proc)
         det_proc2 = subprocess.Popen(
             ["ros2", "run", "quad_nav_ros2", "bridge_detector_node"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
             text=True,
             start_new_session=True,
         )
         try:
-            t_w2 = time.monotonic()
-            while time.monotonic() - t_w2 < 6.0:
-                rclpy.spin_once(verifier, timeout_sec=0.01)
-                if (
-                    verifier.info_pub.get_subscription_count() >= 1
-                    and verifier.imu_pub.get_subscription_count() >= 1
-                    and verifier.odom_pub.get_subscription_count() >= 1
-                    and verifier.odom_status_pub.get_subscription_count() >= 1
-                    and verifier.depth_pub.get_subscription_count() >= 1
-                    and verifier.count_publishers("/quad_nav/bridge_status") >= 1
-                ):
-                    break
-            assert verifier.odom_status_pub.get_subscription_count() >= 1, "fresh detector odom_status 订阅未建立"
+            verifier.wait_for_links(det_proc2)
             verifier.statuses.clear()
             verifier.tracks.clear()
             verifier.markers.clear()
@@ -580,8 +620,10 @@ def main() -> int:
                 verifier.publish_imu(t_race)
                 verifier.publish_odom(t_race, 0.0, 0.0, 0.0, with_status=True)
                 verifier.spin_wait(0.01)
+                sent, before = time.monotonic(), len(verifier.statuses)
                 verifier.publish_depth(t_race, d_race)
-                verifier.spin_wait(0.04)
+                verifier.expect_status(t_race, before, sent)
+                verifier.spin_wait(.020)
             assert len(verifier.statuses) == 3, f"前 3 帧状态数异常: {len(verifier.statuses)}"
             assert verifier.statuses[-1]["consistent_votes"] == 3 and not verifier.statuses[-1]["is_locked"], (
                 f"前 3 帧票数异常: {verifier.statuses[-1]}"

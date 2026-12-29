@@ -222,6 +222,31 @@ void MissionManager::set_action_feedback(const ActionFeedback& fb) noexcept {
         fb.suppress_airborne_estop;
 }
 
+void MissionManager::interrupt_observations() noexcept {
+    has_shared_grid_ = false;
+    bridge_det_.reset();
+    bridge_track_.reset();
+    bridge_fsm_.interrupt_observations();
+    pole_det_.reset();
+    ramp_stairs_det_.reset();
+    rough_pit_det_.reset();
+    ext_det_.reset();
+    ext_vote_window_.clear();
+    if (mission_state_ != MissionState::kRunningStage &&
+        mission_state_ != MissionState::kPreStageAlign) return;
+    pole_fsm_.reset();
+    ramp_stairs_fsm_.reset();
+    rough_pit_fsm_.reset();
+    ext_align_tracker_.reset();
+    has_ext_align_path_ = false;
+    if (active_target_locked_ || mission_state_ == MissionState::kPreStageAlign) {
+        active_target_locked_ = false;
+        active_anchor_odom_ = {};
+        MissionOutput stopped{};
+        enter_safety_hold(BridgeHoldReason::kOdomTimeout, MissionFailureAttribution::kOdomDrift, stopped);
+    }
+}
+
 void MissionManager::reset() noexcept {
     mission_state_ = MissionState::kIdle;
     active_skill_state_ = BridgeFsmState::kSearch;

@@ -542,6 +542,15 @@ Status BridgeSkillFSM::configure(const BridgeFsmConfig& cfg) noexcept {
     return Status::kOk;
 }
 
+void BridgeSkillFSM::interrupt_observations() noexcept {
+    // SEARCH has no lock. Keep its origin and distance budget intact.
+    if (state_ == BridgeFsmState::kSearch || state_ == BridgeFsmState::kNext) return;
+    const auto reason = state_ == BridgeFsmState::kHold ? hold_reason_ : BridgeHoldReason::kOdomTimeout;
+    reset();
+    state_ = BridgeFsmState::kHold;
+    hold_reason_ = reason;
+}
+
 void BridgeSkillFSM::reset() noexcept {
     tracker_.reset();
     state_ = BridgeFsmState::kSearch;

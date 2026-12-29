@@ -176,6 +176,8 @@ public:
 
     Status configure(const MissionCourseConfig& cfg) noexcept;
     void reset() noexcept;
+    // Invalidate a broken odometry segment without restarting completed stages.
+    void interrupt_observations() noexcept;
 
     const MissionCourseConfig& config() const noexcept { return cfg_; }
     MissionState mission_state() const noexcept { return mission_state_; }

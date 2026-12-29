@@ -382,17 +382,21 @@ void MissionManagerNode::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
 void MissionManagerNode::on_odom_status(const geometry_msgs::msg::Vector3Stamped::SharedPtr msg) {
     int64_t ns = 0;
     if (msg->header.frame_id != odom_frame_id_ || !parse_valid_stamp_ns(msg->header.stamp, ns)) return;
-    handle_odom_event(pairs_.status(ns, *msg, mgr_.config().min_odom_confidence, odom_timeout_sec_, true));
+    handle_odom_event(pairs_.status(ns, *msg, mgr_.config().min_odom_confidence, std::min(odom_timeout_sec_, 0.10), true));
 }
 
 void MissionManagerNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
     int64_t ns = 0;
     if (msg->header.frame_id != odom_frame_id_ || msg->child_frame_id != base_frame_id_ ||
         !parse_valid_stamp_ns(msg->header.stamp, ns)) return;
-    handle_odom_event(pairs_.odom(ns, *msg, max_pos_var_m2_, odom_timeout_sec_));
+    handle_odom_event(pairs_.odom(ns, *msg, max_pos_var_m2_, std::min(odom_timeout_sec_, 0.10)));
 }
 
 void MissionManagerNode::handle_odom_event(OdomPairBuffer::Event event) {
+    if (event == OdomPairBuffer::Event::kGap || event == OdomPairBuffer::Event::kFault) {
+        mgr_.interrupt_observations();
+        has_odom_ = false;
+    }
     if (event == OdomPairBuffer::Event::kReady) {
         latest_odom_ = pairs_.state();
         last_odom_rx_steady_ = pairs_.received();

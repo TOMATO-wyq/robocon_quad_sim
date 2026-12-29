@@ -185,7 +185,8 @@ void BridgeDetectorNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
 }
 
 void BridgeDetectorNode::handle_odom_event(OdomPairBuffer::Event event) {
-    if (event == OdomPairBuffer::Event::kFault) {
+    if (event == OdomPairBuffer::Event::kGap || event == OdomPairBuffer::Event::kFault) {
+        detector_.reset();
         track_bank_.reset();
         has_odom_ = false;
     } else if (event == OdomPairBuffer::Event::kReady) {

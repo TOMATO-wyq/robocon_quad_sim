@@ -143,7 +143,8 @@ void PathTrackerNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
 }
 
 void PathTrackerNode::handle_odom_event(OdomPairBuffer::Event event) {
-    if (event == OdomPairBuffer::Event::kFault || (has_valid_odom_ && pairs_.skewed())) {
+    if (event == OdomPairBuffer::Event::kGap || event == OdomPairBuffer::Event::kFault ||
+        (has_valid_odom_ && pairs_.skewed())) {
         stop_and_clear_odom();
     } else if (event == OdomPairBuffer::Event::kReady) {
         last_odom_state_ = pairs_.state();

@@ -21,11 +21,12 @@ class OdomPairBuffer {
 public:
     using Clock = std::chrono::steady_clock;
     using Health = quad_nav_core::LegOdomHealth;
-    enum class Event { kWaiting, kFault, kStopStatus, kReady };
+    enum class Event { kWaiting, kGap, kFault, kStopStatus, kReady };
 
     Event status(int64_t ns, const geometry_msgs::msg::Vector3Stamped& msg,
                  double min_confidence, double timeout_s, bool preserve_fsm_health = false) {
-        if (ns <= status_ns_ || ns <= fault_ns_) return Event::kWaiting;
+        const bool gap = expire_before(ns, timeout_s);
+        if (ns <= status_ns_ || ns <= fault_ns_) return gap ? Event::kGap : Event::kWaiting;
         status_ns_ = ns;
         const auto& v = msg.vector;
         if (!valid_code(v.x) || !valid_code(v.z) || !std::isfinite(v.y) || v.y < 0.0 || v.y > 1.0) {
@@ -47,14 +48,16 @@ public:
         sample.state.health = health;
         sample.state.confidence = v.y;
         sample.state.active_stance_legs = static_cast<int>(v.z);
+        if (gap) return Event::kGap;
         if (health != Health::kHealthy && !sample.state.initialized) return Event::kStopStatus;
         return commit(ns, timeout_s);
     }
 
     Event odom(int64_t ns, const nav_msgs::msg::Odometry& msg, double max_var,
                double timeout_s, bool use_max_axis = false) {
+        const bool gap = expire_before(ns, timeout_s);
         if (ns <= odom_ns_ || ns < fault_ns_ || (ns == fault_ns_ && !pending_.count(ns))) {
-            return Event::kWaiting;
+            return gap ? Event::kGap : Event::kWaiting;
         }
         odom_ns_ = ns;
         auto& sample = pending_[ns];
@@ -85,6 +88,7 @@ public:
         state.ang_vel_body = {w.x, w.y, w.z};
         state.pose_cov_6x6 = cov;
         state.twist_cov_6x6 = msg.twist.covariance;
+        if (gap) return Event::kGap;
         return commit(ns, timeout_s);
     }
 
@@ -120,6 +124,17 @@ private:
         return true;
     }
     int64_t newest() const { return std::max(odom_ns_, status_ns_); }
+    // Check the last complete pair before either half can refresh the clock.
+    // Simulated capture time can jump while wall time barely moves, or pause
+    // while a DDS stream is missing. Neither case permits interpolation.
+    bool expire_before(int64_t ns, double timeout_s) {
+        if (!committed_ns_ || committed_ns_ <= fault_ns_) return false;
+        if (std::chrono::duration<double>(Clock::now() - received()).count() <= timeout_s &&
+            ns - committed_ns_ <= std::llround(timeout_s * 1e9)) return false;
+        fault_ns_ = newest();
+        pending_.clear();
+        return true;
+    }
     Event invalidate(int64_t ns) {
         fault_ns_ = ns;
         pending_.erase(pending_.begin(), pending_.upper_bound(ns));
@@ -135,7 +150,7 @@ private:
             newest() - ns > kMaxSkewNs) {
             return invalidate(ns);
         }
-        if (fault_ns_ && committed_ns_ <= fault_ns_) valid_since_ns_ = ns;
+        if (committed_ns_ <= fault_ns_) valid_since_ns_ = ns;
         timeout_s_ = timeout_s;
         current_ = sample;
         committed_ns_ = ns;

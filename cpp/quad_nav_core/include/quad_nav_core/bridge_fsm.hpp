@@ -215,6 +215,8 @@ public:
 
     Status configure(const BridgeFsmConfig& cfg) noexcept;
     void reset() noexcept;
+    // Invalidate a broken odometry segment without restarting completed stages.
+    void interrupt_observations() noexcept;
 
     const BridgeFsmConfig& config() const noexcept { return cfg_; }
     BridgeFsmState state() const noexcept { return state_; }
