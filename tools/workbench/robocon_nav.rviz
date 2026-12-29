@@ -1,0 +1,126 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Enabled: true
+      Name: OdomGrid
+      Cell Size: 0.5
+      Plane: XY
+      Plane Cell Count: 32
+      Offset:
+        X: 0
+        Y: 0
+        Z: -0.303
+      Color: 120; 130; 148
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Name: TF
+      Show Axes: true
+      Show Names: true
+      Marker Scale: 0.35
+    - Class: rviz_default_plugins/PointCloud2
+      Enabled: true
+      Name: BaseGravityCloud
+      Topic:
+        Value: /quad_nav/points_base_gravity
+        Reliability Policy: Reliable
+      Style: Points
+      Size (m): 0.015
+      Color Transformer: AxisColor
+      Axis: Z
+      Autocompute Intensity Bounds: false
+      Min Color: 255; 96; 32
+      Max Color: 56; 189; 248
+    - Class: rviz_default_plugins/Odometry
+      Enabled: true
+      Name: LegOdometry
+      Topic:
+        Value: /quad_nav/odom
+        Reliability Policy: Reliable
+      Keep: 40
+      Position Tolerance: 0.05
+      Angle Tolerance: 0.05
+      Covariance:
+        Value: true
+        Position:
+          Value: true
+        Orientation:
+          Value: false
+      Shape:
+        Value: Arrow
+        Alpha: 0.9
+        Color: 45; 212; 191
+        Shaft Length: 0.25
+        Shaft Radius: 0.015
+        Head Length: 0.08
+        Head Radius: 0.03
+    - Class: rviz_default_plugins/Path
+      Enabled: true
+      Name: OdomPath
+      Topic:
+        Value: /quad_nav/odom_path
+        Reliability Policy: Reliable
+      Color: 56; 189; 248
+      Line Style: Lines
+      Buffer Length: 1
+    - Class: rviz_default_plugins/Path
+      Enabled: true
+      Name: ReferencePath
+      Topic:
+        Value: /quad_nav/path
+        Reliability Policy: Reliable
+      Color: 250; 204; 21
+      Line Style: Lines
+      Buffer Length: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: BridgeMarkers
+      Topic:
+        Value: /quad_nav/bridge_markers
+        Reliability Policy: Reliable
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: FsmMarkers
+      Topic:
+        Value: /quad_nav/fsm_markers
+        Reliability Policy: Reliable
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: MissionMarkers
+      Topic:
+        Value: /quad_nav/mission_markers
+        Reliability Policy: Reliable
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: DepthImage
+      Topic:
+        Value: /camera/depth/image_rect_raw
+        Reliability Policy: Best Effort
+      Normalize Range: true
+      Min Value: 0.28
+      Max Value: 3.50
+  Enabled: true
+  Global Options:
+    Background Color: 20; 24; 33
+    Fixed Frame: odom
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 6.5
+      Focal Point:
+        X: 0.0
+        Y: 0.0
+        Z: 0.0
+      Pitch: 0.72
+      Yaw: 2.35

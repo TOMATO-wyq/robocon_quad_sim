@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ROBOCON 四足仿真调参工作台 MVP</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <!-- 顶部遥测与播放控制栏 -->
+  <header class="topbar">
+    <div class="brand-block">
+      <span id="connDot" class="conn-dot offline" title="SSE 连接状态"></span>
+      <div>
+        <div class="brand-title">ROBOCON XZ2 调参工作台 <span class="badge-mvp">MVP</span></div>
+        <div class="brand-sub">Sim2Sim 50Hz · C++17 Core · <span id="simTimeVal">t=0.00s</span> · <span id="rtfVal">RTF 1.0x</span></div>
+      </div>
+    </div>
+
+    <div class="kpi-strip">
+      <div class="kpi-pill">
+        <span class="kpi-label">模式 / 状态</span>
+        <span class="kpi-val"><span id="modeBadge" class="tag tag-cyan">MANUAL</span> <span id="fsmBadge" class="tag tag-green">MANUAL</span></span>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-label">HOLD 原因</span>
+        <span id="holdBadge" class="tag tag-muted">NONE</span>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-label">vx cmd / act</span>
+        <span id="vxVal" class="kpi-num">0.00 / 0.00 m/s</span>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-label">Pitch / Roll</span>
+        <span id="rpyVal" class="kpi-num">0.0° / 0.0°</span>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-label">Odom 置信 / 支撑腿</span>
+        <span class="kpi-val">
+          <span id="odomConfVal" class="kpi-num">1.00</span>
+          <span id="stanceDots" class="stance-dots" title="FL/FR/RR/RL 支撑状态">
+            <i></i><i></i><i></i><i></i>
+          </span>
+          <span id="stanceCountVal" class="kpi-sub">4/4</span>
+        </span>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-label">Odom 漂移 (2D / 3D)</span>
+        <span id="driftVal" class="kpi-num">0.0 / 0.0 cm</span>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-label">最近柱 / 悬崖净空</span>
+        <span id="clearVal" class="kpi-num">-- / -- mm</span>
+      </div>
+    </div>
+
+    <div class="playback-bar">
+      <button id="btnPlayPause" class="btn btn-primary" title="播放/暂停 (P)">❚❚ 暂停</button>
+      <button id="btnStep" class="btn" title="单步推进 +20ms">+20ms</button>
+      <div class="seg-group" id="speedScaleGroup">
+        <button class="seg-btn" data-scale="0.25">0.25x</button>
+        <button class="seg-btn" data-scale="0.5">0.5x</button>
+        <button class="seg-btn active" data-scale="1">1.0x</button>
+      </div>
+      <button id="btnReset" class="btn" title="在当前起点重置仿真">↺ 重置</button>
+      <button id="btnRecord" class="btn btn-rec" title="录制 MP4 到 /home/tomato/robocon_sim_videos/experiments/">● 录屏</button>
+      <button id="btnRvizModal" class="btn btn-ghost" title="可选 RViz2 联动入口">RViz2</button>
+    </div>
+  </header>
+
+  <!-- 异常接触实时告警条 -->
+  <div id="alertBanner" class="alert-banner hidden">
+    <span class="alert-icon">[!] 异常接触 / 姿态告警:</span>
+    <span id="alertText"></span>
+  </div>
+
+  <!-- 主三栏工作区 -->
+  <main class="workspace">
+    <!-- 左栏：控制模式 + 手动遥控 + 全赛道编排 + 快捷 TP 矩阵 -->
+    <aside class="col-left">
+      <section class="panel">
+        <div class="panel-head">
+          <span>控制模式</span>
+          <span id="missionBadge" class="tag tag-muted">MANUAL</span>
+        </div>
+        <div class="mode-grid" id="modeButtons">
+          <button class="mode-btn active" data-mode="manual">手动遥控</button>
+          <button class="mode-btn" data-mode="skill_bridge">独木桥</button>
+          <button class="mode-btn" data-mode="skill_slalom">L 形绕桩</button>
+          <button class="mode-btn" data-mode="skill_stairs">上楼梯</button>
+          <button class="mode-btn" data-mode="skill_ramp">下斜坡</button>
+          <button class="mode-btn" data-mode="skill_rough_pit">砖木坑</button>
+          <button class="mode-btn mode-wide" data-mode="full_course">全赛道顺序串跑 (Course)</button>
+        </div>
+
+        <!-- 手动遥控面板 -->
+        <div id="manualPanel" class="sub-box">
+          <div class="sub-title">手动遥控 (键盘 WASD/QE · Space 急停)</div>
+          <div class="teleop-pad">
+            <button class="tp-key" data-teleop="q">Q ↺</button>
+            <button class="tp-key" data-teleop="w">W ↑</button>
+            <button class="tp-key" data-teleop="e">E ↻</button>
+            <button class="tp-key" data-teleop="a">A ←</button>
+            <button class="tp-key tp-stop" data-teleop="stop">■ 停</button>
+            <button class="tp-key" data-teleop="d">D →</button>
+            <div></div>
+            <button class="tp-key" data-teleop="s">S ↓</button>
+            <div></div>
+          </div>
+          <div class="teleop-readout">
+            目标指令: <span id="teleopCmdVal">vx=0.00 vy=0.00 wz=0.00</span>
+          </div>
+        </div>
+
+        <!-- 全赛道 traverse / bypass 配置 -->
+        <div id="coursePanel" class="sub-box hidden">
+          <div class="sub-title">全赛道关卡标记 (点击切换 traverse / bypass)</div>
+          <div id="courseList" class="course-list"></div>
+        </div>
+      </section>
+
+      <!-- 快捷 TP 矩阵 -->
+      <section class="panel panel-scroll">
+        <div class="panel-head">
+          <span>快捷 TP 矩阵 (零穿模标定)</span>
+          <span id="presetBadge" class="tag tag-muted">start_zone_1</span>
+        </div>
+        <div class="tp-options">
+          <label class="chk-label">
+            <input type="checkbox" id="chkRandomPerturb" />
+            <span>附加随机扰动 (±10 cm / ±10°)</span>
+          </label>
+          <label class="chk-label">
+            <input type="checkbox" id="chkAutoMode" />
+            <span>TP 后自动切换对应单关技能</span>
+          </label>
+        </div>
+        <div id="tpMatrix" class="tp-matrix"></div>
+      </section>
+    </aside>
+
+    <!-- 中栏：内嵌 2D 实时赛场态势画布 + 最近 10s 轻量波形 -->
+    <section class="col-center">
+      <div class="panel canvas-panel">
+        <div class="panel-head">
+          <div class="canvas-title">
+            <span>2D 实时赛场态势 (Robocon2027.xml 1:1)</span>
+            <span id="cursorCoord" class="mono-dim">x=+0.00m, y=+0.00m</span>
+          </div>
+          <div class="canvas-tools">
+            <button id="btnFollowDog" class="btn btn-xs active">跟随机器狗</button>
+            <button id="btnFocusDog" class="btn btn-xs">聚焦放大</button>
+            <button id="btnFitArena" class="btn btn-xs">全景 14×6m</button>
+            <label class="chk-inline"><input type="checkbox" id="chkShowTraj" checked />轨迹</label>
+            <label class="chk-inline"><input type="checkbox" id="chkShowFov" checked />D435i 88.8°</label>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="arenaCanvas"></canvas>
+          <div class="canvas-legend">
+            <span><i class="leg-swatch sw-true"></i>真值机身+四足+后弯小腿</span>
+            <span><i class="leg-swatch sw-odom"></i>Odom 估计位姿</span>
+            <span><i class="leg-swatch sw-path"></i>规划路径</span>
+            <span><i class="leg-swatch sw-fov"></i>D435i 视锥</span>
+          </div>
+          <div id="canvasClearHud" class="canvas-hud">
+            <div>最近柱净空: <b id="hudPoleClear">-- mm</b></div>
+            <div>悬崖边净空: <b id="hudCliffClear">平地</b></div>
+            <div>Odom 漂移: <b id="hudDrift">0.0 cm</b></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 底部 3 联实时波形 (最近 10 s) -->
+      <div class="wave-row">
+        <div class="panel wave-card">
+          <div class="wave-head">
+            <span>速度跟踪 (10s)</span>
+            <span class="wave-leg"><i class="dot-cyan"></i>vx_cmd <i class="dot-green"></i>vx_act</span>
+          </div>
+          <canvas id="waveVel" class="wave-canvas"></canvas>
+        </div>
+        <div class="panel wave-card">
+          <div class="wave-head">
+            <span>机身姿态角 (10s)</span>
+            <span class="wave-leg"><i class="dot-amber"></i>Pitch <i class="dot-purple"></i>Roll (°)</span>
+          </div>
+          <canvas id="waveRpy" class="wave-canvas"></canvas>
+        </div>
+        <div class="panel wave-card">
+          <div class="wave-head">
+            <span>里程计健康与漂移 (10s)</span>
+            <span class="wave-leg"><i class="dot-cyan"></i>Conf <i class="dot-green"></i>腿数 <i class="dot-rose"></i>漂移</span>
+          </div>
+          <canvas id="waveOdom" class="wave-canvas"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右栏：多视角 MJPEG 视频 + 调参滑块 + 一键故障注入 -->
+    <aside class="col-right">
+      <!-- 多视角 MJPEG 流 -->
+      <section class="panel">
+        <div class="panel-head">
+          <span>多视角实时视频流 (MJPEG)</span>
+          <button id="btnDualToggle" class="btn btn-xs active">双屏</button>
+        </div>
+        <div id="videoGrid" class="video-grid dual">
+          <div class="video-slot">
+            <div class="video-bar">
+              <span>主视角</span>
+              <select id="selViewPrimary" class="view-select">
+                <option value="third_person" selected>第三人称斜侧跟随</option>
+                <option value="top_down">上帝俯视视角</option>
+                <option value="foot_closeup">足部与小腿特写</option>
+                <option value="d435i_rgb">D435i 第一视角 RGB</option>
+                <option value="d435i_depth">D435i 伪彩深度 (NaN标注)</option>
+              </select>
+            </div>
+            <img id="imgPrimary" class="video-img" src="/api/snapshot/third_person.jpg" alt="主视角视频流" />
+          </div>
+          <div id="slotSecondary" class="video-slot">
+            <div class="video-bar">
+              <span>副视角</span>
+              <select id="selViewSecondary" class="view-select">
+                <option value="third_person">第三人称斜侧跟随</option>
+                <option value="top_down">上帝俯视视角</option>
+                <option value="foot_closeup">足部与小腿特写</option>
+                <option value="d435i_rgb">D435i 第一视角 RGB</option>
+                <option value="d435i_depth" selected>D435i 伪彩深度 (NaN标注)</option>
+              </select>
+            </div>
+            <img id="imgSecondary" class="video-img" src="/api/snapshot/d435i_depth.jpg" alt="副视角视频流" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 速度档位与在线调参 -->
+      <section class="panel panel-flex">
+        <div class="panel-head">
+          <span>速度档位与在线调参</span>
+          <span id="paramPresetBadge" class="tag tag-cyan">standard</span>
+        </div>
+        <div class="preset-row" id="speedPresetBtns">
+          <button class="btn btn-sm" data-preset="conservative">保守稳健</button>
+          <button class="btn btn-sm active" data-preset="standard">标准比赛</button>
+          <button class="btn btn-sm" data-preset="racing">竞速压限</button>
+        </div>
+
+        <div class="sliders-box" id="slidersBox">
+          <div class="slider-row">
+            <div class="slider-meta"><span>vx_max (前进上限)</span><b id="val_vx_max">0.55 m/s</b></div>
+            <input type="range" id="sl_vx_max" data-key="vx_max" min="0.15" max="0.85" step="0.01" value="0.55" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-meta"><span>vy_max (横移上限)</span><b id="val_vy_max">0.30 m/s</b></div>
+            <input type="range" id="sl_vy_max" data-key="vy_max" min="0.10" max="0.50" step="0.01" value="0.30" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-meta"><span>wz_max (转向上限)</span><b id="val_wz_max">0.55 rad/s</b></div>
+            <input type="range" id="sl_wz_max" data-key="wz_max" min="0.20" max="1.20" step="0.05" value="0.55" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-meta">
+              <span>brief_flight_max_ticks</span>
+              <b id="val_brief_flight_max_ticks">0 拍</b>
+            </div>
+            <input type="range" id="sl_brief_flight_max_ticks" data-key="brief_flight_max_ticks" min="0" max="3" step="1" value="0" />
+            <div class="slider-hint">0 = 阶段 3 默认零支撑当拍停机；1~3 拍 = 高速快步态短腾空去抖 (20~60ms)</div>
+          </div>
+          <div class="slider-row">
+            <div class="slider-meta"><span>独木桥巡航速度</span><b id="val_bridge_cross_speed">0.66 m/s</b></div>
+            <input type="range" id="sl_bridge_cross_speed" data-key="bridge_cross_speed" min="0.20" max="0.80" step="0.02" value="0.66" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-meta"><span>绕桩巡航速度</span><b id="val_slalom_cruise_speed">0.46 m/s</b></div>
+            <input type="range" id="sl_slalom_cruise_speed" data-key="slalom_cruise_speed" min="0.20" max="0.70" step="0.02" value="0.46" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-meta"><span>绕桩摆幅 (lateral_offset)</span><b id="val_slalom_lateral_offset">0.38 m</b></div>
+            <input type="range" id="sl_slalom_lateral_offset" data-key="slalom_lateral_offset" min="0.24" max="0.55" step="0.01" value="0.38" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-meta"><span>绕桩最大偏航角</span><b id="val_slalom_heading_max_dev_deg">35.0°</b></div>
+            <input type="range" id="sl_slalom_heading_max_dev_deg" data-key="slalom_heading_max_dev_deg" min="10" max="60" step="1" value="35" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-meta"><span>斜坡/楼梯/砖坑速度</span><b id="val_ramp_descend_speed">0.36 m/s</b></div>
+            <input type="range" id="sl_ramp_descend_speed" data-key="ramp_descend_speed" min="0.15" max="0.60" step="0.02" value="0.36" />
+          </div>
+        </div>
+
+        <div class="param-actions">
+          <button id="btnExportYaml" class="btn btn-sm btn-primary">导出 YAML</button>
+          <a href="/api/params/yaml" download="robocon_workbench_params.yaml" class="btn btn-sm">下载 .yaml</a>
+          <button id="btnResetParams" class="btn btn-sm">恢复默认</button>
+        </div>
+      </section>
+
+      <!-- 一键故障注入 -->
+      <section class="panel">
+        <div class="panel-head">
+          <span>一键故障注入</span>
+          <button id="btnClearFaults" class="btn btn-xs">清除全部</button>
+        </div>
+        <div class="fault-grid">
+          <button id="btnNan1s" class="btn btn-sm btn-warn">全 NaN 深度 (1 s)</button>
+          <button id="btnNanToggle" class="btn btn-sm">持续 NaN 盲区: 关</button>
+          <button id="btnDrop1s" class="btn btn-sm btn-warn">相机丢帧 (1 s)</button>
+          <button id="btnDropToggle" class="btn btn-sm">持续丢帧: 关</button>
+        </div>
+        <div class="odom-fault-row">
+          <label>Δx(m)<input id="inOdomDx" type="number" step="0.05" value="0.12" /></label>
+          <label>Δy(m)<input id="inOdomDy" type="number" step="0.05" value="-0.08" /></label>
+          <label>Δyaw(°)<input id="inOdomDyaw" type="number" step="2" value="8" /></label>
+          <button id="btnInjectOdom" class="btn btn-sm btn-danger">注入偏移</button>
+        </div>
+        <div id="faultStatusLine" class="fault-status">当前无注入故障</div>
+      </section>
+    </aside>
+  </main>
+
+  <!-- Toast 通知 -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- YAML 导出弹窗 -->
+  <div id="yamlModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>导出当前调参配置 (YAML)</span>
+        <button class="btn btn-xs" onclick="closeModal('yamlModal')">✕</button>
+      </div>
+      <pre id="yamlPreview" class="code-box"></pre>
+      <div class="modal-foot">
+        <button id="btnCopyYaml" class="btn btn-primary btn-sm">复制 YAML</button>
+        <a href="/api/params/yaml" download="robocon_workbench_params.yaml" class="btn btn-sm">下载文件</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- 可选 RViz2 联动弹窗 -->
+  <div id="rvizModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>可选 RViz2 联动入口 (默认关闭)</span>
+        <button class="btn btn-xs" onclick="closeModal('rvizModal')">✕</button>
+      </div>
+      <div id="rvizStatusBox" class="rviz-info">检测中...</div>
+      <div class="sub-title" style="margin-top:8px;">预配 RViz2 启动命令</div>
+      <pre id="rvizCmd1" class="code-box code-sm"></pre>
+      <div class="sub-title" style="margin-top:8px;">可选 ROS 2 阶段 6 节点栈启动命令</div>
+      <pre id="rvizCmd2" class="code-box code-sm"></pre>
+      <div class="modal-foot">
+        <button id="btnRvizLaunch" class="btn btn-primary btn-sm">一键拉起 RViz2</button>
+        <button id="btnRvizStop" class="btn btn-danger btn-sm">关闭 RViz2</button>
+        <button id="btnCopyRvizCmd" class="btn btn-sm">复制 RViz2 命令</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
