@@ -19,8 +19,8 @@ struct PoleSlalomFsmConfig {
     double search_step_m = 1.10;
     double search_max_dist_m = 3.00;
 
-    double slalom_cruise_speed_m_s = 0.38;
-    double slalom_lateral_offset_m = 0.40;
+    double slalom_cruise_speed_m_s = 0.50;
+    double slalom_lateral_offset_m = 0.52;
     double pole_pitch_m = 0.90;
     double required_circle_offset_m = 0.45;
     double required_circle_hit_tol_m = 0.26;
@@ -33,11 +33,13 @@ struct PoleSlalomFsmConfig {
     int32_t first_weave_sign = 1;
     // Support both long-arm entry (A->C->B, default) and short-arm entry (B->C->A)
     bool entry_from_short_arm = false;
-    // Damped look-ahead heading gain & corner pre-yaw to keep P4 inside D435i 44.4 deg half-FOV
-    double heading_tangent_gain = 0.35;
-    double heading_max_dev_deg = 0.0;
+    // Smooth tangent-following heading schedule + corner pre-yaw:
+    // carving the nose into each S-arc keeps upcoming poles inside D435i's +-44.4 deg half-FOV,
+    // replaces slow sideways crabbing with fast forward arcs, and swings rear legs outward past each pole.
+    double heading_tangent_gain = 0.65;
+    double heading_max_dev_deg = 36.0;
     double corner_pre_yaw_dist_m = 0.65;
-    double corner_pre_yaw_deg = 30.0;
+    double corner_pre_yaw_deg = 32.0;
 
     double pole_assoc_dist_m = 0.26;
     double pole_ema_alpha = 0.25;

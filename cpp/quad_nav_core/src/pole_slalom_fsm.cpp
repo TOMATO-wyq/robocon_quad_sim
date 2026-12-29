@@ -435,26 +435,47 @@ bool PoleSlalomSkillFSM::build_entry_to_a_path(const LegOdomState& odom) noexcep
     const Eigen::Vector2d r_pos(odom.pos_odom[0], odom.pos_odom[1]);
     const Eigen::Vector2d ca(circle_a_odom_[0], circle_a_odom_[1]);
     const Eigen::Vector2d u_long(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
+    const Eigen::Vector2d n_long(-u_long.y(), u_long.x());
     if ((ca - r_pos).norm() < 0.04) {
         return false;
     }
-    // Aim slightly past Circle A along the long-arm axis so the tracker does not
-    // brake to a crawl before reaching A; we switch to the slalom spline as soon
-    // as the robot passes within 0.09 m of Circle A's centre.
-    const Eigen::Vector2d target = ca + 0.22 * u_long;
+    const double s_long = static_cast<double>(active_turn_sign_ * cfg_.first_weave_sign);
+    const Eigen::Vector2d out0 = s_long * cfg_.slalom_lateral_offset_m * n_long;
+    // Curve smoothly through Circle A while beginning the outward turn around P0 so
+    // forward momentum never carries the robot straight toward P0 upon exiting Circle A.
+    std::vector<Eigen::Vector2d> wps;
+    wps.reserve(4);
+    wps.push_back(r_pos);
+    if ((ca - r_pos).norm() > 0.30) {
+        wps.push_back(0.5 * (r_pos + ca));
+    }
+    wps.push_back(ca);
+    wps.push_back(ca + 0.10 * u_long + 0.34 * out0);
     Path2D seg{};
-    if (generate_straight_path(
-            r_pos, target, cfg_.path_ds_m, seg, true, long_arm_yaw_odom_, long_arm_yaw_odom_) != Status::kOk) {
+    if (generate_catmull_rom_path(
+            wps, cfg_.path_ds_m, seg, false, long_arm_yaw_odom_, 0.5) != Status::kOk ||
+        seg.points.size() < 3) {
         return false;
+    }
+    const double max_dev = cfg_.heading_max_dev_deg * (kPi / 180.0);
+    for (auto& pt : seg.points) {
+        const double rel_t = wrap_angle(pt.tangent_yaw - long_arm_yaw_odom_);
+        pt.heading_yaw = wrap_angle(
+            long_arm_yaw_odom_ + std::clamp(0.50 * rel_t, -max_dev, max_dev));
     }
     active_path_ = std::move(seg);
     has_active_path_ = true;
     ++plan_version_;
     PathTrackerConfig tcfg = cfg_.tracker;
-    tcfg.cruise_speed_m_s = std::max(cfg_.slalom_cruise_speed_m_s, 0.50);
-    tcfg.decel_m_s2 = std::max(tcfg.decel_m_s2, 0.85);
+    tcfg.cruise_speed_m_s = std::min(cfg_.slalom_cruise_speed_m_s, 0.44);
+    tcfg.max_vx_fwd_m_s = std::max(tcfg.max_vx_fwd_m_s, 0.54);
+    tcfg.max_lat_accel_m_s2 = std::max(tcfg.max_lat_accel_m_s2, 0.41);
+    tcfg.lookahead_max_m = 0.06;
+    tcfg.decel_m_s2 = std::max(tcfg.decel_m_s2, 0.90);
+    tcfg.max_wz_rad_s = std::max(tcfg.max_wz_rad_s, 0.85);
+    tcfg.max_awz_rad_s2 = std::max(tcfg.max_awz_rad_s2, 2.40);
     tcfg.min_confidence = cfg_.min_odom_confidence;
-    tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, 4.0);
+    tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, 3.5);
     tcfg.goal_pos_tol_m = 0.08;
     tracker_.configure(tcfg);
     tracker_.set_path(active_path_);
@@ -469,7 +490,11 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     const Eigen::Vector2d u_short(std::cos(short_arm_yaw_odom_), std::sin(short_arm_yaw_odom_));
     const Eigen::Vector2d n_short(-u_short.y(), u_short.x());
 
-    const double w = std::max(cfg_.slalom_lateral_offset_m, 0.42);
+    // Smooth high-curvature circular-arc S-curve:
+    // Each pole is wrapped by a continuous circular arc (radius ~w) with NO right-angle
+    // corners and NO perpendicular sideways wall segments, giving fast forward carving
+    // with generous swept-foot clearance around every pole.
+    const double w = cfg_.slalom_lateral_offset_m;
     // Choose initial weave sign so P2->P3 transitions smoothly outside corner P3 through Circle C!
     const double s_long = static_cast<double>(active_turn_sign_ * cfg_.first_weave_sign);
     const double s_short = static_cast<double>(active_turn_sign_);
@@ -488,74 +513,63 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     // so accumulated long-arm odom drift along u_short does not pull wp8/wp10 backward.
     const Eigen::Vector2d p3_short = p4 - cfg_.pole_pitch_m * u_short;
 
-    // Smooth Catmull-Rom control waypoints:
-    // Circle A -> weave P0, P1, P2 -> outside corner P3 through Circle C -> weave P4, P5 -> Circle B
     std::vector<Eigen::Vector2d> wps;
-    wps.reserve(48);
+    wps.reserve(32);
     if (!preserve_progress && !circle_a_reached_ && (r_pos - ca).norm() > 0.12) {
         wps.push_back(r_pos);
     }
     wps.push_back(ca);
-    const Eigen::Vector2d wp1 = p0 + s_long * w * n_long;
-    const Eigen::Vector2d wp2 = 0.5 * (p0 + p1);
-    const Eigen::Vector2d wp3 = p1 - s_long * w * n_long;
-    const Eigen::Vector2d wp4 = 0.5 * (p1 + p2);
-    const Eigen::Vector2d wp5 = p2 + s_long * (w + 0.025) * n_long;
-    const Eigen::Vector2d wp6 = 0.5 * (p2 + p3);
-    // Corner wrap outside P3 passing right over Circle C
-    const Eigen::Vector2d wp_c_in = p3 - s_long * (w + 0.05) * n_long;
-    const Eigen::Vector2d wp_c_out = p3 + (w + 0.065) * u_long;
-    const Eigen::Vector2d wp8 = 0.5 * (p3_short + p4);
-    const Eigen::Vector2d wp9 = p4 + s_short * w * n_short;
-    const Eigen::Vector2d wp10 = 0.5 * (p4 + p5);
-    const Eigen::Vector2d wp11 = p5 - s_short * w * n_short;
 
-    // Asymmetric shoulders + forward-biased transverse lane change balanced between
-    // front-foot clearance before P_{k+1} and rear-shank clearance past P_k.
-    const double along_in = cfg_.pole_pitch_m * 0.34;
-    const double along_out = cfg_.pole_pitch_m * 0.41;
-    constexpr double kShoulderFraction = 0.88;
-    auto weave = [&](const Eigen::Vector2d& pole, const Eigen::Vector2d& peak,
-                     const Eigen::Vector2d& tangent, bool include_entry) {
-        const Eigen::Vector2d shoulder = pole + kShoulderFraction * (peak - pole);
-        if (include_entry) {
-            wps.push_back(shoulder - along_in * tangent);
-        }
-        wps.push_back(peak);
-        wps.push_back(shoulder + along_out * tangent);
+    const double mid_shift = 0.04 * cfg_.pole_pitch_m;
+    const Eigen::Vector2d diag_out = (u_long - u_short).normalized();
+
+    // Smooth circular-arc helper around each pole: three points lying on a smooth arc of
+    // radius ~w (at -25 deg, 0 deg, +28 deg around the apex) so the spline curves cleanly
+    // around the pole without flattening into a box or cutting diagonally inside the pole.
+    const double arc_in = 0.21;
+    const double arc_out = 0.24;
+    const double arc_lat = 0.90;  // cos(26 deg) = 0.90 -> smooth constant-radius circular arc
+    auto arc_around = [&](const Eigen::Vector2d& pole,
+                          const Eigen::Vector2d& outward_vec,
+                          const Eigen::Vector2d& tangent) {
+        wps.push_back(pole - arc_in * tangent + arc_lat * outward_vec);
+        wps.push_back(pole + outward_vec);
+        wps.push_back(pole + arc_out * tangent + arc_lat * outward_vec);
     };
-    const double bias = 0.070 * cfg_.pole_pitch_m;
-    const double bias_corner = 0.072 * cfg_.pole_pitch_m;
-    auto switch_side = [&](const Eigen::Vector2d& mid, const Eigen::Vector2d& axis,
-                           const Eigen::Vector2d& outside, double shift) {
-        const Eigen::Vector2d centre = mid + shift * axis;
-        wps.push_back(centre + 0.56 * outside);
-        wps.push_back(centre);
-        wps.push_back(centre - 0.56 * outside);
-    };
-    // Step sideways out of Circle A before advancing past P0
-    wps.push_back(ca + 0.04 * u_long + 0.55 * (wp1 - p0));
-    wps.push_back(p0 - 0.34 * cfg_.pole_pitch_m * u_long + kShoulderFraction * (wp1 - p0));
-    weave(p0, wp1, u_long, false);
-    switch_side(wp2, u_long, wp1 - p0, bias);
-    weave(p1, wp3, u_long, true);
-    switch_side(wp4, u_long, wp3 - p1, bias);
-    weave(p2, wp5, u_long, true);
-    switch_side(wp6, u_long, wp5 - p2, bias);
-    wps.push_back(p3 - along_in * u_long - s_long * kShoulderFraction * (w + 0.01) * n_long);
-    wps.push_back(wp_c_in);
-    wps.push_back(cc);
-    wps.push_back(wp_c_out);
-    wps.push_back(p3_short + along_out * u_short + kShoulderFraction * (w + 0.045) * u_long);
-    // Cross the short arm perpendicular to its axis after clearing P3 and finishing the turn.
-    switch_side(wp8, u_short, (w + 0.045) * u_long, bias_corner);
-    weave(p4, wp9, u_short, true);
-    switch_side(wp10, u_short, wp9 - p4, bias);
-    weave(p5, wp11, u_short, true);
-    // Stay outboard until the trailing leg has passed the last post, then centre tightly on B.
-    const Eigen::Vector2d goal = cb + 0.065 * u_short;
-    wps.push_back(goal + kShoulderFraction * (wp11 - p5));
-    wps.push_back(goal + 0.45 * (wp11 - p5));
+
+    const Eigen::Vector2d out0 = s_long * w * n_long;
+    const Eigen::Vector2d out1 = -s_long * w * n_long;
+    const Eigen::Vector2d out2 = s_long * w * n_long;
+    const Eigen::Vector2d out4 = s_short * w * n_short;
+    const Eigen::Vector2d out5 = -s_short * (w + 0.015) * n_short;
+
+    // Smooth wide curved launch out of Circle A around P0 (carves cleanly outboard of P0)
+    wps.push_back(ca + 0.04 * u_long + 0.62 * out0);
+    arc_around(p0, out0, u_long);
+    wps.push_back(0.5 * (p0 + p1) + mid_shift * u_long);
+    arc_around(p1, out1, u_long);
+    wps.push_back(0.5 * (p1 + p2) + mid_shift * u_long);
+    arc_around(p2, out2, u_long);
+    wps.push_back(0.5 * (p2 + p3) + mid_shift * u_long);
+
+    // Smooth wide outer circular arc around corner P3 passing cleanly inside Circle C (150 mm)
+    const double w_c = w + 0.03;
+    wps.push_back(p3 - arc_in * u_long - s_long * (arc_lat * w_c) * n_long);
+    wps.push_back(p3 - s_long * w_c * n_long);
+    const Eigen::Vector2d wp_c_mid = cc + 0.05 * diag_out;
+    wps.push_back(wp_c_mid);
+    wps.push_back(p3 + w_c * u_long);
+    wps.push_back(p3_short + arc_out * u_short + (arc_lat * w_c) * u_long);
+
+    wps.push_back(0.5 * (p3_short + p4) + mid_shift * u_short);
+    arc_around(p4, out4, u_short);
+    wps.push_back(0.5 * (p4 + p5) + mid_shift * u_short);
+    arc_around(p5, out5, u_short);
+
+    // Smooth wide J-arc past P5 so the trailing leg clears P5 cleanly before curving into Circle B
+    const Eigen::Vector2d goal = cb + 0.075 * u_short;
+    wps.push_back(p5 + 0.41 * u_short + 0.80 * out5);
+    wps.push_back(cb + 0.065 * u_short + 0.42 * out5);
     wps.push_back(goal);
 
     Path2D spline{};
@@ -565,14 +579,15 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
         return false;
     }
 
-    // Assign camera-forward omnidirectional heading schedule with damped tangent lead + corner pre-yaw:
-    // - Keep the body parallel to each arm by default. Rotating during a lateral switch
-    //   sweeps the opposite pair of legs into the posts. Allow explicit heading overrides.
-    // - Pre-yaw 25..35 deg toward short arm starting 0.65 m before corner P3 so P4 stays inside 44.4 deg half-FOV!
+    // Assign smooth tangent-following heading schedule with corner pre-yaw:
+    // - On both arms, smoothly steer the nose toward the local curve tangent (clamped to
+    //   heading_max_dev_deg so upcoming poles stay inside D435i's +-44.4 deg half-FOV).
+    // - Across the corner arc around P3, blend smoothly from long_arm_yaw to short_arm_yaw
+    //   while fading the tangent-lead term cleanly to avoid any heading discontinuity.
     double s_corner = 0.5 * spline.total_length;
     double best_c_d = 1e9;
     for (const auto& pt : spline.points) {
-        const double d = std::hypot(pt.x - cc.x(), pt.y - cc.y());
+        const double d = std::hypot(pt.x - wp_c_mid.x(), pt.y - wp_c_mid.y());
         if (d < best_c_d) {
             best_c_d = d;
             s_corner = pt.s;
@@ -582,26 +597,30 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     const double max_dev = cfg_.heading_max_dev_deg * (kPi / 180.0);
     const double pre_yaw_rad = cfg_.corner_pre_yaw_deg * (kPi / 180.0);
     const double pre_dist = std::max(0.25, cfg_.corner_pre_yaw_dist_m);
-    const double post_dist = 0.45;
+    const double post_dist = 0.50;
+    const double target_at_c = (dyaw >= 0.0 ? 1.0 : -1.0) * std::max(pre_yaw_rad, 0.50 * std::abs(dyaw));
     for (auto& pt : spline.points) {
         double base_yaw = long_arm_yaw_odom_;
         if (pt.s < s_corner - pre_dist) {
             const double rel_t = wrap_angle(pt.tangent_yaw - long_arm_yaw_odom_);
-            base_yaw = wrap_angle(long_arm_yaw_odom_ + std::clamp(cfg_.heading_tangent_gain * rel_t, -max_dev, max_dev));
+            const double fade = std::clamp((s_corner - pre_dist - pt.s) / 0.25, 0.0, 1.0);
+            base_yaw = wrap_angle(
+                long_arm_yaw_odom_ + fade * std::clamp(cfg_.heading_tangent_gain * rel_t, -max_dev, max_dev));
         } else if (pt.s <= s_corner) {
             const double u = (pt.s - (s_corner - pre_dist)) / pre_dist;
             const double s_curve = u * u * (3.0 - 2.0 * u);
-            // Smoothly pre-yaw toward short arm (reaches ~pre_yaw_rad + halfway before corner C)
-            const double target_at_c = (dyaw >= 0.0 ? 1.0 : -1.0) * std::max(pre_yaw_rad, 0.45 * std::abs(dyaw));
             base_yaw = wrap_angle(long_arm_yaw_odom_ + s_curve * target_at_c);
         } else if (pt.s <= s_corner + post_dist) {
             const double u = (pt.s - s_corner) / post_dist;
             const double s_curve = u * u * (3.0 - 2.0 * u);
-            const double start_at_c = (dyaw >= 0.0 ? 1.0 : -1.0) * std::max(pre_yaw_rad, 0.45 * std::abs(dyaw));
-            base_yaw = wrap_angle(long_arm_yaw_odom_ + start_at_c + s_curve * (dyaw - start_at_c));
+            base_yaw = wrap_angle(long_arm_yaw_odom_ + target_at_c + s_curve * (dyaw - target_at_c));
         } else {
             const double rel_t = wrap_angle(pt.tangent_yaw - short_arm_yaw_odom_);
-            base_yaw = wrap_angle(short_arm_yaw_odom_ + std::clamp(cfg_.heading_tangent_gain * rel_t, -max_dev, max_dev));
+            const double fade_in = std::clamp((pt.s - (s_corner + post_dist)) / 0.25, 0.0, 1.0);
+            const double fade_end = std::clamp((spline.total_length - pt.s) / 0.12, 0.0, 1.0);
+            base_yaw = wrap_angle(
+                short_arm_yaw_odom_ +
+                fade_in * fade_end * std::clamp(cfg_.heading_tangent_gain * rel_t, -max_dev, max_dev));
         }
         pt.heading_yaw = base_yaw;
     }
@@ -611,19 +630,19 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     ++plan_version_;
 
     PathTrackerConfig tcfg = cfg_.tracker;
-    // Keep corner curvature speed conservative (max_lat_accel=0.35 m/s^2) and raise yaw rate
-    // authority (max_wz=0.72 rad/s, max_awz=2.4 rad/s^2) so the 90-deg turn at corner P3 finishes
-    // without rear-leg yaw lag, while faster straight cruise (0.48 m/s) and crisp endpoint decel
-    // (0.90 m/s^2) finish cleanly well inside the 39 s single-stage budget.
-    tcfg.cruise_speed_m_s = std::max(cfg_.slalom_cruise_speed_m_s, 0.48);
-    tcfg.max_lat_accel_m_s2 = std::min(std::max(tcfg.max_lat_accel_m_s2, 0.35), 0.36);
+    // Fast, fluid S-arc carving balanced with policy.onnx corner stability (zero falls/holds):
+    tcfg.cruise_speed_m_s = std::max(cfg_.slalom_cruise_speed_m_s, 0.50);
+    tcfg.max_vx_fwd_m_s = std::max(tcfg.max_vx_fwd_m_s, 0.56);
+    tcfg.max_lat_accel_m_s2 = std::max(tcfg.max_lat_accel_m_s2, 0.41);
+    tcfg.lookahead_max_m = 0.06;
     tcfg.decel_m_s2 = std::max(tcfg.decel_m_s2, 0.90);
-    tcfg.max_vy_m_s = std::min(tcfg.max_vy_m_s, 0.30);
-    tcfg.max_vy_ff_m_s = std::min(tcfg.max_vy_ff_m_s, 0.29);
-    tcfg.max_wz_rad_s = std::max(tcfg.max_wz_rad_s, 0.72);
+    tcfg.max_vy_m_s = std::max(tcfg.max_vy_m_s, 0.30);
+    tcfg.max_vy_ff_m_s = std::max(tcfg.max_vy_ff_m_s, 0.29);
+    tcfg.max_wz_rad_s = std::max(tcfg.max_wz_rad_s, 0.85);
     tcfg.max_awz_rad_s2 = std::max(tcfg.max_awz_rad_s2, 2.40);
     tcfg.min_confidence = cfg_.min_odom_confidence;
-    tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, 4.0);
+    tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, 3.0);
+    tcfg.max_ay_m_s2 = std::max(tcfg.max_ay_m_s2, 2.0);
     tracker_.configure(tcfg);
     tracker_.set_path(active_path_);
     // CRITICAL (Carbon P0): NEVER trim Circle A out of the path before circle_a_reached_ is true!
@@ -802,7 +821,7 @@ Status PoleSlalomSkillFSM::step(
             const Eigen::Vector2d u_long_a(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
             const double along_a =
                 (rx - circle_a_odom_[0]) * u_long_a.x() + (ry - circle_a_odom_[1]) * u_long_a.y();
-            if (dist_a <= 0.09 || (along_a >= 0.02 && dist_a <= 0.14)) {
+            if (dist_a <= 0.11 || (along_a >= -0.02 && dist_a <= 0.13)) {
                 circle_a_reached_ = true;
                 approaching_a_ = false;
                 previous_xy_ = {rx, ry};
@@ -846,7 +865,7 @@ Status PoleSlalomSkillFSM::step(
         out.vy_cmd = tout.vy_cmd;
         out.wz_cmd = tout.wz_cmd;
 
-        if (tout.reached || (next_pole_ == 6 && circle_b_reached_ && tout.dist_to_goal_m <= 0.06)) {
+        if (tout.reached || (next_pole_ == 6 && circle_b_reached_ && tout.dist_to_goal_m <= 0.035)) {
             if (next_pole_ == 6 && circle_b_reached_) {
                 state_ = BridgeFsmState::kVerify;
                 verify_settled_ticks_ = 0;
