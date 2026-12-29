@@ -69,6 +69,9 @@ void Manager::clear_observations() {
     blocked_since_=-1.;
     healthy_=0;
     scan_started_=false;
+    approach_moved_=false;
+    approach_abort_=false;
+    approach_short_odom_.clear();
     bridge_votes_.clear();
     rear_seen_={{-1.,-1.}};
 }
@@ -119,9 +122,14 @@ void Manager::observe_poles(double stamp, const Pose& at) {
     seen_=d.num_poles;
     while (!views_.empty() && stamp-views_.front().first>1.5) views_.pop_front();
     // Prune stale odom-frame pole tracks before 1-to-1 nearest-neighbor association.
+    // Non-dynamic tracks expire after <= 0.16 s (4 depth frames) so a blinking decoy can never
+    // stitch across a 0.28-0.32 s gap; dynamic tracks retain their tag slightly longer (0.35 s).
     pole_tracks_.erase(
         std::remove_if(pole_tracks_.begin(), pole_tracks_.end(),
-            [&](const PoleTrack& tr) { return stamp < tr.last_t || stamp - tr.last_t > 0.45; }),
+            [&](const PoleTrack& tr) {
+                const double max_ttl = tr.dynamic ? 0.45 : 0.16;
+                return stamp < tr.last_t || stamp - tr.last_t > max_ttl;
+            }),
         pole_tracks_.end());
 
     struct RawObs {
@@ -339,6 +347,70 @@ void Manager::observe_poles(double stamp, const Pose& at) {
             }
         }
     }
+    // F1v-A: Synchronize clear-FOV absence eviction onto pole_tracks_ (after raw_obs indexing is
+    // finished). Any non-dynamic track whose last observed point lies inside reliable D435i FOV
+    // and range yet is absent for > 0.09 s (3 consecutive depth frames) is erased immediately
+    // and its residual views_ points retracted, preventing zombie-track stitching across blinks
+    // while still tolerating occasional 1-2 frame dropouts on thin 10 cm cylinders at 2.7-3.0 m.
+    {
+        const double fov_margin = std::max(0.10, half_fov_ - 0.08);
+        bool evicted_track = false;
+        pole_tracks_.erase(
+            std::remove_if(pole_tracks_.begin(), pole_tracks_.end(),
+                [&](const PoleTrack& tr) {
+                    if (tr.dynamic || tr.pts.empty()) return false;
+                    if (stamp - tr.last_t <= 0.09) return false;
+                    const XY loc = at.to_local(tr.pts.back().second);
+                    if (loc.x() < 0.70 || loc.x() > 3.10) return false;
+                    if (std::abs(std::atan2(loc.y(), loc.x())) > fov_margin) return false;
+                    retract_track(tr);
+                    evicted_track = true;
+                    return true;
+                }),
+            pole_tracks_.end());
+        if (evicted_track) {
+            matches_ = 0;
+            stable_lock_ = false;
+        }
+    }
+    // F1v-B: Before Phase::Approach begins any planar translation, continuously verify the locked
+    // short-arm pole(s) while they remain inside the interior reliable FOV. If a locked short-arm
+    // post starts moving (latches dynamic) or disappears inside interior FOV for >= 2 consecutive
+    // frames (> 0.06 s), abort Approach before commanding any translation. Posts that legitimately
+    // rotate outside the interior FOV during the in-place turn toward staging are NOT penalized.
+    if (phase_ == Phase::Approach && !approach_moved_ && !approach_short_odom_.empty()) {
+        const double interior_fov = std::max(0.10, half_fov_ - 0.14);
+        for (const auto& sp : approach_short_odom_) {
+            bool anchored_dynamic = false;
+            for (const auto& tr : pole_tracks_) {
+                if (tr.dynamic && (tr.anchor_xy - sp).norm() <= 0.15) {
+                    anchored_dynamic = true;
+                    break;
+                }
+            }
+            if (anchored_dynamic) {
+                approach_abort_ = true;
+                break;
+            }
+            const XY loc = at.to_local(sp);
+            if (loc.x() < 0.70 || loc.x() > 3.10 ||
+                std::abs(std::atan2(loc.y(), loc.x())) > interior_fov) {
+                continue;
+            }
+            bool live_static = false;
+            for (const auto& tr : pole_tracks_) {
+                if (tr.dynamic || tr.pts.empty()) continue;
+                if (stamp - tr.last_t <= 0.06 && (tr.pts.back().second - sp).norm() <= 0.22) {
+                    live_static = true;
+                    break;
+                }
+            }
+            if (!live_static) {
+                approach_abort_ = true;
+                break;
+            }
+        }
+    }
     if (phase_==Phase::Align || phase_==Phase::Accept) {
         if (first && second && applied_ && std::abs((b-a).norm()-route_.pitch)<.065) {
             const double yaw=wrap(route_.entry.yaw-std::atan2(b.y()-a.y(),b.x()-a.x()));
@@ -417,7 +489,8 @@ void Manager::process_depth(const DepthFrameView& f,const std::array<double,4>& 
     half_fov_=std::atan(.5*f.intrinsics.width/f.intrinsics.fx);
     if (phase_==Phase::Observe || (phase_==Phase::Transit && station_==1)) coverage_.record(wrap(at.yaw+map_.yaw),half_fov_);
     floor_.observe(stamp,at,cap.pos_odom[2],grid_);
-    if (phase_==Phase::Observe || phase_==Phase::Accept || phase_==Phase::Align || phase_==Phase::Weave ||
+    if (phase_==Phase::Observe || (phase_==Phase::Approach && !approach_moved_) ||
+        phase_==Phase::Accept || phase_==Phase::Align || phase_==Phase::Weave ||
         (phase_==Phase::Transit && (body_.xy-route_.entry.xy).norm()<3.6)) observe_poles(stamp,at);
 }
 
@@ -611,8 +684,10 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
                 direction_=chosen_bearing_>=0.?1:-1;
             }
             if (station_==n) {
-                // Reset any votes accumulated during Transit so Observe must earn fresh live
-                // two-arm confirmed-static votes while stationary before entering Approach.
+                // Clear transit-period pole tracks, views, and votes so Observe starts from a
+                // clean stationary baseline and cannot inherit pre-warmed tracks from Transit.
+                pole_tracks_.clear();
+                views_.clear();
                 matches_=0;
                 stable_lock_=false;
                 last_match_=-1.;
@@ -629,11 +704,23 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
             if (speed_>.08 || std::abs(rate_)>.12) return;
             correction_=(candidate_.to_parent(pose_.xy)-body_.xy).norm();
             if (correction_>.24) { stop("layout_conflict"); return; }
+            pre_lock_map_=map_;
             yaw_var_at_lock_=od.pose_cov_6x6[35];
             map_=candidate_;
             body_=compose(map_,pose_);
             applied_=true;
             if (!route_.open(body_.xy,.43,true)) { stop("unsafe_relocalization"); return; }
+            approach_start_xy_=body_.xy;
+            approach_moved_=false;
+            approach_abort_=false;
+            approach_short_odom_.clear();
+            for (const auto& tr : pole_tracks_) {
+                if (tr.dynamic || !tr.confirmed_static || tr.pts.empty()) continue;
+                const XY mp = map_.to_parent(tr.pts.back().second);
+                if ((mp - route_.poles[4]).norm() < 0.25 || (mp - route_.poles[5]).norm() < 0.25) {
+                    approach_short_odom_.push_back(tr.pts.back().second);
+                }
+            }
             change(Phase::Approach);
             return;
         }
@@ -650,7 +737,7 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
         double predicted=wrap(body_.yaw+bearing(body_,visible));
         if (!scan_started_) { target_yaw_=predicted; scan_started_=true; }
         if (turn(wrap(target_yaw_-body_.yaw),out)) {
-            const int dwell_frames = (seen_>=2 || matches_>0) ? 12 : 4;
+            const int dwell_frames = (seen_>=2 || matches_>0) ? 14 : 4;
             if (depth && ++settled_>=dwell_frames) {
                 target_yaw_=coverage_.next(predicted,half_fov_,direction_);
                 settled_=0;
@@ -660,10 +747,29 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
     }
     if (phase_==Phase::Approach) {
         if (elapsed>15.) { recover("approach_timeout"); return; }
+        if (approach_abort_) {
+            map_=pre_lock_map_;
+            body_=compose(map_,pose_);
+            applied_=false;
+            approach_short_odom_.clear();
+            approach_abort_=false;
+            recover("approach_target_lost_or_dynamic");
+            return;
+        }
+        // Hold stationary briefly right after lock so observe_poles() confirms locked short-arm
+        // stability before turning away from the L-poles.
+        if (!approach_moved_ && elapsed < 0.24) {
+            return;
+        }
         // Brake short of staging along the incoming tangent. The final turn
         // advances the stance centre before the post pair can be observed.
         XY incoming=(route_.stations.back()-staging_).normalized();
-        if (move(staging_+.06*incoming,out)) { front_votes_=0; change(Phase::Align); }
+        const bool arrived = move(staging_+.06*incoming,out);
+        if (std::hypot(out.vx_cmd, out.vy_cmd) > 1e-4 ||
+            (body_.xy - approach_start_xy_).norm() > 0.12) {
+            approach_moved_ = true;
+        }
+        if (arrived) { front_votes_=0; change(Phase::Align); }
         return;
     }
     if (phase_==Phase::Align) {

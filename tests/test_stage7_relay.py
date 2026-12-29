@@ -1339,3 +1339,129 @@ def test_stage7_f1v_f2v_f4v_codex_8b54adc_variants(tmp_path: Path) -> None:
     finally:
         for m in relays.values():
             m.close()
+
+
+def test_stage7_f1v_a_b_blink_stitching_and_approach_pretranslation_guard() -> None:
+    """
+    Permanent regression for F1v-A and F1v-B pre-acceptance bypasses:
+    - F1v-A: Clear-FOV absence (>0.06 s) + <=0.16 s global TTL evicts zombie pole_tracks_,
+      blocking blink-gap-blink decoys (4-6f ON, 0.28-0.32s OFF, 3-5f ON -> 0 lock, 0 translation),
+      while genuine static L-poles with ±12 mm jitter and a 1-frame dropout still lock cleanly.
+    - F1v-B: Pre-translation Approach verification aborts lock before any translation when a
+      locked short-arm decoy starts running after 7 static frames (0.5/0.8 m/s) or vanishes
+      shortly after lock (60 ms post-lock blink-out), yielding 0.000 m translation.
+    """
+    flat_d = _render_cylinders_depth([], w=424, h=240)
+
+    def _to_observe_facing_corner(mgr: Relay):
+        t, rx_o, ry_o = _drive_relay_across_bridge_to_transit(mgr)
+        yaw = 0.0
+        for step_k in range(1, 3500):
+            t += 0.02
+            out = mgr.step(
+                _mk_packet(t, 2000 + step_k, flat_d if step_k % 2 == 0 else None),
+                _mk_odom(t, rx_o, ry_o, yaw),
+            )
+            rep = mgr.report()
+            if rep["phase"] == "OBSERVE":
+                break
+            c, s = math.cos(yaw), math.sin(yaw)
+            rx_o += 0.02 * (c * out.cmd.vx - s * out.cmd.vy)
+            ry_o += 0.02 * (s * out.cmd.vx + c * out.cmd.vy)
+            yaw += 0.02 * out.cmd.wz
+        assert mgr.report()["phase"] == "OBSERVE"
+        bx, by, ba = mgr.report()["map_body"]
+        goal = math.atan2(-3.60 - by, 8.60 - bx)
+        turn = math.atan2(math.sin(goal - ba), math.cos(goal - ba))
+        n = max(1, int(abs(turn) / 0.012) + 1)
+        for i in range(n + 5):
+            t += 0.02
+            yaw += turn / n if i < n else 0.0
+            mgr.step(
+                _mk_packet(t, 6700 + i, flat_d if i % 2 == 0 else None),
+                _mk_odom(t, rx_o, ry_o, yaw, wz=turn / (0.02 * n) if i < n else 0.0),
+            )
+        return t, rx_o, ry_o, yaw
+
+    def _run_custom(scene_fn, *, steps=310):
+        mgr = Relay(mode="search")
+        try:
+            t, x, y, yaw = _to_observe_facing_corner(mgr)
+            mx, my, ma = mgr.report()["map_odom"]
+            cm, sm = math.cos(ma), math.sin(ma)
+            x0, y0 = x, y
+            vx = vy = wz = 0.0
+            locked = False
+            translated = False
+            for i in range(1, steps + 1):
+                t += 0.02
+                a = yaw + ma
+                c, s_a = math.cos(a), math.sin(a)
+                bx = mx + cm * x - sm * y
+                by = my + sm * x + cm * y
+                df = None
+                if i % 2 == 0:
+                    j = i // 2 - 1
+                    scene = scene_fn(j)
+                    bg = [
+                        (c * (px - bx) + s_a * (py - by), -s_a * (px - bx) + c * (py - by), 0.05, 0.10)
+                        for px, py in scene
+                    ]
+                    df = _render_cylinders_depth([p for p in bg if p[0] > 0.1], w=424, h=240)
+                out = mgr.step(_mk_packet(t, 9000 + i, df), _mk_odom(t, x, y, yaw, vx=vx, vy=vy, wz=wz))
+                rep = mgr.report()
+                vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+                if rep["phase"] == "APPROACH":
+                    locked = True
+                if abs(vx) > 1e-9 or abs(vy) > 1e-9:
+                    translated = True
+                cy, sy = math.cos(yaw), math.sin(yaw)
+                x += 0.02 * (cy * vx - sy * vy)
+                y += 0.02 * (sy * vx + cy * vy)
+                yaw += 0.02 * wz
+            dist = math.hypot(x - x0, y - y0)
+            return locked, translated, dist, mgr.report()
+        finally:
+            mgr.close()
+
+    long_arm = [(6.80 + 0.90 * k, -4.0) for k in range(4)]
+
+    # 1) F1v-A: blink-gap-blink zombie stitching decoys -> 0 lock, 0 translation
+    blink_cases = [
+        ("blink_6f_gap0.32s_3f_gone", lambda j: long_arm + ([(9.50, -3.10)] if (j < 6 or 14 <= j <= 16) else [])),
+        ("blink_5f_gap0.32s_4f_gone", lambda j: long_arm + ([(9.50, -3.10)] if (j < 5 or 13 <= j <= 16) else [])),
+        ("blink_4f_gap0.28s_5f_gone", lambda j: long_arm + ([(9.50, -3.10)] if (j < 4 or 11 <= j <= 15) else [])),
+        ("blink_4f_gap0.32s_5f_gone", lambda j: long_arm + ([(9.50, -3.10)] if (j < 4 or 12 <= j <= 16) else [])),
+    ]
+    for label, fn in blink_cases:
+        locked, translated, dist, rep = _run_custom(fn, steps=310)
+        assert not locked and not translated and dist < 1e-9, (
+            f"F1v-A {label} falsely locked/moved: locked={locked} translated={translated} dist={dist:.4f} rep={rep}"
+        )
+
+    # 2) F1v-A positive control: genuine static L-poles with ±12 mm jitter + 1-frame (40 ms) dropout
+    def _real_with_1frame_drop(j):
+        if j == 3:
+            return long_arm  # single-frame dropout on short arm
+        pts = long_arm + [(9.50, -3.10), (9.50, -2.20)]
+        return [
+            (u + 0.012 * math.cos(j * 2.3 + k), w + 0.012 * math.sin(j * 2.3 + k))
+            for k, (u, w) in enumerate(pts)
+        ]
+
+    locked_ok, _, _, rep_ok = _run_custom(_real_with_1frame_drop, steps=90)
+    assert locked_ok and rep_ok["dynamic_rejected"] == 0, (
+        f"F1v-A broke static ±12 mm L-pole with 1-frame dropout: {rep_ok}"
+    )
+
+    # 3) F1v-B: post-7f runaway (0.5 / 0.8 m/s) & 60 ms post-lock disappearance -> 0 translation!
+    f1vb_cases = [
+        ("run_0.5mps_after_7f", lambda j: long_arm + [(9.50, -3.10 + 0.50 * 0.04 * max(0, j - 7))]),
+        ("run_0.8mps_after_7f", lambda j: long_arm + [(9.50, -3.10 + 0.80 * 0.04 * max(0, j - 7))]),
+        ("vanish_after_10f_postlock", lambda j: long_arm + ([(9.50, -3.10)] if j < 10 else [])),
+    ]
+    for label, fn in f1vb_cases:
+        _, translated, dist, rep = _run_custom(fn, steps=310)
+        assert not translated and dist < 1e-9, (
+            f"F1v-B {label} translated after fake lock: translated={translated} dist={dist:.4f} rep={rep}"
+        )

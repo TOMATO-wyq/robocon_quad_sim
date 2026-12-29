@@ -130,7 +130,7 @@ private:
     Coverage coverage_;
     Phase phase_ = Phase::Bridge, resume_ = Phase::Bridge;
     const char *reason_ = "", *rejected_ = "";
-    Pose map_, pose_, body_, bridge_map_, candidate_;
+    Pose map_, pose_, body_, bridge_map_, candidate_, pre_lock_map_;
     double now_ = -1., previous_ = -1., last_rx_stamp_ = -1., start_ = -1., since_ = -1., fresh_ = -1.;
     double last_depth_ = -1., barrier_ = -1., clear_time_ = -1., accept_time_ = -1.;
     double ground_z_ = -.303, half_fov_ = .77, first_good_ = -1., chosen_bearing_ = 0.;
@@ -148,6 +148,9 @@ private:
     Pose entry_fit_;
     bool entry_refined_ = false;
     bool applied_ = false, ever_moved_ = false;
+    bool approach_moved_ = false, approach_abort_ = false;
+    XY approach_start_xy_ = XY::Zero();
+    std::vector<XY> approach_short_odom_;
     bool blocked_ = false, corridor_safe_ = false, stopped_ = false;
     std::array<double,2> rear_seen_{{-1.,-1.}};
     struct PoleTrack {
