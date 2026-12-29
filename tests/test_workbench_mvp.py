@@ -108,6 +108,17 @@ def test_http_static_arena_and_state(workbench_server: WorkbenchServer) -> None:
     assert len(st["feet_map"]) == 4
     assert len(st["shanks_map"]) == 4
 
+    # Dual-canvas v2 structural invariants: alert slot inside topbar, TP popover & default-closed drawer
+    _, html_bytes, _ = _http_get(base + "/")
+    html_txt = html_bytes.decode("utf-8")
+    header_start = html_txt.index("<header")
+    header_end = html_txt.index("</header>")
+    alert_pos = html_txt.index('id="alertBanner"')
+    assert header_start < alert_pos < header_end, "#alertBanner must live inside #topbar (zero layout shift)"
+    assert 'id="tpPopover"' in html_txt
+    assert 'id="toolsDrawer" class="tools-drawer is-closed"' in html_txt
+    assert 'id="bottomBar"' in html_txt
+
 
 def test_all_tp_presets_zero_crash_zero_interpenetration(workbench_server: WorkbenchServer) -> None:
     base = workbench_server.url.rstrip("/")
