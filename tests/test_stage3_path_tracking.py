@@ -574,3 +574,81 @@ def test_stage3_closed_loop_scurve_30_runs() -> None:
         odom.close()
         adapter.close()
         runner.close()
+
+
+def test_stage3_configurable_brief_flight_debounce() -> None:
+    """
+    校验可配置高速短腾空去抖：
+    1) 默认 nav_tracker.yaml (brief_flight_max_ticks=0) 在高速下遇到零支撑仍第 1 拍立刻停车；
+    2) 显式开启 (brief_flight_max_ticks=2, min_speed=0.45) 时，高速直立短腾空 1-2 拍不断速，
+       第 3 拍无支撑或真悬空 (conf=0.05) 立刻刹停归零。
+    """
+    base_cfg = PathTrackerConfig.from_yaml(TRACKER_YAML)
+    assert base_cfg.brief_flight_max_ticks == 0
+
+    path = generate_straight_path((0.0, 0.0), (3.0, 0.0), ds_m=0.02)
+
+    def _mk_odom(t: float, x: float, vx: float, stance: int, health: LegOdomHealth, conf: float) -> LegOdomState:
+        return LegOdomState(
+            sim_time_s=t,
+            initialized=True,
+            health=health,
+            confidence=conf,
+            pos_odom=np.array([x, 0.0, 0.0], dtype=np.float64),
+            quat_odom_body_wxyz=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64),
+            vel_odom=np.array([vx, 0.0, 0.0], dtype=np.float64),
+            vel_body=np.array([vx, 0.0, 0.0], dtype=np.float64),
+            ang_vel_body=np.zeros(3, dtype=np.float64),
+            gyro_bias=np.zeros(3, dtype=np.float64),
+            acc_bias=np.zeros(3, dtype=np.float64),
+            pose_cov_6x6=np.eye(6, dtype=np.float64) * 1e-4,
+            twist_cov_6x6=np.eye(6, dtype=np.float64) * 1e-4,
+            stance_prob=np.full(4, 0.9 if stance > 0 else 0.0, dtype=np.float64),
+            active_stance_legs=stance,
+            zupt_active=False,
+        )
+
+    # 1) Default (brief_flight_max_ticks=0) stops immediately on tick 1
+    def_fast = PathTrackerConfig(**{**base_cfg.__dict__, "cruise_speed_m_s": 0.65, "max_vx_fwd_m_s": 0.80, "max_ax_m_s2": 2.5})
+    tr_def = CppPathTracker(def_fast)
+    try:
+        tr_def.set_path(path)
+        for k in range(20):
+            out = tr_def.track(_mk_odom(0.02 * (k + 1), 0.01 * k, 0.62, 2, LegOdomHealth.HEALTHY, 0.90), path, dt=0.02)
+        assert out.vx_cmd > 0.50
+        out0 = tr_def.track(_mk_odom(0.42, 0.22, 0.62, 0, LegOdomHealth.DEGRADED, 0.45), path, dt=0.02)
+        assert out0.tracker_status == TrackerStatus.SAFETY_STOP_LOW_CONFIDENCE
+        assert out0.vx_cmd == 0.0 and out0.vy_cmd == 0.0 and out0.wz_cmd == 0.0
+    finally:
+        tr_def.close()
+
+    # 2) Enabled (brief_flight_max_ticks=2): tolerates 1-2 ticks, stops on tick 3 or true airborne (conf=0.05)
+    en_cfg = PathTrackerConfig(
+        **{
+            **def_fast.__dict__,
+            "min_confidence": 0.03,
+            "brief_flight_max_ticks": 2,
+            "brief_flight_min_speed_m_s": 0.45,
+        }
+    )
+    tr_en = CppPathTracker(en_cfg)
+    try:
+        tr_en.set_path(path)
+        for k in range(20):
+            out = tr_en.track(_mk_odom(0.02 * (k + 1), 0.01 * k, 0.62, 2, LegOdomHealth.HEALTHY, 0.90), path, dt=0.02)
+        assert out.vx_cmd > 0.50
+        out1 = tr_en.track(_mk_odom(0.42, 0.22, 0.62, 0, LegOdomHealth.AIRBORNE, 0.42), path, dt=0.02)
+        out2 = tr_en.track(_mk_odom(0.44, 0.23, 0.62, 0, LegOdomHealth.AIRBORNE, 0.22), path, dt=0.02)
+        out3 = tr_en.track(_mk_odom(0.46, 0.24, 0.62, 0, LegOdomHealth.AIRBORNE, 0.18), path, dt=0.02)
+        assert out1.tracker_status == TrackerStatus.TRACKING and out1.vx_cmd > 0.50
+        assert out2.tracker_status == TrackerStatus.TRACKING and out2.vx_cmd > 0.50
+        assert out3.tracker_status == TrackerStatus.SAFETY_STOP_LOW_CONFIDENCE and out3.vx_cmd == 0.0
+
+        # Recover then verify true suspension (conf=0.05) stops on tick 1
+        for k in range(15):
+            out = tr_en.track(_mk_odom(0.48 + 0.02 * k, 0.30 + 0.01 * k, 0.62, 2, LegOdomHealth.HEALTHY, 0.90), path, dt=0.02)
+        assert out.vx_cmd > 0.50
+        out_air = tr_en.track(_mk_odom(0.80, 0.46, 0.62, 0, LegOdomHealth.AIRBORNE, 0.05), path, dt=0.02)
+        assert out_air.tracker_status == TrackerStatus.SAFETY_STOP_LOW_CONFIDENCE and out_air.vx_cmd == 0.0
+    finally:
+        tr_en.close()

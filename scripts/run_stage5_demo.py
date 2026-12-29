@@ -286,6 +286,7 @@ def _run_single_crossing(
     max_steps: int = 1250,
     record_media: bool = False,
     video_path: Path | None = None,
+    speed_log: list[dict] | None = None,
 ) -> tuple[SingleCrossingTrialResult, dict | None]:
     """执行单次全白名单自主过桥闭环（可选录制上帝视角 + 第一人称实景视频与总览关键帧）。"""
     u_gt = np.array([math.cos(bridge_gt.axis_yaw_world), math.sin(bridge_gt.axis_yaw_world)])
@@ -337,6 +338,14 @@ def _run_single_crossing(
     last_det: BridgeDetectionResult | None = None
     e_w = bridge_gt.entrance_world[:2]
     ca_gt, sa_gt = math.cos(bridge_gt.axis_yaw_world), math.sin(bridge_gt.axis_yaw_world)
+    t_fsm_start: float | None = None
+    s_fsm_start: float | None = None
+    t_br_enter: float | None = None
+    s_br_enter: float | None = None
+    t_br_exit: float | None = None
+    s_br_exit: float | None = None
+    t_fsm_end: float | None = None
+    s_fsm_end: float | None = None
 
     try:
         for k in range(max_steps):
@@ -370,6 +379,15 @@ def _run_single_crossing(
                     depth_ov = _make_all_nan_depth(pkt.depth_frame)
 
             if k >= 15:
+                if t_fsm_start is None:
+                    t_fsm_start = float(pkt.sim_time_s)
+                    s_fsm_start = float(s_gt)
+                if t_br_enter is None and s_gt >= 0.0:
+                    t_br_enter = float(pkt.sim_time_s)
+                    s_br_enter = float(s_gt)
+                if t_br_enter is not None and t_br_exit is None and s_gt >= bridge_gt.length_m:
+                    t_br_exit = float(pkt.sim_time_s)
+                    s_br_exit = float(s_gt)
                 res = skill.step(pkt, ost, depth_override=depth_ov)
                 final_out = res.fsm_out
                 if res.detection is not None:
@@ -434,6 +452,8 @@ def _run_single_crossing(
 
                 if final_out.state == BridgeFsmState.NEXT:
                     reached_next = True
+                    t_fsm_end = float(pkt.sim_time_s)
+                    s_fsm_end = float(s_gt)
                     lon_m, lat_m, yaw_d, gt_past = evaluate_rear_foot_clearance_error(
                         robot_pos_world=rec.pos_world_m,
                         robot_quat_world_wxyz=rec.quat_world_wxyz,
@@ -504,6 +524,19 @@ def _run_single_crossing(
             "bridge_gt": bridge_gt,
             "result": res_obj,
         }
+    if speed_log is not None and reached_next and t_fsm_start is not None and t_fsm_end is not None:
+        dt_full = max(1e-6, t_fsm_end - t_fsm_start)
+        full_spd = float((s_fsm_end - s_fsm_start) / dt_full) if (s_fsm_end is not None and s_fsm_start is not None) else 0.0
+        br_spd = None
+        if t_br_enter is not None and t_br_exit is not None and (t_br_exit > t_br_enter):
+            br_spd = float((s_br_exit - s_br_enter) / (t_br_exit - t_br_enter))
+        speed_log.append({
+            "trial": trial_index,
+            "group": group,
+            "duration_s": round(dt_full, 3),
+            "full_avg_speed_m_s": round(full_spd, 4),
+            "bridge_avg_speed_m_s": round(br_spd, 4) if br_spd is not None else None,
+        })
     return res_obj, media_bundle
 
 
@@ -999,6 +1032,7 @@ def main() -> int:
     # =========================================================================
     print("=== [Tier 3/6] 100 Randomized Full Closed-Loop Real Bridge Crossings + Forced Blind Exit ===")
     tier3_trials: list[SingleCrossingTrialResult] = []
+    tier3_speeds: list[dict] = []
     preview_media: dict | None = None
 
     # 3A: 25 trials directly on inputs/Robocon2027.xml platform_04 (east approach clear of high_wall_00)
@@ -1025,6 +1059,7 @@ def main() -> int:
             max_steps=1250,
             record_media=(i == 0),
             video_path=video_path if (i == 0) else None,
+            speed_log=tier3_speeds,
         )
         tier3_trials.append(res)
         if mb is not None:
@@ -1065,6 +1100,7 @@ def main() -> int:
                 force_occlude_mode="final_segment",
                 final_occ_before_exit_m=0.85,
                 max_steps=1250,
+                speed_log=tier3_speeds,
             )
             tier3_trials.append(res)
             if res.passed:
@@ -1073,12 +1109,28 @@ def main() -> int:
         print(f"  [3B {bname}] done: {sub_pass}/15 pass (total {sum(1 for t in tier3_trials if t.passed)}/{len(tier3_trials)})")
 
     tier3_metrics = aggregate_crossing_trials(tier3_trials)
+    full_spds = [x["full_avg_speed_m_s"] for x in tier3_speeds]
+    br_spds = [x["bridge_avg_speed_m_s"] for x in tier3_speeds if x["bridge_avg_speed_m_s"] is not None]
+    speed_summary = {
+        "count": len(tier3_speeds),
+        "bridge_avg_speed_mean_m_s": round(float(np.mean(br_spds)), 4) if br_spds else 0.0,
+        "bridge_avg_speed_min_m_s": round(float(np.min(br_spds)), 4) if br_spds else 0.0,
+        "bridge_avg_speed_p05_m_s": round(float(np.percentile(br_spds, 5)), 4) if br_spds else 0.0,
+        "full_avg_speed_mean_m_s": round(float(np.mean(full_spds)), 4) if full_spds else 0.0,
+        "full_avg_speed_min_m_s": round(float(np.min(full_spds)), 4) if full_spds else 0.0,
+        "full_avg_speed_p05_m_s": round(float(np.percentile(full_spds, 5)), 4) if full_spds else 0.0,
+        "duration_mean_s": round(float(np.mean([x["duration_s"] for x in tier3_speeds])), 3) if tier3_speeds else 0.0,
+    }
     print(
         f"  Tier 3 TOTAL: {tier3_metrics.passed_count}/100 Pass | Falls={tier3_metrics.fall_count} | "
         f"FalseSwitch={tier3_metrics.false_switch_count} | "
         f"Lon P95={tier3_metrics.lon_p95_cm:.2f}cm (Max={tier3_metrics.lon_max_cm:.2f}cm) | "
         f"Lat P95={tier3_metrics.lat_p95_cm:.2f}cm (Max={tier3_metrics.lat_max_cm:.2f}cm) | "
-        f"Yaw P95={tier3_metrics.yaw_p95_deg:.2f}deg (Max={tier3_metrics.yaw_max_deg:.2f}deg)"
+        f"Yaw P95={tier3_metrics.yaw_p95_deg:.2f}deg (Max={tier3_metrics.yaw_max_deg:.2f}deg) | "
+        f"Speed: bridge={speed_summary['bridge_avg_speed_mean_m_s']:.3f}m/s "
+        f"(min={speed_summary['bridge_avg_speed_min_m_s']:.3f}), "
+        f"full={speed_summary['full_avg_speed_mean_m_s']:.3f}m/s "
+        f"(min={speed_summary['full_avg_speed_min_m_s']:.3f})"
     )
 
     # =========================================================================
@@ -1163,6 +1215,7 @@ def main() -> int:
         "tier1_flat_low_edge": tier1_metrics.__dict__,
         "tier2_wide_low": tier2_wide_metrics.__dict__,
         "tier2_real_centered_20": tier2_real_metrics.__dict__,
+        "tier3_speed_summary": speed_summary,
         "tier3_100_random_blind_exit": {
             **tier3_metrics.__dict__,
             "failed_trials_detail": [

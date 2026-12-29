@@ -85,6 +85,12 @@ PathTrackerNode::PathTrackerNode(const rclcpp::NodeOptions& options)
     cfg.max_wz_rad_s = this->declare_parameter<double>("max_wz_rad_s", cfg.max_wz_rad_s);
     cfg.goal_pos_tol_m = this->declare_parameter<double>("goal_pos_tol_m", cfg.goal_pos_tol_m);
     cfg.goal_yaw_tol_rad = this->declare_parameter<double>("goal_yaw_tol_rad", cfg.goal_yaw_tol_rad);
+    // High-speed fast-gait brief-flight debounce (default 0 = disabled, preserving Stage 3
+    // immediate zero-support stop contract; set 1..2 only for explicit high-speed cruise).
+    cfg.brief_flight_max_ticks = static_cast<int32_t>(
+        this->declare_parameter<int64_t>("brief_flight_max_ticks", cfg.brief_flight_max_ticks));
+    cfg.brief_flight_min_speed_m_s = this->declare_parameter<double>(
+        "brief_flight_min_speed_m_s", cfg.brief_flight_min_speed_m_s);
     cfg.odom_timeout_s = odom_timeout_sec_;
 
     const auto cfg_st = tracker_.configure(cfg);

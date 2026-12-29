@@ -233,6 +233,8 @@ quad_nav_core::PathTrackerConfig from_c_tracker_config(
     cfg.max_dt_s = c.max_dt_s;
     cfg.max_tilt_slow_rad = c.max_tilt_slow_rad;
     cfg.max_tilt_stop_rad = c.max_tilt_stop_rad;
+    cfg.brief_flight_max_ticks = c.brief_flight_max_ticks;
+    cfg.brief_flight_min_speed_m_s = c.brief_flight_min_speed_m_s;
     return cfg;
 }
 
@@ -1042,6 +1044,8 @@ void qnc_default_path_tracker_config(qnc_path_tracker_config_t* out_cfg) {
     out_cfg->max_dt_s = def.max_dt_s;
     out_cfg->max_tilt_slow_rad = def.max_tilt_slow_rad;
     out_cfg->max_tilt_stop_rad = def.max_tilt_stop_rad;
+    out_cfg->brief_flight_max_ticks = def.brief_flight_max_ticks;
+    out_cfg->brief_flight_min_speed_m_s = def.brief_flight_min_speed_m_s;
 }
 
 qnc_path_tracker_t* qnc_path_tracker_create(const qnc_path_tracker_config_t* cfg) {
@@ -1708,6 +1712,8 @@ quad_nav_core::BridgeFsmConfig from_c_fsm_config(const qnc_bridge_fsm_config_t& 
     cfg.verify_max_speed_m_s = c.verify_max_speed_m_s;
     cfg.verify_max_wz_rad_s = c.verify_max_wz_rad_s;
     cfg.verify_settle_ticks = c.verify_settle_ticks;
+    cfg.align_flythrough_ext_m = c.align_flythrough_ext_m;
+    cfg.verify_enter_before_exit_m = c.verify_enter_before_exit_m;
     cfg.tracker = from_c_tracker_config(c.tracker);
     return cfg;
 }
@@ -1896,6 +1902,8 @@ void qnc_default_bridge_fsm_config(qnc_bridge_fsm_config_t* out_cfg) {
     out_cfg->verify_max_speed_m_s = def.verify_max_speed_m_s;
     out_cfg->verify_max_wz_rad_s = def.verify_max_wz_rad_s;
     out_cfg->verify_settle_ticks = def.verify_settle_ticks;
+    out_cfg->align_flythrough_ext_m = def.align_flythrough_ext_m;
+    out_cfg->verify_enter_before_exit_m = def.verify_enter_before_exit_m;
     qnc_default_path_tracker_config(&out_cfg->tracker);
 }
 

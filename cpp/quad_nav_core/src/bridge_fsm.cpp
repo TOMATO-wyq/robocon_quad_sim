@@ -160,10 +160,14 @@ Status validate_bridge_fsm_config(const BridgeFsmConfig& cfg) noexcept {
         !finite_pos(cfg.verify_max_tilt_rad) ||
         !finite_pos(cfg.verify_max_speed_m_s) ||
         !finite_pos(cfg.verify_max_wz_rad_s) ||
-        cfg.verify_settle_ticks < 1) {
+        cfg.verify_settle_ticks < 1 ||
+        !finite_nonneg(cfg.align_flythrough_ext_m) ||
+        !finite_nonneg(cfg.verify_enter_before_exit_m)) {
         return Status::kInvalidArgument;
     }
     if (cfg.min_pre_entry_standoff_m > cfg.pre_entry_gate_dist_m ||
+        cfg.align_flythrough_ext_m > 1.50 ||
+        cfg.verify_enter_before_exit_m > 0.80 ||
         cfg.search_speed_m_s > 1.0 ||
         cfg.align_speed_m_s > 1.0 ||
         cfg.cross_speed_m_s > 1.0 ||
@@ -599,6 +603,7 @@ void BridgeSkillFSM::reset() noexcept {
     prev_odom_y_ = 0.0;
     low_conf_align_ticks_ = 0;
     low_conf_cross_ticks_ = 0;
+    near_collapsed_cross_ticks_ = 0;
 
     verify_settled_ticks_ = 0;
     last_clearance_passed_ = false;
@@ -745,13 +750,14 @@ bool BridgeSkillFSM::build_align_path(double rx, double ry, double ryaw, bool pr
         scfg.lateral_offset_m = -y_h;  // bring y_h -> 0 smoothly
         scfg.frame_yaw_rad = bridge_axis_yaw_odom_;
         scfg.ds_m = cfg_.path_ds_m;
-        scfg.nominal_vx_m_s = std::min(cfg_.align_speed_m_s, 0.30);
-        // Scale nominal_vx down smoothly if lateral shift is steep so analytical peak vy always fits!
+        // Use configured align_speed_m_s (scaling down only when analytical lateral velocity exceeds cap)
+        const double vy_cap = std::max(0.24, cfg_.tracker.max_vy_ff_m_s);
+        scfg.nominal_vx_m_s = cfg_.align_speed_m_s;
         const double peak_vy = compute_quintic_scurve_peak_vy(lon_span, -y_h, scfg.nominal_vx_m_s);
-        if (std::isfinite(peak_vy) && peak_vy > 0.26) {
-            scfg.nominal_vx_m_s = std::max(0.10, scfg.nominal_vx_m_s * (0.24 / peak_vy));
+        if (std::isfinite(peak_vy) && peak_vy > vy_cap) {
+            scfg.nominal_vx_m_s = std::max(0.10, scfg.nominal_vx_m_s * ((vy_cap - 0.02) / peak_vy));
         }
-        scfg.max_lateral_vel_m_s = 0.35;
+        scfg.max_lateral_vel_m_s = std::max(0.35, vy_cap + 0.08);
         scfg.keep_heading_aligned_to_frame = false;
         scfg.start_heading_rad = ryaw;
         scfg.end_heading_rad = bridge_axis_yaw_odom_;
@@ -767,6 +773,29 @@ bool BridgeSkillFSM::build_align_path(double rx, double ry, double ryaw, bool pr
                     true, ryaw, bridge_axis_yaw_odom_) != Status::kOk) {
                 return false;
             }
+        }
+        // Optional tangent fly-through extension past the pre-entry gate so PathTracker
+        // maintains cruise speed through the gate check instead of braking early to a crawl.
+        // Safety gate & min_pre_entry_standoff checks remain strictly enforced in step().
+        if (cfg_.align_flythrough_ext_m > 1e-4 && !path.points.empty()) {
+            const double ca = std::cos(bridge_axis_yaw_odom_);
+            const double sa = std::sin(bridge_axis_yaw_odom_);
+            const PathPoint2D tail = path.points.back();
+            const int n_ext = std::max(1, static_cast<int>(std::ceil(cfg_.align_flythrough_ext_m / cfg_.path_ds_m)));
+            const double step_ext = cfg_.align_flythrough_ext_m / static_cast<double>(n_ext);
+            path.points.reserve(path.points.size() + static_cast<std::size_t>(n_ext));
+            for (int k = 1; k <= n_ext; ++k) {
+                const double d = static_cast<double>(k) * step_ext;
+                PathPoint2D ep{};
+                ep.s = tail.s + d;
+                ep.x = tail.x + d * ca;
+                ep.y = tail.y + d * sa;
+                ep.tangent_yaw = bridge_axis_yaw_odom_;
+                ep.heading_yaw = bridge_axis_yaw_odom_;
+                ep.curvature = 0.0;
+                path.points.push_back(ep);
+            }
+            path.total_length = path.points.back().s;
         }
     } else {
         // Already near pre-entry gate: generate short precision straight/lateral alignment to (-min_standoff, 0)
@@ -792,7 +821,8 @@ bool BridgeSkillFSM::build_align_path(double rx, double ry, double ryaw, bool pr
     return true;
 }
 
-bool BridgeSkillFSM::build_cross_path(double rx, double ry, double start_s_h) noexcept {
+bool BridgeSkillFSM::build_cross_path(
+    double rx, double ry, double start_s_h, bool preserve_integrators) noexcept {
     const double ca = std::cos(bridge_axis_yaw_odom_);
     const double sa = std::sin(bridge_axis_yaw_odom_);
     const double s_start = std::min(start_s_h, bridge_length_m_);
@@ -818,7 +848,11 @@ bool BridgeSkillFSM::build_cross_path(double rx, double ry, double start_s_h) no
     ++plan_version_;
     const double spd = (state_ == BridgeFsmState::kVerify) ? cfg_.verify_speed_m_s : cfg_.cross_speed_m_s;
     configure_tracker_for_speed(spd, cfg_.min_odom_confidence_cross);
-    tracker_.set_path(active_path_);
+    if (preserve_integrators) {
+        tracker_.update_path_in_place(active_path_);
+    } else {
+        tracker_.set_path(active_path_);
+    }
     return true;
 }
 
@@ -1075,15 +1109,35 @@ Status BridgeSkillFSM::step(
         }
     }
 
-    // Global true-airborne / collapsed-confidence 1-tick immediate HOLD across ALL active states
+    // Global true-airborne / collapsed-confidence protection across ALL active states
     // (SEARCH / REACQUIRE / LOCK / ALIGN / CROSS / VERIFY).
-    // True suspension drops confidence to ~0.05 (<= 0.06 in leg_odom & Carbon repro tests),
-    // whereas 0.10 m bridge step-up/step-down flight (~4-5 ticks, sqrt(2*0.10/g)=0.143s) bottoms around ~0.064-0.119.
-    if ((odom_state.health == LegOdomHealth::kAirborne && odom_state.confidence <= 0.06) ||
-        odom_state.confidence <= 0.06) {
+    // - True suspension drops confidence to <= 0.052 (exact 0.05 in leg_odom & Carbon repro tests):
+    //   ALWAYS triggers immediate 1-tick HOLD.
+    // - At high crossing speeds (0.65-0.70 m/s), a normal upright 0.10 m exit step-down
+    //   (sqrt(2*0.10/g) = 0.143 s) can briefly bottom at ~0.055 for a single 20 ms tick before
+    //   touchdown. During CROSS/VERIFY, require 2 consecutive ticks (40 ms) or abnormal tilt
+    //   in the narrow (0.052, 0.060] band; during SEARCH/LOCK/ALIGN, <= 0.10 already holds in 1 tick.
+    if (odom_state.confidence <= 0.052) {
         enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
         populate_common_output(odom_state, x_h, y_h, yaw_h, out);
         return Status::kOk;
+    }
+    if (odom_state.confidence <= 0.060) {
+        const bool in_cross_or_verify =
+            (state_ == BridgeFsmState::kCross || state_ == BridgeFsmState::kVerify);
+        if (!in_cross_or_verify || max_tilt > cfg_.tracker.max_tilt_slow_rad) {
+            enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+            populate_common_output(odom_state, x_h, y_h, yaw_h, out);
+            return Status::kOk;
+        }
+        ++near_collapsed_cross_ticks_;
+        if (near_collapsed_cross_ticks_ >= 2) {
+            enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+            populate_common_output(odom_state, x_h, y_h, yaw_h, out);
+            return Status::kOk;
+        }
+    } else {
+        near_collapsed_cross_ticks_ = 0;
     }
 
     // Helper: check whether Stage 4 track carries a fresh locked bridge pose
@@ -1339,7 +1393,8 @@ Status BridgeSkillFSM::step(
                 entrance_frozen_ = true;
                 state_ = BridgeFsmState::kCross;
                 low_conf_cross_ticks_ = 0;
-                build_cross_path(rx, ry, x_h);
+                near_collapsed_cross_ticks_ = 0;
+                build_cross_path(rx, ry, x_h, false);
                 TrackerOutput tr_out{};
                 tracker_.track(odom_state, dt, tr_out, odom_age_s);
                 out.tracker_out = tr_out;
@@ -1535,8 +1590,8 @@ Status BridgeSkillFSM::step(
                 if (geom_updated) {
                     update_h_frame_anchors();
                     project_robot_into_h(rx, ry, yaw, x_h, y_h, yaw_h);
-                    // Smoothly refresh straight crossing path from current x_h to updated P4 + extra
-                    build_cross_path(rx, ry, std::max(0.0, x_h - 0.05));
+                    // Smoothly refresh straight crossing path in-place (preserving lateral/yaw integrators)
+                    build_cross_path(rx, ry, std::max(0.0, x_h - 0.05), true);
                 }
             } else if (vision_frame_valid && track_locked_valid && !exit_frozen_ &&
                        track_opt->length_known && std::isfinite(track_opt->length_m) &&
@@ -1554,7 +1609,7 @@ Status BridgeSkillFSM::step(
                     exit_locked_ = true;
                     exit_obs_votes_ = std::max(exit_obs_votes_, cfg_.min_exit_obs_votes);
                     update_h_frame_anchors();
-                    build_cross_path(rx, ry, std::max(0.0, x_h - 0.05));
+                    build_cross_path(rx, ry, std::max(0.0, x_h - 0.05), true);
                 }
             }
 
@@ -1595,9 +1650,9 @@ Status BridgeSkillFSM::step(
             }
         }
 
-        // Transition CROSS -> VERIFY gently before front feet step down off exit edge P4
-        // so exit step-down occurs at soft controlled verify_speed_m_s without resetting tracker progress!
-        if (state_ == BridgeFsmState::kCross && x_h >= bridge_length_m_ - 0.34) {
+        // Transition CROSS -> VERIFY at configurable lead distance before exit edge P4
+        // so exit step-down occurs at verify_speed_m_s without resetting tracker progress!
+        if (state_ == BridgeFsmState::kCross && x_h >= bridge_length_m_ - cfg_.verify_enter_before_exit_m) {
             exit_frozen_ = true;
             state_ = BridgeFsmState::kVerify;
             verify_settled_ticks_ = 0;

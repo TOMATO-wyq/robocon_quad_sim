@@ -64,3 +64,12 @@ tracker:
   max_dt_s: 0.25
   max_tilt_slow_rad: 0.24
   max_tilt_stop_rad: 0.45
+
+  # 高速快步态短腾空去抖（默认严格关闭=0，保留阶段 3「零支撑当拍停车」验收契约）
+  # 仅当显式开启（如独木桥高速过桥配置 brief_flight_max_ticks: 2）且同时满足：
+  #   1) 高速巡航（cruise_speed >= brief_flight_min_speed_m_s 且当前速度达标）；
+  #   2) 机身姿态正常（max(|roll|,|pitch|) <= max_tilt_slow_rad）；
+  #   3) 里程计非真悬空/非故障（confidence >= max(min_confidence, 0.15)）；
+  # 才容忍 1~2 拍（20~40 ms @ 50 Hz）快步态自然腾空不断速；超出拍数或违背任一条件立刻刹停。
+  brief_flight_max_ticks: 0
+  brief_flight_min_speed_m_s: 0.45

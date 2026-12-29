@@ -69,6 +69,22 @@ struct PathTrackerConfig {
     double max_dt_s = 0.25;
     double max_tilt_slow_rad = 0.24;     // ~13.8 deg: start scaling down speed
     double max_tilt_stop_rad = 0.45;     // ~25.8 deg: immediate zero-velocity safety stop
+
+    // Configurable high-speed fast-gait brief-flight debounce:
+    // - Why needed: Above ~0.55 m/s, policy.onnx enters a natural trot flight phase
+    //   (1-2 ticks = 20-40 ms at 50 Hz) where LegOdom reports active_stance_legs == 0.
+    //   Zeroing vx_cmd & prev_vx_cmd_ on every 1-2 tick flight causes sawtooth braking
+    //   and caps bridge speed below 0.50 m/s.
+    // - Default behavior: brief_flight_max_ticks = 0 (DISABLED), strictly preserving
+    //   the Stage 3 accepted safety contract ("zero support -> immediate same-tick stop").
+    // - Immediate-stop boundaries even when enabled (brief_flight_max_ticks in [1, 3]):
+    //   1) consecutive unsupported ticks > brief_flight_max_ticks (e.g., >= 3 ticks when set to 2),
+    //   2) true suspension / collapsed confidence (confidence < max(min_confidence, 0.15)),
+    //   3) uninitialized or kFault odometry,
+    //   4) abnormal attitude / falling (max(|roll|, |pitch|) > max_tilt_slow_rad),
+    //   5) low speed / stationary (cruise_speed < brief_flight_min_speed_m_s or robot not cruising fast).
+    int32_t brief_flight_max_ticks = 0;
+    double brief_flight_min_speed_m_s = 0.45;
 };
 
 struct TrackerOutput {
@@ -105,6 +121,9 @@ public:
 
     // Set/replace active path (resets monotonic progress & integrators on new path).
     Status set_path(const Path2D& path) noexcept;
+    // Refresh active path geometry in-place without clearing anti-windup integrators
+    // (used for smooth high-rate visual centerline refinement during bridge crossing).
+    Status update_path_in_place(const Path2D& path) noexcept;
     bool has_path() const noexcept { return has_path_; }
     const Path2D& path() const noexcept { return active_path_; }
 
@@ -145,6 +164,7 @@ private:
     double prev_vx_cmd_ = 0.0;
     double prev_vy_cmd_ = 0.0;
     double prev_wz_cmd_ = 0.0;
+    int32_t brief_flight_streak_ = 0;
 };
 
 }  // namespace quad_nav_core

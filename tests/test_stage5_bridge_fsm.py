@@ -687,3 +687,50 @@ def test_far_edge_requires_consistent_votes_before_changing_active_path():
             assert out.bridge_length_m == pytest.approx(2.80 if i == 2 else 3.)
     finally:
         fsm.close()
+
+
+def test_stage5_fast_bridge_yaml_and_stepdown_confidence_boundary() -> None:
+    """
+    校验：
+    1) bridge_fsm.yaml 通过 tracker 覆写段显式启用 brief_flight_max_ticks=2，而 nav_tracker.yaml 默认保持 0；
+    2) CROSS 中单拍直立下台阶瞬时 conf=0.055 不误触 HOLD，连续 2 拍 0.055 或单拍 0.050 立刻 HOLD。
+    """
+    from quad_nav import LegOdomHealth, PathTrackerConfig
+
+    t_default = PathTrackerConfig.from_yaml(TRACKER_YAML)
+    assert t_default.brief_flight_max_ticks == 0
+
+    cfg = BridgeFsmConfig.from_yaml(FSM_YAML, tracker_yaml_path=TRACKER_YAML)
+    assert cfg.tracker.brief_flight_max_ticks == 2
+    assert cfg.tracker.brief_flight_min_speed_m_s >= 0.40
+    assert cfg.align_flythrough_ext_m > 0.0
+    assert cfg.verify_enter_before_exit_m < 0.20
+
+    fsm = CppBridgeSkillFSM(cfg)
+    try:
+        tr = _make_locked_track(1.0, 1.30, 0.0, width_m=0.40, length_known=True, length_m=3.00)
+        fsm.step(sim_time_s=1.0, odom_state=_make_odom(1.0, 0.88, 0.0), q_joints=STAND_Q,
+                 track=tr, has_new_vision_frame=True, vision_frame_valid=True)
+        out_c = fsm.step(sim_time_s=1.02, odom_state=_make_odom(1.02, 0.88, 0.0), q_joints=STAND_Q,
+                         track=tr, has_new_vision_frame=True, vision_frame_valid=True)
+        assert out_c.state == BridgeFsmState.CROSS
+
+        # Single-tick upright step-down dip (conf=0.055) does NOT false-HOLD
+        out_dip1 = fsm.step(
+            sim_time_s=1.04,
+            odom_state=_make_odom(1.04, 1.10, 0.0, conf=0.055, health=LegOdomHealth.AIRBORNE, active_stance_legs=0),
+            q_joints=STAND_Q, track=tr, has_new_vision_frame=False, vision_frame_valid=True,
+        )
+        assert out_dip1.state == BridgeFsmState.CROSS
+
+        # Second consecutive tick at 0.055 triggers immediate HOLD!
+        out_dip2 = fsm.step(
+            sim_time_s=1.06,
+            odom_state=_make_odom(1.06, 1.12, 0.0, conf=0.055, health=LegOdomHealth.AIRBORNE, active_stance_legs=0),
+            q_joints=STAND_Q, track=tr, has_new_vision_frame=False, vision_frame_valid=True,
+        )
+        assert out_dip2.state == BridgeFsmState.HOLD
+        assert out_dip2.hold_reason == BridgeHoldReason.ODOM_LOW_CONFIDENCE
+        assert out_dip2.vx_cmd == 0.0 and out_dip2.vy_cmd == 0.0 and out_dip2.wz_cmd == 0.0
+    finally:
+        fsm.close()

@@ -144,6 +144,15 @@ BridgeFsmNode::BridgeFsmNode(const rclcpp::NodeOptions& options)
     cfg.max_align_time_s = this->declare_parameter<double>("max_align_time_s", cfg.max_align_time_s);
     cfg.cross_speed_m_s = this->declare_parameter<double>("cross_speed_m_s", cfg.cross_speed_m_s);
     cfg.verify_speed_m_s = this->declare_parameter<double>("verify_speed_m_s", cfg.verify_speed_m_s);
+    cfg.align_flythrough_ext_m = this->declare_parameter<double>(
+        "align_flythrough_ext_m", cfg.align_flythrough_ext_m);
+    cfg.verify_enter_before_exit_m = this->declare_parameter<double>(
+        "verify_enter_before_exit_m", cfg.verify_enter_before_exit_m);
+    // High-speed fast-gait brief-flight debounce (default 0 = disabled; immediate stop on >= max+1 ticks or true airborne).
+    cfg.tracker.brief_flight_max_ticks = static_cast<int32_t>(
+        this->declare_parameter<int64_t>("brief_flight_max_ticks", cfg.tracker.brief_flight_max_ticks));
+    cfg.tracker.brief_flight_min_speed_m_s = this->declare_parameter<double>(
+        "brief_flight_min_speed_m_s", cfg.tracker.brief_flight_min_speed_m_s);
     cfg.max_early_vision_loss_frames = static_cast<int32_t>(
         this->declare_parameter<int64_t>("max_early_vision_loss_frames", cfg.max_early_vision_loss_frames));
     cfg.early_vision_timeout_s = this->declare_parameter<double>("early_vision_timeout_s", cfg.early_vision_timeout_s);

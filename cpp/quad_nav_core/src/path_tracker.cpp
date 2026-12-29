@@ -117,7 +117,8 @@ Status validate_path_tracker_config(const PathTrackerConfig& cfg) noexcept {
         !finite_pos(cfg.odom_timeout_s) ||
         !finite_pos(cfg.max_dt_s) ||
         !finite_pos(cfg.max_tilt_slow_rad) ||
-        !finite_pos(cfg.max_tilt_stop_rad)) {
+        !finite_pos(cfg.max_tilt_stop_rad) ||
+        !finite_nonneg(cfg.brief_flight_min_speed_m_s)) {
         return Status::kInvalidArgument;
     }
     if (cfg.lookahead_max_m < cfg.lookahead_min_m ||
@@ -126,7 +127,9 @@ Status validate_path_tracker_config(const PathTrackerConfig& cfg) noexcept {
         cfg.max_vx_fwd_m_s > 1.0 ||
         cfg.max_vx_bwd_m_s > 1.0 ||
         cfg.max_vy_m_s > 1.0 ||
-        cfg.max_wz_rad_s > 1.0) {
+        cfg.max_wz_rad_s > 1.0 ||
+        cfg.brief_flight_max_ticks < 0 ||
+        cfg.brief_flight_max_ticks > 3) {
         return Status::kInvalidArgument;
     }
     return Status::kOk;
@@ -161,6 +164,7 @@ void PathTracker::reset() noexcept {
     prev_vx_cmd_ = 0.0;
     prev_vy_cmd_ = 0.0;
     prev_wz_cmd_ = 0.0;
+    brief_flight_streak_ = 0;
 }
 
 uint64_t PathTracker::compute_path_signature(const Path2D& path) noexcept {
@@ -190,7 +194,22 @@ Status PathTracker::set_path(const Path2D& path) noexcept {
     has_progress_ = false;
     last_s_proj_ = 0.0;
     reached_ = false;
+    brief_flight_streak_ = 0;
     reset_integrators();
+    return Status::kOk;
+}
+
+Status PathTracker::update_path_in_place(const Path2D& path) noexcept {
+    const Status st = validate_path2d(path);
+    if (st != Status::kOk) {
+        return st;
+    }
+    active_path_ = path;
+    active_path_sig_ = compute_path_signature(active_path_);
+    has_path_ = true;
+    has_progress_ = false;
+    last_s_proj_ = 0.0;
+    reached_ = false;
     return Status::kOk;
 }
 
@@ -206,6 +225,7 @@ void PathTracker::emit_safety_stop(TrackerStatus reason, TrackerOutput& out) noe
     prev_vx_cmd_ = 0.0;
     prev_vy_cmd_ = 0.0;
     prev_wz_cmd_ = 0.0;
+    brief_flight_streak_ = 0;
 }
 
 double PathTracker::project_monotonic(const Path2D& path, double px, double py) noexcept {
@@ -339,17 +359,54 @@ Status PathTracker::track(
         return Status::kInvalidQuaternion;
     }
 
-    // Confidence is filtered. On the first two unsupported ticks it can
-    // remain high even though no leg contributed to the current estimate.
-    if (!odom_state.initialized || odom_state.active_stance_legs == 0 ||
-        (odom_state.health != LegOdomHealth::kHealthy && odom_state.health != LegOdomHealth::kDegraded) ||
-        odom_state.confidence < cfg_.min_confidence) {
+    // 4. Attitude safety check & support/airborne protection
+    const double max_tilt = std::max(std::abs(roll), std::abs(pitch));
+    const bool hard_odom_fault =
+        !odom_state.initialized ||
+        odom_state.health == LegOdomHealth::kUninitialized ||
+        odom_state.health == LegOdomHealth::kFault ||
+        odom_state.confidence < cfg_.min_confidence;
+    if (hard_odom_fault) {
         emit_safety_stop(TrackerStatus::kSafetyStopLowConfidence, out);
         return Status::kOk;
     }
 
-    // 4. Attitude safety monitor (large roll/pitch)
-    const double max_tilt = std::max(std::abs(roll), std::abs(pitch));
+    // Confidence is filtered. On the first two unsupported ticks it can
+    // remain high even though no leg contributed to the current estimate.
+    // Default behavior (cfg_.brief_flight_max_ticks == 0) strictly preserves
+    // Stage 3's zero-support immediate same-tick stop.
+    // When explicitly enabled (1..3 ticks) for high-speed trot cruise, tolerate
+    // at most brief_flight_max_ticks consecutive unsupported ticks ONLY while
+    // cruising fast, upright (max_tilt <= max_tilt_slow_rad), and confidence has
+    // not collapsed (>= max(min_confidence, 0.15)). Exceeding the tick budget or
+    // failing any guard triggers immediate emit_safety_stop().
+    const bool unsupported_now =
+        (odom_state.active_stance_legs == 0) ||
+        (odom_state.health == LegOdomHealth::kAirborne);
+    if (unsupported_now) {
+        const double body_speed = std::hypot(odom_state.vel_body[0], odom_state.vel_body[1]);
+        const double prev_cmd_speed = std::hypot(prev_vx_cmd_, prev_vy_cmd_);
+        const bool fast_cruise_active =
+            (cfg_.cruise_speed_m_s >= cfg_.brief_flight_min_speed_m_s) &&
+            (body_speed >= 0.70 * cfg_.brief_flight_min_speed_m_s ||
+             prev_cmd_speed >= 0.85 * cfg_.brief_flight_min_speed_m_s);
+        const bool attitude_normal = (max_tilt <= cfg_.max_tilt_slow_rad);
+        const bool not_collapsed_airborne =
+            (odom_state.confidence >= std::max(cfg_.min_confidence, 0.15));
+        if (cfg_.brief_flight_max_ticks > 0 &&
+            fast_cruise_active &&
+            attitude_normal &&
+            not_collapsed_airborne &&
+            brief_flight_streak_ < cfg_.brief_flight_max_ticks) {
+            ++brief_flight_streak_;
+        } else {
+            emit_safety_stop(TrackerStatus::kSafetyStopLowConfidence, out);
+            return Status::kOk;
+        }
+    } else {
+        brief_flight_streak_ = 0;
+    }
+
     if (max_tilt > cfg_.max_tilt_stop_rad) {
         emit_safety_stop(TrackerStatus::kSafetyStopTilt, out);
         return Status::kOk;
@@ -404,6 +461,7 @@ Status PathTracker::track(
         prev_vx_cmd_ = 0.0;
         prev_vy_cmd_ = 0.0;
         prev_wz_cmd_ = 0.0;
+        brief_flight_streak_ = 0;
 
         out = TrackerOutput{};
         out.vx_cmd = 0.0;
@@ -520,8 +578,8 @@ Status PathTracker::track(
     const bool yaw_sat = yaw_vel_sat || yaw_rate_sat;
     const bool saturated = lin_sat || yaw_sat;
 
-    // 11. Small clamped anti-windup integral: clear immediately on saturation or degraded health
-    if (odom_state.health != LegOdomHealth::kHealthy) {
+    // 11. Small clamped anti-windup integral: clear immediately on saturation, degraded health, or brief flight
+    if (odom_state.health != LegOdomHealth::kHealthy || unsupported_now) {
         reset_integrators();
     } else {
         if (lin_sat) {

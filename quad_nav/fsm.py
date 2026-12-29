@@ -128,6 +128,8 @@ class BridgeFsmConfig:
     verify_max_speed_m_s: float = 0.18
     verify_max_wz_rad_s: float = 0.28
     verify_settle_ticks: int = 4
+    align_flythrough_ext_m: float = 0.0
+    verify_enter_before_exit_m: float = 0.34
 
     tracker: PathTrackerConfig = field(default_factory=PathTrackerConfig)
 
@@ -159,13 +161,21 @@ class BridgeFsmConfig:
                 kwargs[k] = bool(v)
             else:
                 kwargs[k] = float(v)
-        if tracker_yaml_path is not None:
-            kwargs["tracker"] = PathTrackerConfig.from_yaml(tracker_yaml_path)
-        elif "tracker" in raw and isinstance(raw["tracker"], dict):
+        base_tracker = (
+            PathTrackerConfig.from_yaml(tracker_yaml_path)
+            if tracker_yaml_path is not None
+            else PathTrackerConfig()
+        )
+        if "tracker" in raw and isinstance(raw["tracker"], dict):
             valid_t = {f.name for f in fields(PathTrackerConfig)}
-            kwargs["tracker"] = PathTrackerConfig(**{
-                k: float(v) for k, v in raw["tracker"].items() if k in valid_t
-            })
+            tracker_int_fields = {"brief_flight_max_ticks"}
+            merged_t = {f.name: getattr(base_tracker, f.name) for f in fields(PathTrackerConfig)}
+            for k, v in raw["tracker"].items():
+                if k in valid_t:
+                    merged_t[k] = int(v) if k in tracker_int_fields else float(v)
+            kwargs["tracker"] = PathTrackerConfig(**merged_t)
+        else:
+            kwargs["tracker"] = base_tracker
         return cls(**kwargs)
 
 

@@ -2,22 +2,22 @@
 # 适配 inputs/Robocon2027.xml platform_04 (W=0.40 m, H=0.10 m, L=3.00 m) 及可扩展独木桥尺寸
 
 fsm:
-  # SEARCH：沿已确认安全前方小段低速探索推进，同时持续喂阶段 4 verify()
-  search_speed_m_s: 0.24
+  # SEARCH：沿已确认安全前方小段探索推进，同时持续喂阶段 4 verify()
+  search_speed_m_s: 0.50
   search_step_m: 0.85
   search_max_dist_m: 2.50
 
-  # H 系规划模板与各阶段速度标定（P1 = (-a, 0), a=0.85m; cross_speed=0.43m/s 经实测可稳健跨上 0.10m 台阶）
+  # H 系规划模板与各阶段速度标定（P1 = (-a, 0), a=0.85m；直通对准 + 0.66 m/s 高速过桥，目标纯桥与全程均速均 > 0.50 m/s）
   approach_offset_a_m: 0.85
   pre_entry_gate_dist_m: 0.42
   min_pre_entry_standoff_m: 0.22
-  align_lat_tol_m: 0.015
-  align_yaw_tol_rad: 0.030
-  align_speed_m_s: 0.34
+  align_lat_tol_m: 0.022
+  align_yaw_tol_rad: 0.038
+  align_speed_m_s: 0.56
   max_align_time_s: 8.0
-  cross_speed_m_s: 0.43
-  verify_speed_m_s: 0.24
-  exit_clear_target_extra_m: 0.36
+  cross_speed_m_s: 0.66
+  verify_speed_m_s: 0.45
+  exit_clear_target_extra_m: 0.70
   path_ds_m: 0.02
   default_bridge_length_m: 3.00
   default_bridge_width_m: 0.40
@@ -73,3 +73,22 @@ fsm:
   verify_max_speed_m_s: 0.18
   verify_max_wz_rad_s: 0.28
   verify_settle_ticks: 4
+
+  # 直通对准延展与延后 VERIFY 切换（保留全部门控与后足 FK 清线安全契约）
+  # - align_flythrough_ext_m: 在入口门控点 -pre_entry_gate_dist_m 后追加 0.60 m 切向延展，避免门前提前刹停；
+  # - verify_enter_before_exit_m: 距出口边线 0.05 m 时再切入 VERIFY 降速，避免桥面提前 34 cm 降速。
+  align_flythrough_ext_m: 0.60
+  verify_enter_before_exit_m: 0.05
+
+# 独木桥专用 PathTracker 覆写参数（合并覆盖 nav_tracker.yaml 默认值；不影响阶段 3 默认安全契约）
+tracker:
+  decel_m_s2: 1.40
+  max_lat_accel_m_s2: 0.90
+  max_vy_ff_m_s: 0.35
+  lookahead_max_m: 0.14
+  max_ax_m_s2: 2.40
+  max_ay_m_s2: 1.80
+  # 显式开启高速快步态短腾空去抖（最多容忍 2 拍=40 ms，须高速巡航且姿态正常、置信度>=0.15；
+  # 第 3 拍无支撑或真悬空/倾角异常/低速立刻刹停归零）
+  brief_flight_max_ticks: 2
+  brief_flight_min_speed_m_s: 0.45

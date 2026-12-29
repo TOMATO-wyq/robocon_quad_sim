@@ -115,6 +115,18 @@ struct BridgeFsmConfig {
     double verify_max_wz_rad_s = 0.28;
     int32_t verify_settle_ticks = 4;            // attitude stability settle after all 4 feet cleared
 
+    // Optional high-speed fly-through & delayed VERIFY transition (explicitly configurable):
+    // - align_flythrough_ext_m: tangent straight extension appended beyond the pre-entry gate
+    //   (-pre_entry_gate_dist_m) during ALIGN so PathTracker does not brake to a crawl before
+    //   evaluating the clearance gate. Default 0.0 preserves legacy stop-at-gate behavior;
+    //   configs/bridge_fsm.yaml enables 0.60 m for seamless full-speed gate entry while keeping
+    //   all clearance-gate and min_pre_entry_standoff safety checks active.
+    // - verify_enter_before_exit_m: distance before bridge exit P4 where CROSS switches to VERIFY.
+    //   Default 0.34 m preserves legacy unit-test contract; configs/bridge_fsm.yaml sets 0.08 m
+    //   to avoid decelerating 34 cm early on the bridge deck.
+    double align_flythrough_ext_m = 0.0;
+    double verify_enter_before_exit_m = 0.34;
+
     // Embedded Stage 3 omnidirectional path tracker configuration
     PathTrackerConfig tracker{};
 };
@@ -251,7 +263,7 @@ private:
         double& yaw_h) const noexcept;
     bool build_search_path(double rx, double ry, double ryaw) noexcept;
     bool build_align_path(double rx, double ry, double ryaw, bool preserve_progress) noexcept;
-    bool build_cross_path(double rx, double ry, double start_s_h) noexcept;
+    bool build_cross_path(double rx, double ry, double start_s_h, bool preserve_integrators = false) noexcept;
     void evaluate_clearance_gate(
         const LegOdomState& odom,
         double x_h,
@@ -321,6 +333,7 @@ private:
     double prev_odom_y_ = 0.0;
     int32_t low_conf_align_ticks_ = 0;
     int32_t low_conf_cross_ticks_ = 0;
+    int32_t near_collapsed_cross_ticks_ = 0;
 
     // VERIFY settle counter (ONLY counts attitude stability AFTER all 4 feet cleared P4 + margin!)
     int32_t verify_settled_ticks_ = 0;

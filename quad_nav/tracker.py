@@ -84,13 +84,24 @@ class PathTrackerConfig:
     max_dt_s: float = 0.25
     max_tilt_slow_rad: float = 0.24
     max_tilt_stop_rad: float = 0.45
+    # 可配置高速快步态短腾空去抖：
+    # - 默认 0（严格关闭），完整保留阶段 3「零支撑当拍停车」安全契约；
+    # - 仅在显式配置（1..3，推荐 2 拍=40 ms）且高速巡航、姿态正常、非真悬空时容忍自然短腾空，
+    #   超出拍数、低速、倾角异常或真悬空（confidence < max(min_confidence, 0.15)）立刻刹停。
+    brief_flight_max_ticks: int = 0
+    brief_flight_min_speed_m_s: float = 0.45
 
     @classmethod
     def from_yaml(cls, yaml_path: str | Path) -> "PathTrackerConfig":
         raw = yaml.safe_load(Path(yaml_path).read_text(encoding="utf-8")) or {}
         sec = raw.get("tracker", raw)
+        int_fields = {"brief_flight_max_ticks"}
         valid_keys = {f.name for f in fields(cls)}
-        kwargs = {k: float(v) for k, v in sec.items() if k in valid_keys}
+        kwargs = {
+            k: (int(v) if k in int_fields else float(v))
+            for k, v in sec.items()
+            if k in valid_keys
+        }
         return cls(**kwargs)
 
 
@@ -122,8 +133,10 @@ class TrackerOutput:
 def _to_c_tracker_config(cfg: PathTrackerConfig) -> _QncPathTrackerConfig:
     c = _QncPathTrackerConfig()
     c.struct_size = ctypes.sizeof(_QncPathTrackerConfig)
+    int_fields = {"brief_flight_max_ticks"}
     for f in fields(PathTrackerConfig):
-        setattr(c, f.name, float(getattr(cfg, f.name)))
+        val = getattr(cfg, f.name)
+        setattr(c, f.name, int(val) if f.name in int_fields else float(val))
     return c
 
 

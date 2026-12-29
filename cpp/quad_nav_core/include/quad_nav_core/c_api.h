@@ -178,6 +178,8 @@ typedef struct qnc_path_tracker_config_t {
     double max_dt_s;
     double max_tilt_slow_rad;
     double max_tilt_stop_rad;
+    int32_t brief_flight_max_ticks;       // default 0 (disabled); 1..3 for high-speed trot debounce
+    double brief_flight_min_speed_m_s;    // minimum cruise speed (m/s) before brief-flight debounce activates
 } qnc_path_tracker_config_t;
 
 typedef struct qnc_tracker_output_t {
@@ -412,6 +414,8 @@ typedef struct qnc_bridge_fsm_config_t {
     double verify_max_speed_m_s;
     double verify_max_wz_rad_s;
     int32_t verify_settle_ticks;
+    double align_flythrough_ext_m;
+    double verify_enter_before_exit_m;
     qnc_path_tracker_config_t tracker;
 } qnc_bridge_fsm_config_t;
 

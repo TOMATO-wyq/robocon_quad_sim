@@ -832,6 +832,124 @@ void test_stage3_path_generator_and_tracker() {
           "C API must not return a previous command for a bad odometry packet");
     qnc_path_tracker_destroy(c_tr);
 #endif
+
+    // Configurable high-speed fast-gait brief-flight debounce tests:
+    // 1) Default (brief_flight_max_ticks == 0) MUST stop on tick 1 of active_stance_legs == 0 even at 0.65 m/s.
+    // 2) Enabled (brief_flight_max_ticks == 2, min_speed == 0.45) tolerates 1-2 ticks of upright high-speed flight,
+    //    resets cleanly on touchdown, and stops IMMEDIATELY on tick 3 (>= 3 ticks) or true suspension / tilt / low speed.
+    {
+        Path2D straight{};
+        check(generate_straight_path(Eigen::Vector2d(0.0, 0.0), Eigen::Vector2d(3.0, 0.0), 0.02, straight) == Status::kOk,
+              "Stage3 brief-flight path");
+
+        // Config validation
+        PathTrackerConfig bad_cfg{};
+        bad_cfg.brief_flight_max_ticks = -1;
+        check(validate_path_tracker_config(bad_cfg) == Status::kInvalidArgument, "Reject brief_flight_max_ticks < 0");
+        bad_cfg.brief_flight_max_ticks = 4;
+        check(validate_path_tracker_config(bad_cfg) == Status::kInvalidArgument, "Reject brief_flight_max_ticks > 3");
+        bad_cfg.brief_flight_max_ticks = 2;
+        bad_cfg.brief_flight_min_speed_m_s = -0.1;
+        check(validate_path_tracker_config(bad_cfg) == Status::kInvalidArgument, "Reject negative min speed");
+
+        // Helper for high-speed cruising odom
+        auto make_cruise_odom = [](double t, double x, double vx, int32_t stance, LegOdomHealth h, double conf, double pitch_rad = 0.0) {
+            LegOdomState o{};
+            o.sim_time_s = t;
+            o.initialized = true;
+            o.health = h;
+            o.confidence = conf;
+            o.active_stance_legs = stance;
+            o.pos_odom = {x, 0.0, 0.0};
+            o.vel_odom = {vx, 0.0, 0.0};
+            o.vel_body = {vx, 0.0, 0.0};
+            o.quat_odom_body_wxyz = {std::cos(0.5 * pitch_rad), 0.0, std::sin(0.5 * pitch_rad), 0.0};
+            return o;
+        };
+
+        // 1) Default config (brief_flight_max_ticks == 0): stops immediately on tick 1 even at 0.65 m/s!
+        PathTrackerConfig def_fast{};
+        check(def_fast.brief_flight_max_ticks == 0, "Default brief_flight_max_ticks must be 0");
+        def_fast.cruise_speed_m_s = 0.65;
+        def_fast.max_vx_fwd_m_s = 0.80;
+        def_fast.max_ax_m_s2 = 2.5;
+        PathTracker tr_def(def_fast);
+        check(tr_def.set_path(straight) == Status::kOk, "def_fast set_path");
+        TrackerOutput out{};
+        for (int k = 0; k < 20; ++k) {
+            check(tr_def.track(make_cruise_odom(0.02 * (k + 1), 0.01 * k, 0.62, 2, LegOdomHealth::kHealthy, 0.90), 0.02, out) == Status::kOk,
+                  "def_fast cruise warmup");
+        }
+        check(out.vx_cmd > 0.50, "def_fast reached high speed");
+        check(tr_def.track(make_cruise_odom(0.42, 0.22, 0.62, 0, LegOdomHealth::kDegraded, 0.45), 0.02, out) == Status::kOk,
+              "def_fast unsupported tick");
+        check(out.tracker_status == TrackerStatus::kSafetyStopLowConfidence &&
+              out.vx_cmd == 0.0 && out.vy_cmd == 0.0 && out.wz_cmd == 0.0,
+              "Default brief_flight_max_ticks=0 stops immediately on tick 1");
+
+        // 2) Enabled (brief_flight_max_ticks == 2, min_speed == 0.45):
+        PathTrackerConfig en_cfg = def_fast;
+        en_cfg.brief_flight_max_ticks = 2;
+        en_cfg.brief_flight_min_speed_m_s = 0.45;
+        en_cfg.min_confidence = 0.03;  // simulate BridgeSkillFSM CROSS low min_confidence
+        PathTracker tr_en(en_cfg);
+        check(tr_en.set_path(straight) == Status::kOk, "en_cfg set_path");
+        for (int k = 0; k < 20; ++k) {
+            check(tr_en.track(make_cruise_odom(0.02 * (k + 1), 0.01 * k, 0.62, 2, LegOdomHealth::kHealthy, 0.90), 0.02, out) == Status::kOk,
+                  "en_cfg warmup");
+        }
+        check(out.vx_cmd > 0.55, "en_cfg at high speed");
+        // Tick 1 & Tick 2 of natural brief flight: maintain speed without zeroing!
+        check(tr_en.track(make_cruise_odom(0.42, 0.22, 0.62, 0, LegOdomHealth::kAirborne, 0.42), 0.02, out) == Status::kOk,
+              "en_cfg flight tick 1");
+        check(out.tracker_status == TrackerStatus::kTracking && out.vx_cmd > 0.50,
+              "Enabled debounce keeps speed on flight tick 1");
+        check(tr_en.track(make_cruise_odom(0.44, 0.23, 0.62, 0, LegOdomHealth::kAirborne, 0.22), 0.02, out) == Status::kOk,
+              "en_cfg flight tick 2");
+        check(out.tracker_status == TrackerStatus::kTracking && out.vx_cmd > 0.50,
+              "Enabled debounce keeps speed on flight tick 2");
+        // Tick 3 of consecutive flight (>= 3 ticks): IMMEDIATE safety stop!
+        check(tr_en.track(make_cruise_odom(0.46, 0.24, 0.62, 0, LegOdomHealth::kAirborne, 0.18), 0.02, out) == Status::kOk,
+              "en_cfg flight tick 3");
+        check(out.tracker_status == TrackerStatus::kSafetyStopLowConfidence &&
+              out.vx_cmd == 0.0 && out.vy_cmd == 0.0 && out.wz_cmd == 0.0,
+              "Enabled debounce stops IMMEDIATELY on tick 3 (>= 3 unsupported ticks)");
+
+        // Touchdown resets streak; true suspension (collapsed conf=0.05) stops on tick 1!
+        for (int k = 0; k < 15; ++k) {
+            check(tr_en.track(make_cruise_odom(0.48 + 0.02 * k, 0.30 + 0.01 * k, 0.62, 2, LegOdomHealth::kHealthy, 0.90), 0.02, out) == Status::kOk,
+                  "en_cfg re-accel");
+        }
+        check(out.vx_cmd > 0.50, "en_cfg back at speed");
+        check(tr_en.track(make_cruise_odom(0.80, 0.46, 0.62, 0, LegOdomHealth::kAirborne, 0.05), 0.02, out) == Status::kOk,
+              "en_cfg true suspension");
+        check(out.tracker_status == TrackerStatus::kSafetyStopLowConfidence && out.vx_cmd == 0.0,
+              "True suspension (conf=0.05) stops immediately on tick 1 even with debounce enabled");
+
+        // Abnormal tilt during brief flight stops immediately on tick 1!
+        for (int k = 0; k < 15; ++k) {
+            check(tr_en.track(make_cruise_odom(0.82 + 0.02 * k, 0.50 + 0.01 * k, 0.62, 2, LegOdomHealth::kHealthy, 0.90), 0.02, out) == Status::kOk,
+                  "en_cfg re-accel tilt");
+        }
+        check(tr_en.track(make_cruise_odom(1.14, 0.66, 0.62, 0, LegOdomHealth::kAirborne, 0.42, 0.30), 0.02, out) == Status::kOk,
+              "en_cfg tilted flight");
+        check(out.tracker_status == TrackerStatus::kSafetyStopLowConfidence && out.vx_cmd == 0.0,
+              "Tilted unsupported tick stops immediately on tick 1");
+
+        // Low cruise speed (< brief_flight_min_speed_m_s) stops immediately on tick 1!
+        PathTrackerConfig low_spd = en_cfg;
+        low_spd.cruise_speed_m_s = 0.35;
+        PathTracker tr_low(low_spd);
+        check(tr_low.set_path(straight) == Status::kOk, "low_spd set_path");
+        for (int k = 0; k < 10; ++k) {
+            check(tr_low.track(make_cruise_odom(0.02 * (k + 1), 0.01 * k, 0.32, 2, LegOdomHealth::kHealthy, 0.90), 0.02, out) == Status::kOk,
+                  "low_spd warmup");
+        }
+        check(tr_low.track(make_cruise_odom(0.24, 0.12, 0.32, 0, LegOdomHealth::kDegraded, 0.45), 0.02, out) == Status::kOk,
+              "low_spd unsupported");
+        check(out.tracker_status == TrackerStatus::kSafetyStopLowConfidence && out.vx_cmd == 0.0,
+              "Low-speed cruise (< brief_flight_min_speed_m_s) stops immediately on tick 1");
+    }
 }
 
 struct SynthBox {

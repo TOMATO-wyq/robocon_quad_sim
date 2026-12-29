@@ -199,6 +199,8 @@ class _QncPathTrackerConfig(ctypes.Structure):
         ("max_dt_s", ctypes.c_double),
         ("max_tilt_slow_rad", ctypes.c_double),
         ("max_tilt_stop_rad", ctypes.c_double),
+        ("brief_flight_max_ticks", ctypes.c_int32),
+        ("brief_flight_min_speed_m_s", ctypes.c_double),
     ]
 
 
@@ -445,6 +447,8 @@ class _QncBridgeFsmConfig(ctypes.Structure):
         ("verify_max_speed_m_s", ctypes.c_double),
         ("verify_max_wz_rad_s", ctypes.c_double),
         ("verify_settle_ticks", ctypes.c_int32),
+        ("align_flythrough_ext_m", ctypes.c_double),
+        ("verify_enter_before_exit_m", ctypes.c_double),
         ("tracker", _QncPathTrackerConfig),
     ]
 
