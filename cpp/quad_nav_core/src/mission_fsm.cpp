@@ -738,19 +738,33 @@ Status MissionManager::step(
         return Status::kOk;
     }
     const bool jumping = executing_jump(mission_state_, stage_index_, action_request_, action_feedback_);
+    const bool descending_stairs_cross =
+        (mission_state_ == MissionState::kRunningStage &&
+         stage_index_ < cfg_.num_stages &&
+         cfg_.stages[static_cast<std::size_t>(stage_index_)].obstacle_type == ObstacleType::kStairs &&
+         cfg_.stages[static_cast<std::size_t>(stage_index_)].expect_descending &&
+         active_skill_state_ == BridgeFsmState::kCross);
     if (odom_state.health == LegOdomHealth::kAirborne && !jumping) {
         ++airborne_ticks_;
         if (airborne_ticks_ >= 8) {
             enter_safety_hold(BridgeHoldReason::kOdomLowConfidence, MissionFailureAttribution::kOdomDrift, out);
-        } else {
+            populate_output(sim_time_s, odom_state, out);
+            return Status::kOk;
+        }
+        const bool brief_stair_flight =
+            descending_stairs_cross && airborne_ticks_ <= 4 &&
+            quat_to_tilt(odom_state.quat_odom_body_wxyz) <= 0.55 &&
+            odom_state.confidence >= 0.15;
+        if (!brief_stair_flight) {
             out.vx_cmd = 0.0;
             out.vy_cmd = 0.0;
             out.wz_cmd = 0.0;
+            populate_output(sim_time_s, odom_state, out);
+            return Status::kOk;
         }
-        populate_output(sim_time_s, odom_state, out);
-        return Status::kOk;
+    } else {
+        airborne_ticks_ = 0;
     }
-    airborne_ticks_ = 0;
 
     // When external action controller (jump/crouch/foothold) is executing with airborne exemption,
     // keep MissionManager alive & yield velocity control cleanly without inner walk-FSM e-stop.
