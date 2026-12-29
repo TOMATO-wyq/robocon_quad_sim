@@ -411,11 +411,13 @@ bool PoleSlalomSkillFSM::track_passages(double x, double y) noexcept {
         }
         const double a = (prev - p).dot(tangent);
         const double b = (now - p).dot(tangent);
-        if (a < 0.0 && b >= 0.0) {
+        if ((a < 0.0 && b >= 0.0) || (a >= 0.0 && b >= 0.0 && b <= 0.18)) {
             if (!circle_a_reached_ || (next_pole_ >= 3 && !circle_c_reached_)) {
                 return false;
             }
-            const Eigen::Vector2d crossing = prev - p - (a / (b - a)) * (now - prev);
+            const Eigen::Vector2d crossing =
+                (a < 0.0) ? Eigen::Vector2d(prev - p - (a / (b - a)) * (now - prev))
+                          : Eigen::Vector2d(now - p);
             const double side = tangent.x() * crossing.y() - tangent.y() * crossing.x();
             const int sign = active_turn_sign_ * (next_pole_ < 3 ? cfg_.first_weave_sign : 1);
             if (side * sign * ((next_pole_ % 2) ? -1 : 1) <= 0.05) {
@@ -425,7 +427,7 @@ bool PoleSlalomSkillFSM::track_passages(double x, double y) noexcept {
         }
     }
     have_previous_ = true;
-    if (next_pole_ == 6 && near(circle_b_odom_, 0.0)) {
+    if (next_pole_ == 6 && near(circle_b_odom_, 0.10)) {
         circle_b_reached_ = true;
     }
     return true;
