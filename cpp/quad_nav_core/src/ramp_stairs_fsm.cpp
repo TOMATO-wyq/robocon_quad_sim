@@ -32,6 +32,15 @@ double quat_to_tilt(const std::array<double, 4>& q) noexcept {
     return std::acos(std::clamp(gz, -1.0, 1.0));
 }
 
+double quat_to_abs_roll(const std::array<double, 4>& q) noexcept {
+    const double n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (n < 1e-9) return kPi;
+    const double w = q[0] / n, x = q[1] / n, y = q[2] / n, z = q[3] / n;
+    const double sinr_cosp = 2.0 * (w * x + y * z);
+    const double cosr_cosp = 1.0 - 2.0 * (x * x + y * y);
+    return std::abs(std::atan2(sinr_cosp, cosr_cosp));
+}
+
 }  // namespace
 
 Status validate_ramp_stairs_fsm_config(const RampStairsFsmConfig& cfg) noexcept {
@@ -95,6 +104,7 @@ void RampStairsSkillFSM::reset() noexcept {
     active_path_.points.clear();
     active_path_.total_length = 0.0;
     low_conf_ticks_ = 0;
+    align_ticks_ = 0;
     verify_settled_ticks_ = 0;
     climb_incline_ticks_ = 0;
     verify_low_speed_ticks_ = 0;
@@ -172,7 +182,7 @@ bool RampStairsSkillFSM::build_straight_segment(
     // Brief single-tick flight phases on steep 20-deg ramps reset the tracker's
     // velocity latch; restore climbing thrust promptly once stance returns.
     const bool climbing_ramp = (locked_type_ == ObstacleType::kRamp && !locked_descending_);
-    tcfg.cruise_speed_m_s = climbing_ramp ? std::min(speed, 0.42) : speed;
+    tcfg.cruise_speed_m_s = climbing_ramp ? std::min(speed, 0.45) : speed;
     tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, climbing_ramp ? 22.0 : 5.0);
     tracker_.configure(tcfg);
     tracker_.set_path(active_path_);
@@ -240,7 +250,13 @@ Status RampStairsSkillFSM::step(
     }
 
     const double tilt = quat_to_tilt(odom_state.quat_odom_body_wxyz);
-    if (tilt > cfg_.max_tilt_stop_rad) {
+    const double abs_roll = quat_to_abs_roll(odom_state.quat_odom_body_wxyz);
+    // On 20-deg ascending ramps, longitudinal pitch legitimately reaches ~0.35 rad while roll
+    // stays near 0; enforce a tighter 0.36 rad (~20.6 deg) roll stop there, and 0.45 rad (~25.8 deg)
+    // on stairs/descending where 12 cm diagonal riser step-ups briefly roll ~21 deg.
+    const double roll_limit =
+        (cfg_.target_type == ObstacleType::kRamp && !locked_descending_) ? 0.36 : 0.45;
+    if (tilt > cfg_.max_tilt_stop_rad || abs_roll > roll_limit) {
         enter_hold(BridgeHoldReason::kTiltExceeded, out);
         return Status::kOk;
     }
@@ -323,6 +339,7 @@ Status RampStairsSkillFSM::step(
         }
         if (lock_votes_ >= cfg_.min_lock_votes) {
             state_ = BridgeFsmState::kAlign;
+            align_ticks_ = 0;
             const double ca = std::cos(axis_yaw_odom_);
             const double sa = std::sin(axis_yaw_odom_);
             const double tx = entrance_odom_[0] - cfg_.approach_offset_m * ca;
@@ -362,9 +379,11 @@ Status RampStairsSkillFSM::step(
     }
 
     if (state_ == BridgeFsmState::kAlign) {
+        ++align_ticks_;
         double xh = 0.0, yh = 0.0;
         project_into_h(rx, ry, xh, yh);
-        const double yaw_err = std::abs(wrap_angle(ryaw - axis_yaw_odom_));
+        const double yaw_signed = wrap_angle(axis_yaw_odom_ - ryaw);
+        const double yaw_err = std::abs(yaw_signed);
 
         TrackerOutput tout{};
         tracker_.track(odom_state, dt, tout, odom_age_s);
@@ -373,8 +392,21 @@ Status RampStairsSkillFSM::step(
         out.vy_cmd = tout.vy_cmd;
         out.wz_cmd = tout.wz_cmd;
 
-        if ((std::abs(yh) <= cfg_.align_lat_tol_m && yaw_err <= cfg_.align_yaw_tol_rad &&
-             xh >= -cfg_.approach_offset_m - 0.15) || tout.reached) {
+        const bool centered = (std::abs(yh) <= cfg_.align_lat_tol_m && yaw_err <= cfg_.align_yaw_tol_rad);
+        if (tout.reached && !centered && align_ticks_ < 180) {
+            // Do not release off-center onto a narrow 0.80 m ramp/stair when the initial align
+            // segment ends before EMA refinement finished; trim lateral/heading error cleanly.
+            const double dx_body = std::cos(ryaw) * (entrance_odom_[0] - cfg_.approach_offset_m * std::cos(axis_yaw_odom_) - rx) +
+                                   std::sin(ryaw) * (entrance_odom_[1] - cfg_.approach_offset_m * std::sin(axis_yaw_odom_) - ry);
+            out.vx_cmd = std::clamp(0.8 * dx_body, -0.10, 0.14);
+            out.vy_cmd = std::clamp(-1.3 * yh, -0.16, 0.16);
+            out.wz_cmd = std::clamp(1.6 * yaw_signed, -0.35, 0.35);
+            populate_output(odom_state, out);
+            return Status::kOk;
+        }
+
+        if ((centered && xh >= -cfg_.approach_offset_m - 0.15) ||
+            (tout.reached && (centered || align_ticks_ >= 180))) {
             state_ = BridgeFsmState::kCross;
             const double ca = std::cos(axis_yaw_odom_);
             const double sa = std::sin(axis_yaw_odom_);
@@ -443,9 +475,9 @@ Status RampStairsSkillFSM::step(
             crest_level_s_ = last_rear_foot_past_exit_;
         }
         // After cresting a real 20-deg ramp, uphill slip may have inflated leg-odom X,
-        // so require 0.25 m of slip-free flat-ground creep AFTER leveling out on the crest.
+        // so require 0.30 m of slip-free flat-ground creep AFTER leveling out on the crest.
         const bool need_post_crest_creep =
-            climbed_real_ramp && (!crest_leveled_ || (last_rear_foot_past_exit_ - crest_level_s_) < 0.25);
+            climbed_real_ramp && (!crest_leveled_ || (last_rear_foot_past_exit_ - crest_level_s_) < 0.30);
         const double req_margin =
             climbing
                 ? (cfg_.rear_foot_clear_margin_m + (climbed_real_ramp ? 0.37 : 0.10))
@@ -462,8 +494,8 @@ Status RampStairsSkillFSM::step(
         }
         // CRITICAL: Never treat a lifted swing leg during 2-leg braking deceleration as straddling
         // the top stair step! Require either a settled >=3-leg stance or sustained (>= 8 ticks)
-        // standstill before confirming a stair straddle, then latch a short 16-tick (0.32 s)
-        // step-up burst that immediately stops as soon as all four feet level out on the platform.
+        // standstill before confirming a stair straddle, then latch a 22-tick follow-up burst
+        // (23 ticks / 0.46 s including the triggering tick) that stops immediately once level.
         bool straddling_crest = false;
         if (climbing_stairs) {
             if (level_now) {
@@ -493,12 +525,28 @@ Status RampStairsSkillFSM::step(
         if (last_rear_foot_past_exit_ < req_margin || still_on_incline || straddling_crest || need_post_crest_creep) {
             // Use full climbing speed if still on the 20-deg incline; firm 0.36 m/s full-cycle step-up
             // burst if genuinely straddling a 12 cm stair riser after settling, else gentle creep.
-            out.vx_cmd = still_on_incline
-                             ? 0.44
-                             : (straddling_crest ? (climbing_stairs ? 0.36 : 0.24)
-                                                 : (climbing_stairs ? 0.22 : 0.24));
-            out.vy_cmd = 0.0;
-            out.wz_cmd = 0.0;
+            // Maintain closed-loop lateral and yaw centerline tracking during VERIFY advance so
+            // uphill slip never steers the robot open-loop off a narrow 0.80 m ramp side edge.
+            double xh = 0.0, yh = 0.0;
+            project_into_h(rx, ry, xh, yh);
+            const double yaw_err_signed = wrap_angle(axis_yaw_odom_ - ryaw);
+            double vx_adv = still_on_incline
+                                ? 0.44
+                                : (straddling_crest ? (climbing_stairs ? 0.36 : 0.24)
+                                                    : (climbing_stairs ? 0.22 : 0.24));
+            if (climbing && std::abs(yh) > 0.20) {
+                vx_adv = std::min(vx_adv, 0.28);
+            }
+            out.vx_cmd = vx_adv;
+            if (climbing) {
+                out.vy_cmd = std::clamp(-1.2 * yh, -0.18, 0.18);
+                out.wz_cmd = std::clamp(1.6 * yaw_err_signed, -0.35, 0.35);
+            } else {
+                // On 12 cm stair risers, avoid lateral strafing during step-up bursts so rear
+                // feet never snag sideways against a riser; keep straight forward climb.
+                out.vy_cmd = 0.0;
+                out.wz_cmd = 0.0;
+            }
             verify_settled_ticks_ = 0;
         } else {
             out.vx_cmd = 0.0;

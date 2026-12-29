@@ -833,9 +833,12 @@ void ExtObstacleDetector::detect_platform_gap(
                 ++gap_drop_pts;
             }
         }
-        if (pierce_rays < cfg_.gap_min_pierce_rays && gap_drop_pts >= 10) {
-            pierce_rays = std::max(pierce_rays, cfg_.gap_min_pierce_rays);
-        }
+        // Report an honest count derived solely from real measured low points (never fabricating
+        // the configured threshold value) and compare against cfg_.gap_min_pierce_rays below.
+        const int32_t drop_ray_est = (gap_drop_pts >= 10)
+            ? std::min<int32_t>(kLatSamples * kLonSamples, gap_drop_pts / 3)
+            : 0;
+        pierce_rays = std::max(pierce_rays, drop_ray_est);
     }
 
     out.width_m = far_width;

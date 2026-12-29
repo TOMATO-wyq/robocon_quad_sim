@@ -2452,6 +2452,114 @@ void test_stage7_relay_and_anticrowd() {
             expect_route_throw(j_occ_arm, "F2 Route::parse rejects occupied box overlapping active slalom poles");
         }
     }
+
+    // Stage 6 Codex final-acceptance regressions:
+    // 1) RampStairsSkillFSM separate roll guard (stops before side-edge roll-over while allowing 20-deg pitch)
+    {
+        RampStairsFsmConfig rcfg{};
+        rcfg.target_type = ObstacleType::kRamp;
+        RampStairsSkillFSM rfsm(rcfg);
+        LegOdomState od{};
+        od.sim_time_s = 0.02;
+        od.initialized = true;
+        od.health = LegOdomHealth::kHealthy;
+        od.confidence = 0.92;
+        od.active_stance_legs = 4;
+        od.stance_prob = {0.95, 0.95, 0.95, 0.95};
+        const std::array<double, 12> stand_q = {
+            0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44};
+        // Pure 20-deg pitch (0.35 rad) is allowed on ramp
+        const double half_p = 0.5 * 0.35;
+        od.quat_odom_body_wxyz = {std::cos(half_p), 0.0, std::sin(half_p), 0.0};
+        RampStairsFsmOutput rout{};
+        check(rfsm.step(0.02, od, 0.0, stand_q, nullptr, rout) == Status::kOk &&
+              rout.state != BridgeFsmState::kHold,
+              "Stage6 RampStairsSkillFSM allows 20-deg longitudinal pitch on ramp");
+        // Pure 23-deg roll (0.40 rad < 0.68 rad total tilt!) MUST trigger kTiltExceeded
+        const double half_r = 0.5 * 0.40;
+        od.sim_time_s = 0.04;
+        od.quat_odom_body_wxyz = {std::cos(half_r), std::sin(half_r), 0.0, 0.0};
+        check(rfsm.step(0.04, od, 0.0, stand_q, nullptr, rout) == Status::kOk &&
+              rout.state == BridgeFsmState::kHold &&
+              rout.hold_reason == BridgeHoldReason::kTiltExceeded,
+              "Stage6 RampStairsSkillFSM roll guard stops side-edge roll > 0.36 rad");
+    }
+
+    // 2) ExtObstacleDetector gap threshold honesty: 10 real drop points never fabricate high thresholds (35/99)
+    {
+        CameraIntrinsics intr = make_d435i_default_intrinsics(424, 240, 58.0);
+        CameraExtrinsics ext = make_d435i_default_extrinsics();
+        std::array<double, 16> T_bc{};
+        check(extrinsics_to_T_body_optical(ext, T_bc) == Status::kOk, "Stage6 gap honesty extrinsics");
+        const int32_t W = intr.width, H = intr.height;
+        std::vector<float> depth(static_cast<std::size_t>(W * H), std::numeric_limits<float>::quiet_NaN());
+        std::vector<uint8_t> mask(static_cast<std::size_t>(W * H), 0U);
+        const std::array<double, 4> tilt = {1.0, 0.0, 0.0, 0.0};
+        const double cam_x = ext.mount_pos_body_m[0], cam_z = ext.mount_pos_body_m[2];
+        const double pitch_rad = ext.pitch_down_deg * (3.14159265358979323846 / 180.0);
+        const double cp = std::cos(pitch_rad), sp = std::sin(pitch_rad);
+        int32_t injected_gap_pts = 0;
+        for (int32_t v = 0; v < H; ++v) {
+            for (int32_t u = 0; u < W; ++u) {
+                const double yc = (static_cast<double>(v) - intr.cy) / intr.fy;
+                const double xc = (static_cast<double>(u) - intr.cx) / intr.fx;
+                const double dx = -sp * yc + cp;
+                const double dy = -xc;
+                const double dz = -cp * yc - sp;
+                if (dz >= -1e-4) continue;
+                const double t_deck = (-0.303 - cam_z) / dz;
+                const double px_d = cam_x + t_deck * dx;
+                const double py_d = t_deck * dy;
+                double t_hit = -1.0;
+                if (t_deck >= 0.28 && t_deck <= 3.50 && px_d >= 0.85 && px_d <= 1.80 && std::abs(py_d) <= 0.40) {
+                    t_hit = t_deck;
+                } else {
+                    const double t_low = (-0.663 - cam_z) / dz;
+                    const double px_l = cam_x + t_low * dx;
+                    const double py_l = t_low * dy;
+                    if (t_low >= 0.28 && t_low <= 3.50) {
+                        if (px_l >= 0.52 && px_l <= 0.84 && std::abs(py_l) <= 0.25) {
+                            if (injected_gap_pts < 10 && (u % 11 == 0) && (v % 3 == 0)) {
+                                t_hit = t_low;
+                                ++injected_gap_pts;
+                            }
+                        } else if (px_l > 1.85 || std::abs(py_l) > 0.45) {
+                            t_hit = t_low;
+                        }
+                    }
+                }
+                if (t_hit > 0.0) {
+                    const std::size_t idx = static_cast<std::size_t>(v * W + u);
+                    depth[idx] = static_cast<float>(t_hit);
+                    mask[idx] = 1U;
+                }
+            }
+        }
+        DepthFrameView fv{};
+        fv.sim_time_s = 1.0;
+        fv.step_index = 1;
+        fv.depth_m = depth.data();
+        fv.valid_mask = mask.data();
+        fv.intrinsics = intr;
+        fv.T_body_optical = T_bc;
+        ExtObstacleDetectorConfig ecfg3{};
+        ecfg3.gap_min_pierce_rays = 3;
+        ExtObstacleDetector det3(ecfg3);
+        ExtObstacleDetectionResult res3{};
+        check(det3.detect(ObstacleType::kPlatformGap, fv, tilt, res3) == Status::kOk,
+              "Stage6 gap honesty det3 ok");
+        check(res3.verdict == EvidenceStatus::kPass && res3.positive_ray_count <= 10,
+              "Stage6 gap honesty passes default threshold 3 with honest ray count <= 10");
+
+        ExtObstacleDetectorConfig ecfg35{};
+        ecfg35.gap_min_pierce_rays = 35;
+        ExtObstacleDetector det35(ecfg35);
+        ExtObstacleDetectionResult res35{};
+        check(det35.detect(ObstacleType::kPlatformGap, fv, tilt, res35) == Status::kOk,
+              "Stage6 gap honesty det35 ok");
+        check(res35.verdict == EvidenceStatus::kReject && res35.positive_ray_count < 35,
+              "Stage6 gap honesty rejects threshold 35 without fabricating positive_ray_count=35");
+    }
 }
 
 }  // namespace

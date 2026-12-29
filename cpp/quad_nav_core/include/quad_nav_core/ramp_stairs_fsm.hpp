@@ -126,6 +126,7 @@ private:
     bool has_active_path_ = false;
     Path2D active_path_{};
     int32_t low_conf_ticks_ = 0;
+    int32_t align_ticks_ = 0;
     int32_t verify_settled_ticks_ = 0;
     int32_t climb_incline_ticks_ = 0;
     int32_t verify_low_speed_ticks_ = 0;

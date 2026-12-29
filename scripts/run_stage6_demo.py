@@ -319,6 +319,24 @@ def _run_single_stage_chunk(args_tuple: tuple) -> list[dict]:
 
             exit_reached = arena_exit_reached(obstacle_key, rec.pos_world_m)
             feet = arena_feet(runner, obstacle_key)
+            post_hold_obs_ticks = 0
+            post_hold_fell = False
+            if mout is not None and mout.mission_state in (MissionState.SAFETY_HOLD, MissionState.FAILED):
+                # Post-HOLD 10.0 s (500 x 50 Hz) physical stability audit: zero-velocity command alone
+                # does not prove stability; any fall after HOLD MUST be counted in falls!
+                zero_cmd = VelocityCmd(0.0, 0.0, 0.0)
+                for _ph in range(500):
+                    pkt = adapter.step(zero_cmd)
+                    ost = odom.update(ProprioPacket.from_sensor_packet(pkt))
+                    rec = truth.record_from_runner(runner)
+                    if replay is not None:
+                        replay.record(runner)
+                    if is_robot_fallen(rec.pos_world_m, rec.rpy_rad):
+                        post_hold_fell = True
+                        fell = True
+                    post_hold_obs_ticks += 1
+                    _m_post = mgr.step(pkt, ost)
+                    assert _m_post.cmd == zero_cmd, f"Non-zero cmd during post-HOLD audit: {_m_post.cmd}"
             passed = bool(completed and not fell and exit_reached and feet["cleared"] and feet["in_bounds"])
             contacts = replay.score(runner) if replay is not None else None
             if obstacle_key == "l_piles_slalom" and passed:
@@ -340,6 +358,8 @@ def _run_single_stage_chunk(args_tuple: tuple) -> list[dict]:
                     "trial": int(tid),
                     "passed": passed,
                     "fell": fell,
+                    "post_hold_observe_ticks": post_hold_obs_ticks,
+                    "post_hold_fell": post_hold_fell,
                     "completed": completed,
                     "exit_reached": exit_reached,
                     "foot_check": feet,
@@ -631,6 +651,25 @@ def _run_random_course_worker(args_tuple: tuple) -> list[dict]:
                 if mout.mission_state in (MissionState.SAFETY_HOLD, MissionState.FAILED):
                     break
 
+            post_hold_obs_ticks = 0
+            post_hold_fell = False
+            if mout is not None and mout.mission_state in (MissionState.SAFETY_HOLD, MissionState.FAILED):
+                # Post-HOLD 10.0 s (500 x 50 Hz) physical stability audit: keep running real physics
+                # with zero velocity after SAFETY_HOLD/FAILED and strictly count any delayed fall!
+                zero_cmd = VelocityCmd(0.0, 0.0, 0.0)
+                for _ph in range(500):
+                    pkt = adapter.step(zero_cmd)
+                    if replay is not None:
+                        replay.record(runner)
+                    ost = odom.update(ProprioPacket.from_sensor_packet(pkt))
+                    rec = truth.record_from_runner(runner)
+                    if is_robot_fallen(rec.pos_world_m, rec.rpy_rad):
+                        post_hold_fell = True
+                        fell = True
+                    post_hold_obs_ticks += 1
+                    _m_post = mgr.step(pkt, ost)
+                    assert _m_post.cmd == zero_cmd, f"Non-zero cmd during post-HOLD audit: {_m_post.cmd}"
+
             logs = mgr.get_stage_logs()
             checks = course_exit_checks(perm_specs, clears, feet)
             wrong_order |= any(
@@ -671,6 +710,8 @@ def _run_random_course_worker(args_tuple: tuple) -> list[dict]:
                     "completed": completed,
                     "passed": passed,
                     "fell": fell,
+                    "post_hold_observe_ticks": post_hold_obs_ticks,
+                    "post_hold_fell": post_hold_fell,
                     "wrong_order": wrong_order,
                     "missed_stage": missed_stage,
                     "completed_stages": int(mout.completed_stages) if mout else 0,
@@ -781,6 +822,21 @@ def _run_perturbation_layer(args_tuple: tuple) -> tuple[str, dict]:
                 if mout.mission_state in (MissionState.SAFETY_HOLD, MissionState.FAILED):
                     break
 
+            post_hold_obs_ticks = 0
+            post_hold_fell = False
+            if mout is not None and mout.mission_state in (MissionState.SAFETY_HOLD, MissionState.FAILED):
+                zero_cmd = VelocityCmd(0.0, 0.0, 0.0)
+                for _ph in range(500):
+                    pkt = adapter.step(zero_cmd)
+                    ost = odom.update(ProprioPacket.from_sensor_packet(pkt))
+                    rec = truth.record_from_runner(runner)
+                    if is_robot_fallen(rec.pos_world_m, rec.rpy_rad):
+                        post_hold_fell = True
+                        fell = True
+                    post_hold_obs_ticks += 1
+                    _m_post = mgr.step(pkt, ost)
+                    assert _m_post.cmd == zero_cmd, f"Non-zero cmd during post-HOLD audit: {_m_post.cmd}"
+
             stopped = mout.mission_state == MissionState.SAFETY_HOLD and cmd == VelocityCmd() and not fell
             hold_cnt += int(stopped)
             reached = arena_exit_reached("narrow_bridge" if is_bridge else "ramp", rec.pos_world_m)
@@ -792,7 +848,9 @@ def _run_perturbation_layer(args_tuple: tuple) -> tuple[str, dict]:
             attr = "none" if ok else _attribute_failure(mout, fell, not completed)
             if completed and not fell and not reached:
                 attr = "exit_mismatch"
-            trial_log.append(dict(trial=tid, passed=ok, safe_hold=stopped, fell=fell, attribution=attr,
+            trial_log.append(dict(trial=tid, passed=ok, safe_hold=stopped, fell=fell,
+                                  post_hold_observe_ticks=post_hold_obs_ticks, post_hold_fell=post_hold_fell,
+                                  attribution=attr,
                                   completed=completed, exit_reached=reached, final_position=rec.pos_world_m.tolist(),
                                   obstacle="narrow_bridge" if is_bridge else "ramp", steps=k+1,
                                   state=mout.mission_state.name, hold_reason=mout.hold_reason.name))

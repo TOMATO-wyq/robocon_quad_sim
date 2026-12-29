@@ -552,14 +552,15 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     arc_around(p2, out2, u_long);
     wps.push_back(0.5 * (p2 + p3) + mid_shift * u_long);
 
-    // Smooth wide outer circular arc around corner P3 passing cleanly inside Circle C (150 mm)
-    const double w_c = w + 0.03;
-    wps.push_back(p3 - arc_in * u_long - s_long * (arc_lat * w_c) * n_long);
-    wps.push_back(p3 - s_long * w_c * n_long);
-    const Eigen::Vector2d wp_c_mid = cc + 0.05 * diag_out;
+    // Smooth outer circular arc around corner P3 passing cleanly inside Circle C (150 mm)
+    // while keeping generous outer-foot margin inside elevated L-platform edges (+0.75 m past P3).
+    const double w_c = std::min(w, 0.50);
+    wps.push_back(p3 - arc_in * u_long - s_long * (arc_lat * w) * n_long);
+    wps.push_back(p3 - s_long * w * n_long);
+    const Eigen::Vector2d wp_c_mid = cc + 0.03 * diag_out;
     wps.push_back(wp_c_mid);
     wps.push_back(p3 + w_c * u_long);
-    wps.push_back(p3_short + arc_out * u_short + (arc_lat * w_c) * u_long);
+    wps.push_back(p3_short + arc_out * u_short + (arc_lat * w) * u_long);
 
     wps.push_back(0.5 * (p3_short + p4) + mid_shift * u_short);
     arc_around(p4, out4, u_short);
