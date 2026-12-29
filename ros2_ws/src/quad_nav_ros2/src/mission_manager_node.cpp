@@ -194,7 +194,7 @@ MissionManagerNode::MissionManagerNode(const rclcpp::NodeOptions& options)
             sp.nominal_length_m = 1.00;
             sp.nominal_width_m = 0.80;
         } else if (sp.obstacle_type == quad_nav_core::ObstacleType::kStairs) {
-            sp.nominal_length_m = 0.80;
+            sp.nominal_length_m = 0.64;
             sp.nominal_width_m = 0.80;
         } else if (sp.obstacle_type == quad_nav_core::ObstacleType::kRoughPit) {
             sp.nominal_length_m = 1.50;

@@ -265,7 +265,7 @@ def _run_single_stage_chunk(args_tuple: tuple) -> list[dict]:
                 dyaw = math.radians(float(rng.uniform(-8.0, 8.0)))
                 spawn = (-3.45 + dx, -2.00 + dy, 0.306)
                 yaw0 = math.pi + dyaw
-                spec = MissionStageSpec(ObstacleType.STAIRS, 0.80, 0.80, expect_descending=False, timeout_s=28.0)
+                spec = MissionStageSpec(ObstacleType.STAIRS, 0.64, 0.80, expect_descending=False, timeout_s=28.0)
                 max_steps = 800
                 pole_centers = None
                 req_circles = None
@@ -553,8 +553,8 @@ def _build_random_course_plan(rng: np.random.Generator, trial_id: int) -> tuple[
                 stage_specs.append(MissionStageSpec(ObstacleType.RAMP, 1.00, 0.80, expect_descending=False, timeout_s=28.0))
                 cur_elev_z += 0.36
         elif otype == "stairs":
-            perm_specs.append({"type": otype, "gap_m": gap, "lat_m": lat, "yaw_rad": 0.0, "length_m": 0.80, "span_m": 2.25})
-            stage_specs.append(MissionStageSpec(ObstacleType.STAIRS, 0.80, 0.80, timeout_s=28.0))
+            perm_specs.append({"type": otype, "gap_m": gap, "lat_m": lat, "yaw_rad": 0.0, "length_m": 0.64, "span_m": 2.25})
+            stage_specs.append(MissionStageSpec(ObstacleType.STAIRS, 0.64, 0.80, timeout_s=28.0))
             cur_elev_z += 0.36
         elif otype == "rough_pit":
             L = float(rng.uniform(1.30, 1.50))
@@ -873,13 +873,13 @@ def _record_course_video(video_path: Path) -> dict:
     """Record a compact Bird's-Eye + D435i Depth + HUD continuous autonomous 4-stage course run MP4."""
     perm_specs = [
         {"type": "narrow_bridge", "gap_m": 1.30, "lat_m": 0.03, "yaw_rad": 0.0, "length_m": 2.40, "span_m": 2.40},
-        {"type": "stairs", "gap_m": 1.10, "lat_m": 0.0, "yaw_rad": 0.0, "length_m": 0.80, "span_m": 2.25},
+        {"type": "stairs", "gap_m": 1.10, "lat_m": 0.0, "yaw_rad": 0.0, "length_m": 0.64, "span_m": 2.25},
         {"type": "ramp", "gap_m": 0.58, "lat_m": 0.0, "yaw_rad": 0.0, "length_m": 1.00, "span_m": 1.80, "descending": True},
         {"type": "l_piles_slalom", "gap_m": 1.15, "lat_m": 0.0, "yaw_rad": 0.0, "length_m": 2.70, "span_m": 4.20},
     ]
     stage_specs = [
         MissionStageSpec(ObstacleType.NARROW_BRIDGE, 2.40, 0.40, timeout_s=35.0),
-        MissionStageSpec(ObstacleType.STAIRS, 0.80, 0.80, expect_descending=False, timeout_s=28.0),
+        MissionStageSpec(ObstacleType.STAIRS, 0.64, 0.80, expect_descending=False, timeout_s=28.0),
         MissionStageSpec(
             ObstacleType.RAMP, 1.00, 0.80, expect_descending=True, timeout_s=28.0,
             transition_hint=TransitionHint(max_safe_advance_m=0.15),

@@ -20,7 +20,7 @@ struct PoleSlalomFsmConfig {
     double search_max_dist_m = 3.00;
 
     double slalom_cruise_speed_m_s = 0.50;
-    double slalom_lateral_offset_m = 0.52;
+    double slalom_lateral_offset_m = 0.550;
     double pole_pitch_m = 0.90;
     double required_circle_offset_m = 0.45;
     double required_circle_hit_tol_m = 0.26;

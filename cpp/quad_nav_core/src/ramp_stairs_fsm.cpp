@@ -97,6 +97,9 @@ void RampStairsSkillFSM::reset() noexcept {
     low_conf_ticks_ = 0;
     verify_settled_ticks_ = 0;
     climb_incline_ticks_ = 0;
+    verify_low_speed_ticks_ = 0;
+    straddle_creep_ticks_ = 0;
+    straddle_bursts_ = 0;
     crest_leveled_ = false;
     crest_level_s_ = 0.0;
     last_rear_foot_past_exit_ = -10.0;
@@ -398,21 +401,25 @@ Status RampStairsSkillFSM::step(
         out.vy_cmd = tout.vy_cmd;
         out.wz_cmd = tout.wz_cmd;
 
-        // Brake on the top landing before the trailing feet pass its edge.
-        // Waiting for rear-foot clearance at climbing speed can overshoot a short 0.80 m platform.
+        // Brake on the top landing once the body center reaches the top edge (along >= obstacle_length_m_,
+        // where front feet are already ~0.24 m onto the platform) so the robot never decelerates mid-stair,
+        // while keeping 0.22 m/s to pull the rear feet cleanly up the final 12 cm step without overshooting.
         if (locked_type_ == ObstacleType::kStairs && !locked_descending_) {
             double along = 0.0, lateral = 0.0;
             project_into_h(rx, ry, along, lateral);
-            if (along >= obstacle_length_m_ - 0.10) out.vx_cmd = std::min(out.vx_cmd, 0.16);
+            if (along >= obstacle_length_m_) out.vx_cmd = std::min(out.vx_cmd, 0.22);
         }
 
         const double cross_verify_thresh =
             (locked_type_ == ObstacleType::kStairs && !locked_descending_)
-                ? std::max(0.015, cfg_.rear_foot_clear_margin_m - 0.04)
+                ? (cfg_.rear_foot_clear_margin_m + 0.035)
                 : cfg_.rear_foot_clear_margin_m;
         if (last_rear_foot_past_exit_ >= cross_verify_thresh || tout.reached) {
             state_ = BridgeFsmState::kVerify;
             verify_settled_ticks_ = 0;
+            verify_low_speed_ticks_ = 0;
+            straddle_creep_ticks_ = 0;
+            straddle_bursts_ = 0;
             crest_leveled_ = false;
             crest_level_s_ = last_rear_foot_past_exit_;
         }
@@ -436,28 +443,60 @@ Status RampStairsSkillFSM::step(
             crest_level_s_ = last_rear_foot_past_exit_;
         }
         // After cresting a real 20-deg ramp, uphill slip may have inflated leg-odom X,
-        // so require 0.21 m of slip-free flat-ground creep AFTER leveling out on the crest.
+        // so require 0.25 m of slip-free flat-ground creep AFTER leveling out on the crest.
         const bool need_post_crest_creep =
-            climbed_real_ramp && (!crest_leveled_ || (last_rear_foot_past_exit_ - crest_level_s_) < 0.21);
+            climbed_real_ramp && (!crest_leveled_ || (last_rear_foot_past_exit_ - crest_level_s_) < 0.25);
         const double req_margin =
             climbing
                 ? (cfg_.rear_foot_clear_margin_m + (climbed_real_ramp ? 0.37 : 0.10))
-                : (climbing_stairs ? std::max(0.02, cfg_.rear_foot_clear_margin_m - 0.035)
+                : (climbing_stairs ? (cfg_.rear_foot_clear_margin_m + 0.065)
                                    : cfg_.rear_foot_clear_margin_m);
         // Descending ramps exit onto wide flat floor; ascending ramps/stairs land on elevated decks.
         const double landing_hw = locked_descending_ ? 0.90 : 0.45;
         const bool level_now = on_level_landing(odom_state, q_joints, exit_odom_, axis_yaw_odom_, landing_hw);
         const double speed = std::hypot(odom_state.vel_body[0], odom_state.vel_body[1]);
-        const bool straddling_crest =
-            (climbing || climbing_stairs) && !still_on_incline && !level_now && speed <= cfg_.verify_max_speed_m_s;
+        if (speed <= 0.08) {
+            ++verify_low_speed_ticks_;
+        } else {
+            verify_low_speed_ticks_ = 0;
+        }
+        // CRITICAL: Never treat a lifted swing leg during 2-leg braking deceleration as straddling
+        // the top stair step! Require either a settled >=3-leg stance or sustained (>= 8 ticks)
+        // standstill before confirming a stair straddle, then latch a short 16-tick (0.32 s)
+        // step-up burst that immediately stops as soon as all four feet level out on the platform.
+        bool straddling_crest = false;
+        if (climbing_stairs) {
+            if (level_now) {
+                straddle_creep_ticks_ = 0;
+            } else if (straddle_creep_ticks_ > 0) {
+                straddling_crest = true;
+                --straddle_creep_ticks_;
+            } else if ((odom_state.active_stance_legs >= 3 && speed <= 0.08) ||
+                       verify_low_speed_ticks_ >= 8) {
+                if (straddle_bursts_ >= 4) {
+                    enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
+                    return Status::kOk;
+                }
+                ++straddle_bursts_;
+                straddle_creep_ticks_ = 22;
+                straddling_crest = true;
+                verify_low_speed_ticks_ = 0;
+            }
+        } else {
+            straddling_crest = climbing && !still_on_incline && !level_now && speed <= cfg_.verify_max_speed_m_s;
+        }
         if ((still_on_incline || straddling_crest) &&
-            last_rear_foot_past_exit_ > cfg_.exit_clear_extra_m + 0.80) {
+            last_rear_foot_past_exit_ > cfg_.exit_clear_extra_m + (climbing_stairs ? 0.42 : 0.80)) {
             enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
             return Status::kOk;
         }
         if (last_rear_foot_past_exit_ < req_margin || still_on_incline || straddling_crest || need_post_crest_creep) {
-            // Use full climbing speed if still on the 20-deg incline; gentle creep once level.
-            out.vx_cmd = still_on_incline ? 0.44 : (climbing_stairs ? 0.18 : 0.24);
+            // Use full climbing speed if still on the 20-deg incline; firm 0.36 m/s full-cycle step-up
+            // burst if genuinely straddling a 12 cm stair riser after settling, else gentle creep.
+            out.vx_cmd = still_on_incline
+                             ? 0.44
+                             : (straddling_crest ? (climbing_stairs ? 0.36 : 0.24)
+                                                 : (climbing_stairs ? 0.22 : 0.24));
             out.vy_cmd = 0.0;
             out.wz_cmd = 0.0;
             verify_settled_ticks_ = 0;

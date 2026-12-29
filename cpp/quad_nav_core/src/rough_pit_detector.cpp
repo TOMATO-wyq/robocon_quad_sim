@@ -349,6 +349,84 @@ Status RoughPitDetector::detect_from_grid(
         return true;
     };
 
+    // Complementary elevated-pit exit drop-off check (for real Robocon2027 L-pit whose
+    // 0.11-0.146 m high wood blocks sit nearly flush with the 0.15 m side walls and drop
+    // -0.11..-0.15 m down onto the flat arena floor beyond pit_wall_bot, before far ramp_10):
+    // Requires BOTH elevated near bed/curb AND continuous flat low floor on left & right halves.
+    auto check_dropoff_exit_edge = [&]() {
+        if (out.paired_wall_ends || out.separator_detected) {
+            return;
+        }
+        constexpr double kBin = 0.04;
+        constexpr double kX0 = 0.44;
+        constexpr int kNBins = 32;  // [0.44, 1.72] m — strictly stops before far ramp_10!
+        std::vector<double> bin_h[kNBins];
+        for (std::size_t i = 0; i < n_pix; ++i) {
+            if (!grid.valid[i]) continue;
+            const double px = static_cast<double>(grid.px[i]);
+            const double py = static_cast<double>(grid.py[i]);
+            const double hr = static_cast<double>(grid.h_rel[i]);
+            if (px < kX0 || px >= kX0 + kNBins * kBin || std::abs(py) > 0.36 || hr < -0.22 || hr > 0.10) {
+                continue;
+            }
+            const int b = static_cast<int>((px - kX0) / kBin);
+            if (b >= 0 && b < kNBins) {
+                bin_h[b].push_back(hr);
+            }
+        }
+        double bin_med[kNBins];
+        bool bin_ok[kNBins];
+        for (int b = 0; b < kNBins; ++b) {
+            bin_ok[b] = (bin_h[b].size() >= 12);
+            if (bin_ok[b]) {
+                std::sort(bin_h[b].begin(), bin_h[b].end());
+                bin_med[b] = quantile_sorted(bin_h[b], 0.50);
+            } else {
+                bin_med[b] = 0.0;
+            }
+        }
+        // Find earliest clean drop-off from elevated bed (h >= -0.045) to low flat arena (h <= -0.075)
+        for (int b = 3; b <= kNBins - 10; ++b) {
+            int near_high = 0;
+            double near_sum = 0.0;
+            for (int j = b - 3; j < b; ++j) {
+                if (bin_ok[j] && bin_med[j] >= -0.045) {
+                    ++near_high;
+                    near_sum += bin_med[j];
+                }
+            }
+            if (near_high < 2) continue;
+            const double drop_x = kX0 + b * kBin;
+            std::vector<double> low_l, low_r;
+            low_l.reserve(128);
+            low_r.reserve(128);
+            for (std::size_t i = 0; i < n_pix; ++i) {
+                if (!grid.valid[i]) continue;
+                const double px = static_cast<double>(grid.px[i]);
+                const double py = static_cast<double>(grid.py[i]);
+                const double hr = static_cast<double>(grid.h_rel[i]);
+                if (px > drop_x + 0.08 && px < drop_x + 0.56 && std::abs(py) <= 0.34 &&
+                    hr >= -0.21 && hr <= -0.065) {
+                    if (py >= 0.0) low_l.push_back(hr);
+                    else low_r.push_back(hr);
+                }
+            }
+            if (low_l.size() < 35 || low_r.size() < 35) continue;
+            std::sort(low_l.begin(), low_l.end());
+            std::sort(low_r.begin(), low_r.end());
+            const double spread_l = quantile_sorted(low_l, 0.90) - quantile_sorted(low_l, 0.10);
+            const double spread_r = quantile_sorted(low_r, 0.90) - quantile_sorted(low_r, 0.10);
+            const double low_med = 0.5 * (quantile_sorted(low_l, 0.50) + quantile_sorted(low_r, 0.50));
+            const double near_med = near_sum / static_cast<double>(near_high);
+            if (spread_l <= 0.045 && spread_r <= 0.045 && (near_med - low_med) >= 0.075) {
+                out.paired_wall_ends = true;
+                out.axis_yaw_bg = 0.0;
+                out.far_edge_bg = {drop_x, 0.0};
+                return;
+            }
+        }
+    };
+
     if (n_rough < cfg_.min_rough_windows || rough_area < cfg_.min_rough_area_m2) {
         // Even near the pit exit where flat ground dominates the FOV (and verdict
         // stays kReject so search never false-locks), still report paired exit walls
@@ -392,6 +470,7 @@ Status RoughPitDetector::detect_from_grid(
                 check_paired_wall_ends(yaw_w, 0.5 * (ml + mr));
             }
         }
+        check_dropoff_exit_edge();
         out.verdict = EvidenceStatus::kReject;
         return Status::kOk;
     }
@@ -469,6 +548,9 @@ Status RoughPitDetector::detect_from_grid(
     const double est_width = t_hi - t_lo;
 
     check_paired_wall_ends(axis_yaw, t_mid);
+    if (!out.paired_wall_ends) {
+        check_dropoff_exit_edge();
+    }
 
     out.axis_yaw_bg = axis_yaw;
     out.inner_width_m = std::clamp(est_width, 0.40, 1.60);

@@ -524,8 +524,8 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     const Eigen::Vector2d diag_out = (u_long - u_short).normalized();
 
     // Smooth circular-arc helper around each pole: three points lying on a smooth arc of
-    // radius ~w (at -25 deg, 0 deg, +28 deg around the apex) so the spline curves cleanly
-    // around the pole without flattening into a box or cutting diagonally inside the pole.
+    // radius ~w (w=0.550 m, arc_in=0.21 m, arc_out=0.24 m) so the spline curves cleanly
+    // around every pole with generous upstream FR_foot & rear-leg clearance and no right-angle hooks.
     const double arc_in = 0.21;
     const double arc_out = 0.24;
     const double arc_lat = 0.90;  // cos(26 deg) = 0.90 -> smooth constant-radius circular arc
@@ -567,9 +567,9 @@ bool PoleSlalomSkillFSM::build_slalom_spline_path(
     arc_around(p5, out5, u_short);
 
     // Smooth wide J-arc past P5 so the trailing leg clears P5 cleanly before curving into Circle B
-    const Eigen::Vector2d goal = cb + 0.075 * u_short;
-    wps.push_back(p5 + 0.41 * u_short + 0.80 * out5);
-    wps.push_back(cb + 0.065 * u_short + 0.42 * out5);
+    const Eigen::Vector2d goal = cb + 0.080 * u_short;
+    wps.push_back(p5 + 0.46 * u_short + 0.78 * out5);
+    wps.push_back(cb + 0.075 * u_short + 0.38 * out5);
     wps.push_back(goal);
 
     Path2D spline{};

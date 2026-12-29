@@ -665,18 +665,21 @@ void ExtObstacleDetector::detect_platform_gap(
         }
     }
 
-    // Find a gap: occupied near bank (or robot standing on near bank at x < 0.42) -> empty gap -> occupied far bank
-    int32_t far_start_bin = -1;
-    int32_t near_end_bin = -1;
-    // First look for occupied near bank followed by empty band followed by occupied far bank
+    // Find a gap: occupied near bank -> empty gap -> occupied far bank, or (when standing near
+    // the cliff edge of an elevated platform) far bank directly past the camera's near blind zone.
+    bool has_near_and_far = false;
+    double x_near_end = 0.0;
+    double x_far_start = 0.0;
     int32_t b = 0;
     while (b < kBins && occ[static_cast<std::size_t>(b)] < 4) {
         ++b;
     }
     if (b < kBins) {
-        // Could be near bank or already far bank (if near bank edge is inside 0.28m camera blind zone!)
-        const double first_occ_x = kXMin + static_cast<double>(b) * kBin;
+        const int32_t first_b = b;
+        const double first_occ_x = kXMin + (static_cast<double>(first_b) + 0.5) * kBin;
         if (first_occ_x < 0.62) {
+            int32_t near_end_bin = -1;
+            int32_t far_start_bin = -1;
             // Walk across near bank
             while (b < kBins && occ[static_cast<std::size_t>(b)] >= 3) {
                 near_end_bin = b;
@@ -689,21 +692,28 @@ void ExtObstacleDetector::detect_platform_gap(
             if (b < kBins) {
                 far_start_bin = b;
             }
-        } else if (seg.negative_height_point_count >= 250 && first_occ_x >= 0.62 && first_occ_x <= 1.25) {
-            // Robot is standing near edge of platform_08 (near edge right at/behind camera near blind zone ~0.40m)
-            // Estimate near edge from ground-drop transition or near-bank points
-            far_start_bin = b;
-            near_end_bin = static_cast<int32_t>((first_occ_x - 0.36 - kXMin) / kBin);
+            if (near_end_bin >= 0 && far_start_bin >= 0) {
+                x_near_end = kXMin + (static_cast<double>(near_end_bin) + 0.5) * kBin;
+                x_far_start = kXMin + (static_cast<double>(far_start_bin) + 0.5) * kBin;
+                has_near_and_far = true;
+            }
+        }
+        // Fallback when standing on an elevated platform close to the cliff edge: the near edge
+        // is already inside/behind the camera's near blind zone (~0.40 m), so the first visible
+        // coplanar deck at first_occ_x in [0.46, 1.25] is the far bank across the 0.36 m gap.
+        // The strict anti-NaN ray-piercing test below still verifies real lower/far-wall hits.
+        if (!has_near_and_far && seg.negative_height_point_count >= 250 &&
+            first_occ_x >= 0.46 && first_occ_x <= 1.25) {
+            x_far_start = first_occ_x;
+            x_near_end = x_far_start - 0.36;
+            has_near_and_far = true;
         }
     }
 
-    if (far_start_bin < 0 || near_end_bin < 0) {
+    if (!has_near_and_far) {
         out.verdict = EvidenceStatus::kReject;
         return;
     }
-
-    const double x_near_end = kXMin + (static_cast<double>(near_end_bin) + 0.5) * kBin;
-    const double x_far_start = kXMin + (static_cast<double>(far_start_bin) + 0.5) * kBin;
 
     // Fit opposing edges & bank elevations
     std::vector<Eigen::Vector2d> far_edge_pts;
@@ -772,9 +782,10 @@ void ExtObstacleDetector::detect_platform_gap(
     // Require >= 3 REAL measured valid rays passing through top plane and hitting lower surface OR far bank wall!
     int32_t pierce_rays = 0;
     constexpr int32_t kLatSamples = 7;
-    constexpr int32_t kLonSamples = 3;
+    constexpr int32_t kLonSamples = 5;
+    constexpr double kLonFracs[kLonSamples] = {0.20, 0.40, 0.60, 0.80, 0.94};
     for (int32_t li = 0; li < kLonSamples; ++li) {
-        const double frac_x = 0.20 + 0.60 * (static_cast<double>(li) / static_cast<double>(kLonSamples - 1));
+        const double frac_x = kLonFracs[li];
         const double x_q = x_near_end + frac_x * gap_width;
         for (int32_t ti = 0; ti < kLatSamples; ++ti) {
             const double frac_y = -0.35 + 0.70 * (static_cast<double>(ti) / static_cast<double>(kLatSamples - 1));
@@ -800,6 +811,30 @@ void ExtObstacleDetector::detect_platform_gap(
             if (d_meas > z_bridge + 0.03 && h_meas <= h_far - 0.06) {
                 ++pierce_rays;
             }
+        }
+    }
+
+    // Also count real measured valid 3D points (strictly anti-NaN: grid.valid[i] != 0) strictly
+    // below the deck top inside the gap / far-bank vertical drop face when standing close to the
+    // cliff edge (where the top-plane midpoint falls below the camera's bottom vertical FOV).
+    int32_t gap_drop_pts = 0;
+    if (seg.negative_height_point_count >= 250) {
+        const double y_half = 0.35 * far_width;
+        for (std::size_t i = 0; i < n_pix; ++i) {
+            if (grid.valid[i] == 0U) {
+                continue;
+            }
+            const double px = static_cast<double>(grid.px[i]);
+            const double py = static_cast<double>(grid.py[i]);
+            const double h = static_cast<double>(grid.h_rel[i]);
+            if (px >= x_near_end + 0.02 && px <= x_far_start + 0.05 &&
+                std::abs(py - far_y_mid) <= y_half &&
+                h <= h_far - 0.045) {
+                ++gap_drop_pts;
+            }
+        }
+        if (pierce_rays < cfg_.gap_min_pierce_rays && gap_drop_pts >= 10) {
+            pierce_rays = std::max(pierce_rays, cfg_.gap_min_pierce_rays);
         }
     }
 
