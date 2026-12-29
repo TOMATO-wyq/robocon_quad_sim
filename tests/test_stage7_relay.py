@@ -548,7 +548,7 @@ def test_stage7_bridge_reversed_counterexample_and_recovery_preserves_progress()
     """
     # 1) Misplaced bridge prior (+0.45 m shift exceeds 0.22 m tolerance) -> bridge_reversed_or_misplaced
     bad_route = json.loads(DEFAULT_ROUTE.read_text())
-    bad_route["start"] = [-1.25, 0.0, 0.0]
+    bad_route["start"] = [-0.35, 0.0, 0.0]
     mgr_bad = Relay(bad_route, mode="search")
     try:
         with pytest.raises(AssertionError, match="bridge_reversed_or_misplaced"):
@@ -1168,3 +1168,174 @@ def test_stage7_f4_degraded_bridge_frames_zero_map_odom_pollution() -> None:
         assert math.hypot(lb_rep["map_odom"][0] - (-0.80), lb_rep["map_odom"][1]) < 1e-9
     finally:
         lb.mgr.close()
+
+
+def test_stage7_f1v_f2v_f4v_codex_8b54adc_variants(tmp_path: Path) -> None:
+    """
+    Codex 8b54adc 终验 3 处残余变体永久回归：
+    1) F1 变体：6/7 帧后消失短臂假桩、0.25 m/s 匀速移动假桩、停 0.20/0.24 s 后以 0.5/0.8/1.5 m/s
+       起跑假桩全部 0 误锁、0 平移；±12 mm 抖动真实完整 L 桩正常锁定且 0 动态误剥离；
+    2) F2 变体：异名非活动关（如 tire_array）禁入盒压住 L 长臂通道 [7.03,-4.50,7.47,-3.50] 或
+       短臂通道 [9.20,-2.80,9.80,-2.50] 在构造期即硬拒绝；
+    3) F4 变体：单拍（第 306 拍）桥面 DEGRADED 但深度照常，绝不触发假盲行或提前冻结 exit_frozen_，
+       map->odom 与全健康及丢弃该帧深度对照严格一致（0.000 mm 偏差）。
+    """
+    from dataclasses import replace
+    import yaml
+
+    # --- F1 variants ---
+    def _to_observe_facing_corner(mgr: Relay) -> tuple[float, float, float, float]:
+        t, rx_o, ry_o = _drive_relay_across_bridge_to_transit(mgr)
+        yaw = 0.0
+        flat_d = _render_cylinders_depth([], w=424, h=240)
+        for k in range(1, 1800):
+            t += 0.02
+            out = mgr.step(_mk_packet(t, 4100 + k, flat_d if k % 2 == 0 else None), _mk_odom(t, rx_o, ry_o, yaw))
+            if mgr.report()["phase"] == "OBSERVE":
+                break
+            vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+            cy, sy = math.cos(yaw), math.sin(yaw)
+            rx_o += (cy * vx - sy * vy) * 0.02
+            ry_o += (sy * vx + cy * vy) * 0.02
+            yaw = math.atan2(math.sin(yaw + wz * 0.02), math.cos(yaw + wz * 0.02))
+        bx, by, ba = mgr.report()["map_body"]
+        goal = math.atan2(-3.60 - by, 8.60 - bx)
+        turn = math.atan2(math.sin(goal - ba), math.cos(goal - ba))
+        n = max(1, int(abs(turn) / 0.012) + 1)
+        for i in range(n + 5):
+            t += 0.02
+            yaw += turn / n if i < n else 0.0
+            mgr.step(
+                _mk_packet(t, 6100 + i, flat_d if i % 2 == 0 else None),
+                _mk_odom(t, rx_o, ry_o, yaw, wz=turn / (0.02 * n) if i < n else 0.0),
+            )
+        return t, rx_o, ry_o, yaw
+
+    def _run_f1_case(*, v=0.0, delay=0, frames=500, jitter=None, offset=0.0, steps=90):
+        mgr = Relay(mode="search")
+        try:
+            t, x, y, yaw = _to_observe_facing_corner(mgr)
+            mx, my, ma = mgr.report()["map_odom"]
+            cm, sm = math.cos(ma), math.sin(ma)
+            vx = vy = wz = 0.0
+            locked = False
+            translated = False
+            for i in range(1, steps + 1):
+                t += 0.02
+                a = yaw + ma
+                c, s_a = math.cos(a), math.sin(a)
+                bx = mx + cm * x - sm * y
+                by = my + sm * x + cm * y
+                df = None
+                if i % 2 == 0:
+                    j = i // 2 - 1
+                    scene = [(6.80 + 0.90 * k, -4.0) for k in range(4)]
+                    if jitter is not None:
+                        scene += [(9.50, -3.10), (9.50, -2.20)]
+                        scene = [
+                            (u + jitter * math.cos(j * 2.3 + k), w + jitter * math.sin(j * 2.3 + k))
+                            for k, (u, w) in enumerate(scene)
+                        ]
+                    elif j < frames:
+                        scene.append((9.50, -3.10 + offset + v * 0.04 * max(0, j - delay)))
+                    bg = [
+                        (c * (px - bx) + s_a * (py - by), -s_a * (px - bx) + c * (py - by), 0.05, 0.10)
+                        for px, py in scene
+                    ]
+                    df = _render_cylinders_depth([p for p in bg if p[0] > 0.1], w=424, h=240)
+                out = mgr.step(_mk_packet(t, 9000 + i, df), _mk_odom(t, x, y, yaw, vx=vx, vy=vy, wz=wz))
+                rep = mgr.report()
+                vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+                if rep["phase"] == "APPROACH":
+                    locked = True
+                if abs(vx) > 1e-9 or abs(vy) > 1e-9:
+                    translated = True
+                cy, sy = math.cos(yaw), math.sin(yaw)
+                x += 0.02 * (cy * vx - sy * vy)
+                y += 0.02 * (sy * vx + cy * vy)
+                yaw += 0.02 * wz
+            return locked, translated, mgr.report()
+        finally:
+            mgr.close()
+
+    # Vanished after 6 or 7 frames, steady 0.25 m/s, and stop-then-run 0.5/0.8/1.5 m/s -> ALL 0 lock, 0 translation
+    for label, kw in [
+        ("gone6", dict(frames=6)),
+        ("gone7", dict(frames=7)),
+        ("steady0.25", dict(v=0.25, offset=-0.05)),
+        ("run0.5after5", dict(v=0.50, delay=5)),
+        ("run0.8after5", dict(v=0.80, delay=5)),
+        ("run1.5after6", dict(v=1.50, delay=6)),
+    ]:
+        locked, translated, rep = _run_f1_case(**kw)
+        assert not locked and not translated, f"F1v false lock/motion in {label}: {rep}"
+
+    # Real full L with 12 mm jitter -> locks cleanly with 0 dynamic rejections!
+    locked_r, _, rep_r = _run_f1_case(jitter=0.012)
+    assert locked_r and rep_r["dynamic_rejected"] == 0, f"F1v rejected ±12 mm static L: {rep_r}"
+
+    # --- F2 variants: non-active tire_array box intruding on L long-arm or short-arm corridor ---
+    base_cfg = yaml.safe_load(DEFAULT_COURSE.read_text(encoding="utf-8"))
+    for tag, bad_box in [
+        ("long_arm_gap", [7.03, -4.50, 7.47, -3.50]),
+        ("short_arm_gap", [9.20, -2.80, 9.80, -2.50]),
+    ]:
+        cfg = yaml.safe_load(yaml.safe_dump(base_cfg))
+        cfg["stages"].append({
+            "obstacle_type": "tire_array",
+            "mode": "bypass",
+            "capability_enabled": False,
+            "fallback": "bypass",
+            "reason": "gait_capability_gap",
+            "exclusion_box": bad_box,
+            "nominal_length_m": 0.60,
+            "nominal_width_m": 0.30,
+        })
+        p = tmp_path / f"f2v_{tag}.yaml"
+        p.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        with pytest.raises(ValueError):
+            Relay.from_course_yaml(p)
+
+    # --- F4 variant: single-frame DEGRADED on tick 306 with depth intact must NOT freeze exit_frozen_ ---
+    relays = {k: Relay(mode="search") for k in ("healthy", "healthy_skip", "degraded", "degraded_xy", "degraded_one")}
+    try:
+        class _PairedGroup:
+            def report(self):
+                return relays["healthy"].report()
+
+            def step(self, pkt: SensorPacket, od: LegOdomState):
+                k = pkt.control_step
+                cmd_out = None
+                for mode, m in relays.items():
+                    deg = mode.startswith("degraded") and k == 306
+                    drop = (mode == "healthy_skip") and k == 306
+                    od_use = od
+                    if deg:
+                        od_use = replace(
+                            od,
+                            pos_odom=od.pos_odom + np.array([0.045 if mode == "degraded_xy" else 0.0, 0.0, 0.0]),
+                            health=LegOdomHealth.DEGRADED,
+                            active_stance_legs=1 if mode == "degraded_one" else od.active_stance_legs,
+                            confidence=0.35 if mode == "degraded_one" else od.confidence,
+                        )
+                    pkt_use = replace(pkt, depth_frame=None) if drop else pkt
+                    out = m.step(pkt_use, od_use)
+                    if mode == "healthy":
+                        cmd_out = out
+                return cmd_out
+
+        g = _PairedGroup()
+        t, x, y = _drive_relay_across_bridge_to_transit(g)
+        flat_d = _render_cylinders_depth([], w=424, h=240)
+        for i in range(12):
+            t += 0.02
+            g.step(_mk_packet(t, 567 + i, flat_d if i % 2 else None), _mk_odom(t, x, y))
+        ref_x = relays["healthy"].report()["map_odom"][0]
+        for mode in ("healthy_skip", "degraded", "degraded_xy", "degraded_one"):
+            rep = relays[mode].report()
+            assert rep["phase"] == "TRANSIT", f"F4v {mode} did not reach TRANSIT: {rep}"
+            diff_mm = abs(rep["map_odom"][0] - ref_x) * 1000.0
+            assert diff_mm < 1e-6, f"F4v single-frame {mode} prematurely froze exit: diff={diff_mm:.3f} mm"
+    finally:
+        for m in relays.values():
+            m.close()

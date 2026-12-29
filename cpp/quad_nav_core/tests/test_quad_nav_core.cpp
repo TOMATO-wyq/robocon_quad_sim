@@ -2451,6 +2451,25 @@ void test_stage7_relay_and_anticrowd() {
             j_occ_arm.insert(pos + 12, R"({"type":"extra_box","rect":[6.70,-4.10,9.60,-3.90],"reason":"overlap"},)");
             expect_route_throw(j_occ_arm, "F2 Route::parse rejects occupied box overlapping active slalom poles");
         }
+        // F2 variant: non-active exclusion box cutting across L long-arm gap, short-arm gap, or bridge corridor
+        {
+            std::string j_long_gap = base_ok;
+            const auto pos = j_long_gap.find(R"("occupied":[)");
+            j_long_gap.insert(pos + 12, R"({"type":"tire_array","rect":[7.03,-4.50,7.47,-3.50],"reason":"gap_x"},)");
+            expect_route_throw(j_long_gap, "F2v Route::parse rejects non-active box intruding on L long-arm corridor");
+        }
+        {
+            std::string j_short_gap = base_ok;
+            const auto pos = j_short_gap.find(R"("occupied":[)");
+            j_short_gap.insert(pos + 12, R"({"type":"tire_array","rect":[9.20,-2.80,9.80,-2.50],"reason":"gap_y"},)");
+            expect_route_throw(j_short_gap, "F2v Route::parse rejects non-active box intruding on L short-arm corridor");
+        }
+        {
+            std::string j_bridge_app = base_ok;
+            const auto pos = j_bridge_app.find(R"("occupied":[)");
+            j_bridge_app.insert(pos + 12, R"({"type":"tire_array","rect":[-0.50,-0.25,-0.15,0.25],"reason":"app"},)");
+            expect_route_throw(j_bridge_app, "F2v Route::parse rejects non-active box intruding on bridge approach corridor");
+        }
     }
 
     // Stage 6 Codex final-acceptance regressions:

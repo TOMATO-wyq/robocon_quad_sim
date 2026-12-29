@@ -896,19 +896,30 @@ Status MissionManager::step(
         const BridgeDeckAheadObs* obs_ptr = nullptr;
         bool vis_valid = false;
 
+        const auto cur_bridge_state = bridge_fsm_.state();
+        bool bridge_has_depth = has_depth;
         if (has_depth) {
             const double vr = compute_depth_valid_ratio(*depth_frame_opt);
             vis_valid = (vr >= 0.08);
             // Strictly require healthy odometry at both capture and current step before feeding
-            // bridge entrance/exit geometry updates; degraded frames with valid depth still confirm
-            // camera liveness (vis_valid) without polluting p2/p4_odom or map->odom proposals.
+            // bridge entrance/exit geometry updates. In locked states (kLock/kAlign/kCross/kVerify),
+            // treat degraded frames as "no usable geometry observation this tick" (bridge_has_depth=false)
+            // so BridgeSkillFSM NEVER mistakes withheld degraded geometry for visual occlusion and
+            // NEVER prematurely freezes entrance_frozen_ or exit_frozen_! Only unlocked kSearch/kReacquire
+            // keeps vis_valid for camera liveness without modifying any locked geometry.
             const bool odom_pose_healthy =
                 (odom_state.health == LegOdomHealth::kHealthy) &&
                 (odom_at_capture.health == LegOdomHealth::kHealthy);
-            const auto cur = bridge_fsm_.state();
-            if (odom_pose_healthy &&
-                (cur == BridgeFsmState::kSearch || cur == BridgeFsmState::kLock ||
-                 cur == BridgeFsmState::kAlign || cur == BridgeFsmState::kReacquire)) {
+            if (!odom_pose_healthy) {
+                if (cur_bridge_state != BridgeFsmState::kSearch &&
+                    cur_bridge_state != BridgeFsmState::kReacquire) {
+                    bridge_has_depth = false;
+                    vis_valid = false;
+                }
+            } else if (cur_bridge_state == BridgeFsmState::kSearch ||
+                       cur_bridge_state == BridgeFsmState::kLock ||
+                       cur_bridge_state == BridgeFsmState::kAlign ||
+                       cur_bridge_state == BridgeFsmState::kReacquire) {
                 BridgeDetectionResult det{};
                 if (bridge_det_.detect(*depth_frame_opt, *imu_quat_wxyz_opt, det) == Status::kOk) {
                     if (det.verdict == EvidenceStatus::kPass &&
@@ -920,7 +931,7 @@ Status MissionManager::step(
                         tr_ptr = &tr_state;
                     }
                 }
-            } else if (odom_pose_healthy && cur == BridgeFsmState::kCross) {
+            } else if (cur_bridge_state == BridgeFsmState::kCross) {
                 const double exp_yaw_bg = wrap_angle(
                     active_axis_yaw_odom_ - quat_to_yaw(odom_at_capture.quat_odom_body_wxyz));
                 const double dx = odom_at_capture.pos_odom[0] - active_anchor_odom_[0];
@@ -958,7 +969,7 @@ Status MissionManager::step(
         BridgeFsmOutput bout{};
         bridge_fsm_.step(
             sim_time_s, rel_odom, odom_age_s, q_joints,
-            tr_ptr, has_depth, vis_valid, obs_ptr, bout);
+            tr_ptr, bridge_has_depth, vis_valid, obs_ptr, bout);
         bridge_evidence_ = bout;
         active_skill_state_ = bout.state;
         hold_reason_ = bout.hold_reason;

@@ -168,6 +168,7 @@ void Manager::observe_poles(double stamp, const Pose& at) {
             auto& vec = view.second;
             const auto old_sz = vec.size();
             vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const XY& vp) {
+                if ((vp - tr.anchor_xy).norm() <= 0.25) return true;
                 for (const auto& pt : tr.pts) {
                     if ((vp - pt.second).norm() <= 0.25) return true;
                 }
@@ -190,11 +191,16 @@ void Manager::observe_poles(double stamp, const Pose& at) {
         auto& tr = pole_tracks_[c.tr_i];
         const XY& xy = raw_obs[c.obs_i].xy;
         tr.pts.emplace_back(stamp, xy);
-        while (tr.pts.size() > 1 && stamp - tr.pts.front().first > 0.50) {
+        while (tr.pts.size() > 1 && stamp - tr.pts.front().first > 0.60) {
             tr.pts.pop_front();
         }
         tr.last_t = stamp;
         ++tr.hits;
+        if (!tr.dynamic && tr.anchor_n < 3 && (xy - tr.anchor_xy).norm() <= 0.025) {
+            tr.sum_xy += xy;
+            ++tr.anchor_n;
+            tr.anchor_xy = tr.sum_xy / static_cast<double>(tr.anchor_n);
+        }
 
         double max_disp = 0.0;
         double best_speed = 0.0;
@@ -202,13 +208,19 @@ void Manager::observe_poles(double stamp, const Pose& at) {
             const double d_xy = (xy - pt.second).norm();
             if (d_xy > max_disp) max_disp = d_xy;
             const double dt_p = stamp - pt.first;
-            if (dt_p >= 0.015 && d_xy > 0.065) {
+            if (dt_p >= 0.035 && d_xy >= 0.038) {
                 const double spd = d_xy / dt_p;
                 if (spd > best_speed) best_speed = spd;
             }
         }
+        const double anchor_disp = (xy - tr.anchor_xy).norm();
         const bool was_dynamic = tr.dynamic;
-        if (tr.hits >= 2 && max_disp > 0.065 && best_speed > 0.25) {
+        // Aligned static-confirmation and dynamic-revocation thresholds (zero grey zone):
+        // any track moving >= 38 mm at >= 0.18 m/s (catches 0.25 m/s steady movers & post-dwell
+        // startups) or drifting >= 45 mm from its initial stationary anchor latches dynamic,
+        // retracts all historical points from views_, and resets pending corner match votes.
+        if ((tr.hits >= 2 && max_disp >= 0.038 && best_speed >= 0.18) ||
+            (tr.hits >= 3 && anchor_disp >= 0.045)) {
             tr.dynamic = true;
             tr.confirmed_static = false;
         }
@@ -218,8 +230,12 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                 stable_lock_ = false;
             }
             retract_track(tr);
-        } else if (tr.hits >= 6 && (stamp - tr.first_t) >= 0.195 && max_disp <= 0.060) {
+        } else if (tr.hits >= 7 && (stamp - tr.first_t) >= 0.235 &&
+                   max_disp <= 0.036 && anchor_disp <= 0.036) {
             tr.confirmed_static = true;
+        } else {
+            // Never coast on a stale confirmed_static flag once spread exceeds 36 mm.
+            tr.confirmed_static = false;
         }
         raw_obs[c.obs_i].track_idx = static_cast<int>(c.tr_i);
     }
@@ -229,9 +245,43 @@ void Manager::observe_poles(double stamp, const Pose& at) {
         tr.first_t = stamp;
         tr.last_t = stamp;
         tr.hits = 1;
+        tr.anchor_n = 1;
+        tr.sum_xy = raw_obs[oi].xy;
+        tr.anchor_xy = raw_obs[oi].xy;
         tr.pts.emplace_back(stamp, raw_obs[oi].xy);
         raw_obs[oi].track_idx = static_cast<int>(pole_tracks_.size());
         pole_tracks_.push_back(std::move(tr));
+    }
+
+    // Evict historical points from views_ that fall inside the current reliable D435i FOV and
+    // range yet have been absent for >= 2 consecutive depth frames (>= 0.06 s), preventing
+    // vanished short-arm decoys from lingering in views_ and completing a stale corner lock.
+    {
+        bool evicted_missing = false;
+        const double fov_margin = std::max(0.10, half_fov_ - 0.08);
+        for (auto& view : views_) {
+            auto& vec = view.second;
+            const auto old_sz = vec.size();
+            vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const XY& vp) {
+                const XY loc = at.to_local(vp);
+                if (loc.x() < 0.70 || loc.x() > 3.10) return false;
+                if (std::abs(std::atan2(loc.y(), loc.x())) > fov_margin) return false;
+                for (const auto& tr : pole_tracks_) {
+                    if (tr.dynamic || tr.pts.empty()) continue;
+                    if (stamp - tr.last_t <= 0.06 && (tr.pts.back().second - vp).norm() <= 0.20) {
+                        return false;
+                    }
+                }
+                return true;
+            }), vec.end());
+            if (vec.size() != old_sz) evicted_missing = true;
+        }
+        views_.erase(std::remove_if(views_.begin(), views_.end(),
+            [](const auto& view) { return view.second.empty(); }), views_.end());
+        if (evicted_missing) {
+            matches_ = 0;
+            stable_lock_ = false;
+        }
     }
 
     std::vector<XY> measurements;
@@ -312,15 +362,22 @@ void Manager::observe_poles(double stamp, const Pose& at) {
     for (const auto& v:views_) all.insert(all.end(),v.second.begin(),v.second.end());
     const auto match=match_corner(route_,map_,all);
     if (!match) { stable_lock_=false; matches_=0; rejected_="ambiguous_or_conflicting_landmark"; return; }
-    // Require current positive confirmed-static measurements, not reuses of a historical corner.
-    int agree=0;
+    // Require live current-frame confirmed-static support on BOTH arms (at least one long-arm/
+    // corner post P0..P3 AND at least one short-arm post P4..P5) so two collinear long-arm posts
+    // can NEVER complete a corner lock using a vanished or departed short-arm history point.
+    int agree=0, agree_long=0, agree_short=0;
     for (const auto& pt:measurements) {
-        for (const auto& pole:route_.poles) if ((match->map_odom.to_parent(pt)-pole).norm()<.055) {
-            ++agree;
-            break;
+        const XY mp = match->map_odom.to_parent(pt);
+        for (int idx=0; idx<6; ++idx) {
+            if ((mp - route_.poles[static_cast<std::size_t>(idx)]).norm() < .055) {
+                ++agree;
+                if (idx < 4) ++agree_long;
+                else ++agree_short;
+                break;
+            }
         }
     }
-    if (agree<2) { stable_lock_=false; matches_=0; return; }
+    if (agree<2 || agree_long<1 || agree_short<1) { stable_lock_=false; matches_=0; return; }
     const auto& tr=match->map_odom;
     const double delta=(tr.to_parent(pose_.xy)-body_.xy).norm();
     if (delta>.24 || std::abs(wrap(tr.yaw-map_.yaw))>.10) {
@@ -554,6 +611,11 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
                 direction_=chosen_bearing_>=0.?1:-1;
             }
             if (station_==n) {
+                // Reset any votes accumulated during Transit so Observe must earn fresh live
+                // two-arm confirmed-static votes while stationary before entering Approach.
+                matches_=0;
+                stable_lock_=false;
+                last_match_=-1.;
                 change(Phase::Observe);
                 scan_started_=false;
                 scan_start_=now_;
@@ -563,7 +625,7 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
         return;
     }
     if (phase_==Phase::Observe) {
-        if (stable_lock_ && now_-last_match_<.14) {
+        if (stable_lock_ && now_-last_match_<.09) {
             if (speed_>.08 || std::abs(rate_)>.12) return;
             correction_=(candidate_.to_parent(pose_.xy)-body_.xy).norm();
             if (correction_>.24) { stop("layout_conflict"); return; }
@@ -588,7 +650,7 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
         double predicted=wrap(body_.yaw+bearing(body_,visible));
         if (!scan_started_) { target_yaw_=predicted; scan_started_=true; }
         if (turn(wrap(target_yaw_-body_.yaw),out)) {
-            const int dwell_frames = (seen_>=2 || matches_>0) ? 10 : 4;
+            const int dwell_frames = (seen_>=2 || matches_>0) ? 12 : 4;
             if (depth && ++settled_>=dwell_frames) {
                 target_yaw_=coverage_.next(predicted,half_fov_,direction_);
                 settled_=0;

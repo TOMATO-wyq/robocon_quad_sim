@@ -154,6 +154,9 @@ private:
         double first_t = -1.;
         double last_t = -1.;
         int hits = 0;
+        int anchor_n = 0;
+        XY sum_xy = XY::Zero();
+        XY anchor_xy = XY::Zero();
         bool dynamic = false;
         bool confirmed_static = false;
         std::deque<std::pair<double,XY>> pts;

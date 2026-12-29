@@ -94,18 +94,43 @@ Route Route::parse(const std::string& json) {
         return name == "narrow_bridge" || name == "l_piles_slalom" || name == "pole_slalom" ||
                name == bridge_id || name == slalom_id;
     };
+    auto seg_hits_box = [](const Box& bx, const XY& p0, const XY& p1, double rad) -> bool {
+        const double len = (p1 - p0).norm();
+        const int steps = std::max(1, static_cast<int>(std::ceil(len / 0.05)));
+        for (int k = 0; k <= steps; ++k) {
+            const XY q = p0 + (p1 - p0) * (static_cast<double>(k) / static_cast<double>(steps));
+            if (bx.overlaps(q, rad)) return true;
+        }
+        return false;
+    };
+    const double bridge_approach_r = 0.32 + r.uncertainty;
+    const double bridge_deck_r = 0.36 + r.uncertainty;
+    const double slalom_corridor_r = 0.34 + r.uncertainty;
+    const double long_arm_end_x = 3.5 * r.pitch + 0.55;
+    const double short_arm_x = 3.5 * r.pitch;
+    const double short_arm_end_y = 2.5 * r.pitch + 0.15;
     for (const auto& item:j.at("occupied")) {
         const std::string otype = item.at("type").get<std::string>();
         require(!otype.empty() && !item.at("reason").get<std::string>().empty());
         require(!is_active_stage(otype));
         const Box occ_box = box(item.at("rect"));
-        // Reject exclusion boxes that intrude on the active bridge deck or active slalom poles.
-        const bool overlaps_bridge =
-            (occ_box.xmin <= r.bridge_end.x() && occ_box.xmax >= 0.0 &&
-             occ_box.ymin <= 0.20 && occ_box.ymax >= -0.20);
-        require(!overlaps_bridge);
+        // Reject ANY exclusion box (regardless of stage name) that intrudes into the active
+        // bridge approach/deck/exit corridor or the active L-slalom mandatory weave corridor
+        // (staging -> Circle A -> long arm P0..P3 flanks -> Circle C -> short arm P3..P5 flanks -> Circle B).
+        require(!seg_hits_box(occ_box, r.start.xy, XY(0.0, 0.0), bridge_approach_r));
+        require(!seg_hits_box(occ_box, XY(0.0, 0.0), XY(r.bridge_end.x() + 0.45, 0.0), bridge_deck_r));
         for (const auto& post : r.poles) {
             require(!occ_box.overlaps(post, 0.05));
+        }
+        for (double y_off : {-0.55, 0.0, 0.55}) {
+            const XY a = r.entry.to_parent({y_off == 0.0 ? -r.staging : 0.0, y_off});
+            const XY c = r.entry.to_parent({long_arm_end_x, y_off});
+            require(!seg_hits_box(occ_box, a, c, slalom_corridor_r));
+        }
+        for (double x_off : {-0.55, 0.0, 0.55}) {
+            const XY a = r.entry.to_parent({short_arm_x + x_off, -0.55});
+            const XY c = r.entry.to_parent({short_arm_x + x_off, short_arm_end_y});
+            require(!seg_hits_box(occ_box, a, c, slalom_corridor_r));
         }
         r.occupied.push_back(occ_box);
     }
