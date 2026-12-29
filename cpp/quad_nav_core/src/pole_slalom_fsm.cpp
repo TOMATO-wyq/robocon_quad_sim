@@ -31,6 +31,286 @@ double quat_to_tilt(const std::array<double, 4>& q) noexcept {
     return std::acos(std::clamp(gz, -1.0, 1.0));
 }
 
+inline double quintic_smooth(double u) noexcept {
+    const double c = std::clamp(u, 0.0, 1.0);
+    return c * c * c * (10.0 + c * (-15.0 + 6.0 * c));
+}
+
+inline double cubic_smooth(double u) noexcept {
+    const double c = std::clamp(u, 0.0, 1.0);
+    return c * c * (3.0 - 2.0 * c);
+}
+
+bool compute_internal_bitangent(
+    const Eigen::Vector2d& c1, double r1, int32_t s1,
+    const Eigen::Vector2d& c2, double r2, int32_t s2,
+    Eigen::Vector2d& t1_out, Eigen::Vector2d& t2_out) noexcept {
+    if (s1 * s2 != -1) return false;
+    const Eigen::Vector2d d = c2 - c1;
+    const double dist = d.norm();
+    if (!std::isfinite(dist) || dist <= r1 + r2 + 0.03) {
+        return false;
+    }
+    const double phi = std::atan2(d.y(), d.x());
+    const double cos_a = std::clamp((r1 + r2) / dist, -1.0, 1.0);
+    const double alpha = std::acos(cos_a);
+    double ang1 = 0.0;
+    double ang2 = 0.0;
+    if (s1 == -1) {
+        ang1 = phi + alpha;
+        ang2 = ang1 + kPi;
+    } else {
+        ang1 = phi - alpha;
+        ang2 = ang1 - kPi;
+    }
+    t1_out = c1 + r1 * Eigen::Vector2d(std::cos(ang1), std::sin(ang1));
+    t2_out = c2 + r2 * Eigen::Vector2d(std::cos(ang2), std::sin(ang2));
+    return true;
+}
+
+bool compute_point_to_circle_tangent(
+    const Eigen::Vector2d& pt,
+    const Eigen::Vector2d& c, double r, int32_t spin,
+    bool is_entering,
+    Eigen::Vector2d& t_out) noexcept {
+    const Eigen::Vector2d v = pt - c;
+    const double dist = v.norm();
+    if (!std::isfinite(dist) || dist <= r + 0.03) {
+        return false;
+    }
+    const double phi = std::atan2(v.y(), v.x());
+    const double alpha = std::acos(std::clamp(r / dist, -1.0, 1.0));
+    const double cands[2] = {phi + alpha, phi - alpha};
+    for (double ang : cands) {
+        const Eigen::Vector2d T = c + r * Eigen::Vector2d(std::cos(ang), std::sin(ang));
+        const Eigen::Vector2d rad = T - c;
+        const Eigen::Vector2d vel = is_entering ? (T - pt) : (pt - T);
+        const double cross = rad.x() * vel.y() - rad.y() * vel.x();
+        if (cross * static_cast<double>(spin) > 0.0) {
+            t_out = T;
+            return true;
+        }
+    }
+    return false;
+}
+
+void append_segment_points(
+    const Eigen::Vector2d& a,
+    const Eigen::Vector2d& b,
+    double ds_fine,
+    std::vector<Eigen::Vector2d>& pts) {
+    const double len = (b - a).norm();
+    const int n = std::max(2, static_cast<int>(std::ceil(len / ds_fine)));
+    const int start_i = pts.empty() ? 0 : 1;
+    for (int i = start_i; i <= n; ++i) {
+        const double u = static_cast<double>(i) / static_cast<double>(n);
+        pts.push_back((1.0 - u) * a + u * b);
+    }
+}
+
+bool append_arc_points(
+    const Eigen::Vector2d& c, double r,
+    const Eigen::Vector2d& p_start, const Eigen::Vector2d& p_end,
+    int32_t spin, double ds_fine,
+    std::vector<Eigen::Vector2d>& pts) {
+    const double a0 = std::atan2(p_start.y() - c.y(), p_start.x() - c.x());
+    const double a1 = std::atan2(p_end.y() - c.y(), p_end.x() - c.x());
+    double da = a1 - a0;
+    if (spin > 0) {
+        while (da <= 0.0) da += 2.0 * kPi;
+    } else {
+        while (da >= 0.0) da -= 2.0 * kPi;
+    }
+    if (std::abs(da) > 1.75 * kPi) {
+        return false;
+    }
+    const int n = std::max(4, static_cast<int>(std::ceil(std::abs(da) * r / ds_fine)));
+    const int start_i = pts.empty() ? 0 : 1;
+    for (int i = start_i; i <= n; ++i) {
+        const double u = static_cast<double>(i) / static_cast<double>(n);
+        const double ang = a0 + u * da;
+        pts.emplace_back(c.x() + r * std::cos(ang), c.y() + r * std::sin(ang));
+    }
+    return true;
+}
+
+bool resample_polyline_uniform(
+    const std::vector<Eigen::Vector2d>& raw,
+    double ds_target,
+    std::vector<double>& s_out,
+    std::vector<Eigen::Vector2d>& xy_out) {
+    if (raw.size() < 2) return false;
+    std::vector<Eigen::Vector2d> clean;
+    clean.reserve(raw.size());
+    clean.push_back(raw.front());
+    for (std::size_t i = 1; i < raw.size(); ++i) {
+        if ((raw[i] - clean.back()).norm() > 1e-7) {
+            clean.push_back(raw[i]);
+        }
+    }
+    if (clean.size() < 2) return false;
+    std::vector<double> cum_s(clean.size(), 0.0);
+    for (std::size_t i = 1; i < clean.size(); ++i) {
+        cum_s[i] = cum_s[i - 1] + (clean[i] - clean[i - 1]).norm();
+    }
+    const double total_len = cum_s.back();
+    if (!std::isfinite(total_len) || total_len <= 1e-4) return false;
+    const std::size_t n_seg = std::max<std::size_t>(2, static_cast<std::size_t>(std::ceil(total_len / ds_target)));
+    s_out.resize(n_seg + 1);
+    xy_out.resize(n_seg + 1);
+    std::size_t j = 0;
+    for (std::size_t i = 0; i <= n_seg; ++i) {
+        const double sq = (static_cast<double>(i) / static_cast<double>(n_seg)) * total_len;
+        s_out[i] = sq;
+        while (j + 2 < clean.size() && cum_s[j + 1] < sq) {
+            ++j;
+        }
+        const double dseg = cum_s[j + 1] - cum_s[j];
+        const double a = (dseg > 1e-12) ? std::clamp((sq - cum_s[j]) / dseg, 0.0, 1.0) : 0.0;
+        xy_out[i] = (1.0 - a) * clean[j] + a * clean[j + 1];
+    }
+    return true;
+}
+
+std::vector<double> gaussian_smooth_1d_edge(
+    const std::vector<double>& vals, double ds, double sigma_m) {
+    const std::size_t n = vals.size();
+    if (n < 3 || sigma_m <= 1e-6 || ds <= 1e-6) {
+        return vals;
+    }
+    const int rad = std::max(1, static_cast<int>(std::llround(3.0 * sigma_m / ds)));
+    std::vector<double> ker(static_cast<std::size_t>(2 * rad + 1), 0.0);
+    double sum_k = 0.0;
+    for (int k = -rad; k <= rad; ++k) {
+        const double x = static_cast<double>(k) * ds / sigma_m;
+        const double w = std::exp(-0.5 * x * x);
+        ker[static_cast<std::size_t>(k + rad)] = w;
+        sum_k += w;
+    }
+    for (double& w : ker) w /= sum_k;
+    std::vector<double> out(n, 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+        double acc = 0.0;
+        for (int k = -rad; k <= rad; ++k) {
+            const int idx = std::clamp(static_cast<int>(i) + k, 0, static_cast<int>(n) - 1);
+            acc += ker[static_cast<std::size_t>(k + rad)] * vals[static_cast<std::size_t>(idx)];
+        }
+        out[i] = acc;
+    }
+    return out;
+}
+
+void compute_coupled_speed_profile(
+    const std::vector<double>& s,
+    const std::vector<double>& tangent_unwrapped,
+    const std::vector<double>& heading_unwrapped,
+    double v_cruise,
+    double a_lat_max,
+    double wz_ff_max,
+    double vy_ff_max,
+    double ax_max,
+    double decel_max,
+    double awz_plan_max,
+    double v_end,
+    std::vector<double>& v_out) {
+    const std::size_t n = s.size();
+    v_out.assign(n, v_cruise);
+    if (n < 2) return;
+
+    std::vector<double> kappa(n, 0.0);
+    std::vector<double> psi_p(n, 0.0);
+    std::vector<double> psi_pp(n, 0.0);
+
+    for (std::size_t i = 0; i < n; ++i) {
+        if (i == 0) {
+            const double ds = std::max(1e-6, s[1] - s[0]);
+            kappa[i] = (tangent_unwrapped[1] - tangent_unwrapped[0]) / ds;
+            psi_p[i] = (heading_unwrapped[1] - heading_unwrapped[0]) / ds;
+        } else if (i + 1 == n) {
+            const double ds = std::max(1e-6, s[n - 1] - s[n - 2]);
+            kappa[i] = (tangent_unwrapped[n - 1] - tangent_unwrapped[n - 2]) / ds;
+            psi_p[i] = (heading_unwrapped[n - 1] - heading_unwrapped[n - 2]) / ds;
+        } else {
+            const double ds = std::max(1e-6, s[i + 1] - s[i - 1]);
+            kappa[i] = (tangent_unwrapped[i + 1] - tangent_unwrapped[i - 1]) / ds;
+            psi_p[i] = (heading_unwrapped[i + 1] - heading_unwrapped[i - 1]) / ds;
+        }
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        if (i == 0) {
+            const double ds = std::max(1e-6, s[1] - s[0]);
+            psi_pp[i] = (psi_p[1] - psi_p[0]) / ds;
+        } else if (i + 1 == n) {
+            const double ds = std::max(1e-6, s[n - 1] - s[n - 2]);
+            psi_pp[i] = (psi_p[n - 1] - psi_p[n - 2]) / ds;
+        } else {
+            const double ds = std::max(1e-6, s[i + 1] - s[i - 1]);
+            psi_pp[i] = (psi_p[i + 1] - psi_p[i - 1]) / ds;
+        }
+    }
+
+    // Static coupled speed caps: cruise, lateral accel, yaw ff rate, lateral ff velocity, steady-state yaw accel
+    for (std::size_t i = 0; i < n; ++i) {
+        double vc = v_cruise;
+        const double ak = std::abs(kappa[i]);
+        if (ak > 1e-3) {
+            vc = std::min(vc, std::sqrt(a_lat_max / ak));
+        }
+        const double ap = std::abs(psi_p[i]);
+        if (ap > 1e-3) {
+            vc = std::min(vc, wz_ff_max / ap);
+        }
+        const double crab = wrap_angle(tangent_unwrapped[i] - heading_unwrapped[i]);
+        const double sc = std::abs(std::sin(crab));
+        if (sc > 1e-3) {
+            vc = std::min(vc, vy_ff_max / sc);
+        }
+        const double app = std::abs(psi_pp[i]);
+        if (app > 1e-3) {
+            vc = std::min(vc, std::sqrt(awz_plan_max / app));
+        }
+        v_out[i] = std::max(0.0, vc);
+    }
+    v_out.back() = std::min(v_out.back(), std::max(0.0, v_end));
+
+    // Coupled forward-backward passes respecting ax_max, decel_max, and |psi'' * v^2 + psi' * a_t| <= awz_plan_max
+    for (int iter = 0; iter < 2; ++iter) {
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+            const double ds = std::max(1e-6, s[i + 1] - s[i]);
+            const double pm = 0.5 * (psi_p[i] + psi_p[i + 1]);
+            const double ppm = 0.5 * (psi_pp[i] + psi_pp[i + 1]);
+            double at_max = ax_max;
+            if (std::abs(pm) > 1e-3) {
+                const double base_awz = ppm * v_out[i] * v_out[i];
+                const double b1 = (awz_plan_max - base_awz) / pm;
+                const double b2 = (-awz_plan_max - base_awz) / pm;
+                const double hi = std::max(b1, b2);
+                at_max = std::min(at_max, std::max(0.15, hi));
+            }
+            const double v_next_cap = std::sqrt(std::max(0.0, v_out[i] * v_out[i] + 2.0 * at_max * ds));
+            v_out[i + 1] = std::min(v_out[i + 1], v_next_cap);
+        }
+        v_out.back() = std::min(v_out.back(), std::max(0.0, v_end));
+        for (std::size_t idx = n - 1; idx > 0; --idx) {
+            const std::size_t i = idx - 1;
+            const double ds = std::max(1e-6, s[i + 1] - s[i]);
+            const double pm = 0.5 * (psi_p[i] + psi_p[i + 1]);
+            const double ppm = 0.5 * (psi_pp[i] + psi_pp[i + 1]);
+            double ab_max = decel_max;
+            if (std::abs(pm) > 1e-3) {
+                const double base_awz = ppm * v_out[i + 1] * v_out[i + 1];
+                // a_t = -a_b <= 0 -> -awz_plan_max <= base_awz - pm * a_b <= awz_plan_max
+                const double b1 = (base_awz - awz_plan_max) / pm;
+                const double b2 = (base_awz + awz_plan_max) / pm;
+                const double hi = std::max(b1, b2);
+                ab_max = std::min(ab_max, std::max(0.25, hi));
+            }
+            const double v_prev_cap = std::sqrt(std::max(0.0, v_out[i + 1] * v_out[i + 1] + 2.0 * ab_max * ds));
+            v_out[i] = std::min(v_out[i], v_prev_cap);
+        }
+    }
+}
+
 }  // namespace
 
 Status validate_pole_slalom_fsm_config(const PoleSlalomFsmConfig& cfg) noexcept {
@@ -41,15 +321,49 @@ Status validate_pole_slalom_fsm_config(const PoleSlalomFsmConfig& cfg) noexcept 
     if (!std::isfinite(cfg.search_speed_m_s) || !std::isfinite(cfg.slalom_cruise_speed_m_s) ||
         !std::isfinite(cfg.slalom_lateral_offset_m) || !std::isfinite(cfg.pole_pitch_m) ||
         !std::isfinite(cfg.required_circle_offset_m) || !std::isfinite(cfg.path_ds_m) ||
-        !std::isfinite(cfg.odom_timeout_s) || !std::isfinite(cfg.max_tilt_stop_rad)) {
+        !std::isfinite(cfg.odom_timeout_s) || !std::isfinite(cfg.max_tilt_stop_rad) ||
+        !std::isfinite(cfg.tight_pole_radius_m) || !std::isfinite(cfg.tight_corner_radius_m) ||
+        !std::isfinite(cfg.tight_xy_smooth_sigma_m) || !std::isfinite(cfg.tight_yaw_smooth_sigma_m) ||
+        !std::isfinite(cfg.tight_heading_gain) || !std::isfinite(cfg.tight_heading_max_dev_deg) ||
+        !std::isfinite(cfg.tight_yaw_lookahead_m) || !std::isfinite(cfg.tight_cruise_speed_m_s) ||
+        !std::isfinite(cfg.tight_max_vx_fwd_m_s) || !std::isfinite(cfg.tight_max_vy_ff_m_s) ||
+        !std::isfinite(cfg.tight_max_vy_m_s) || !std::isfinite(cfg.tight_max_wz_ff_rad_s) ||
+        !std::isfinite(cfg.tight_max_wz_rad_s) || !std::isfinite(cfg.tight_max_lat_accel_m_s2) ||
+        !std::isfinite(cfg.tight_max_ax_m_s2) || !std::isfinite(cfg.tight_decel_m_s2) ||
+        !std::isfinite(cfg.tight_max_awz_plan_rad_s2) || !std::isfinite(cfg.tight_max_awz_rad_s2) ||
+        !std::isfinite(cfg.tight_entry_preturn_dist_m) || !std::isfinite(cfg.tight_entry_align_tol_deg) ||
+        !std::isfinite(cfg.tight_exit_clear_p5_dist_m)) {
         return Status::kNonFiniteValue;
     }
-    if (!(cfg.search_speed_m_s > 0.0 && cfg.slalom_cruise_speed_m_s > 0.0 &&
+    const bool valid_mode =
+        (cfg.curve_mode == PoleSlalomCurveMode::kLegacyWide ||
+         cfg.curve_mode == PoleSlalomCurveMode::kTightTangent);
+    if (!(valid_mode &&
+          cfg.search_speed_m_s > 0.0 && cfg.slalom_cruise_speed_m_s > 0.0 &&
           cfg.slalom_lateral_offset_m >= 0.25 && cfg.slalom_lateral_offset_m <= 0.70 &&
           cfg.pole_pitch_m > 0.4 && cfg.path_ds_m > 0.005 &&
           cfg.min_pole_votes >= 1 && cfg.min_confirmed_poles_to_start >= 2 &&
           (cfg.default_l_turn_sign == 1 || cfg.default_l_turn_sign == -1) &&
-          (cfg.first_weave_sign == 1 || cfg.first_weave_sign == -1))) {
+          (cfg.first_weave_sign == 1 || cfg.first_weave_sign == -1) &&
+          cfg.tight_pole_radius_m >= 0.26 && cfg.tight_pole_radius_m <= 0.50 &&
+          cfg.tight_corner_radius_m >= 0.28 && cfg.tight_corner_radius_m <= 0.55 &&
+          cfg.tight_xy_smooth_sigma_m >= 0.0 && cfg.tight_xy_smooth_sigma_m <= 0.25 &&
+          cfg.tight_yaw_smooth_sigma_m >= 0.0 && cfg.tight_yaw_smooth_sigma_m <= 0.35 &&
+          cfg.tight_heading_gain >= 0.0 && cfg.tight_heading_gain <= 1.5 &&
+          cfg.tight_heading_max_dev_deg >= 15.0 && cfg.tight_heading_max_dev_deg <= 90.0 &&
+          cfg.tight_yaw_lookahead_m >= 0.0 && cfg.tight_yaw_lookahead_m <= 0.15 &&
+          cfg.tight_cruise_speed_m_s > 0.0 && cfg.tight_cruise_speed_m_s <= 1.0 &&
+          cfg.tight_max_vx_fwd_m_s > 0.0 && cfg.tight_max_vx_fwd_m_s <= 1.0 &&
+          cfg.tight_max_vy_ff_m_s > 0.0 && cfg.tight_max_vy_ff_m_s <= 1.0 &&
+          cfg.tight_max_vy_m_s > 0.0 && cfg.tight_max_vy_m_s <= 1.0 &&
+          cfg.tight_max_wz_ff_rad_s > 0.0 && cfg.tight_max_wz_ff_rad_s <= 1.0 &&
+          cfg.tight_max_wz_rad_s > 0.0 && cfg.tight_max_wz_rad_s <= 1.0 &&
+          cfg.tight_max_lat_accel_m_s2 > 0.0 && cfg.tight_max_ax_m_s2 > 0.0 &&
+          cfg.tight_decel_m_s2 > 0.0 && cfg.tight_max_awz_plan_rad_s2 > 0.0 &&
+          cfg.tight_max_awz_rad_s2 > 0.0 &&
+          cfg.tight_entry_preturn_dist_m >= 0.15 && cfg.tight_entry_preturn_dist_m <= 1.50 &&
+          cfg.tight_entry_align_tol_deg >= 1.0 && cfg.tight_entry_align_tol_deg <= 45.0 &&
+          cfg.tight_exit_clear_p5_dist_m >= 0.45 && cfg.tight_exit_clear_p5_dist_m <= 1.00)) {
         return Status::kInvalidArgument;
     }
     return Status::kOk;
@@ -96,9 +410,21 @@ void PoleSlalomSkillFSM::reset() noexcept {
     circle_b_reached_ = false;
     has_active_path_ = false;
     active_path_.points.clear();
+    active_path_.speed_profile_m_s.clear();
     active_path_.total_length = 0.0;
     plan_version_ = 0;
     verify_settled_ticks_ = 0;
+    turn_sign_locked_ = false;
+    turn_sign_confirmed_ = false;
+    turn_sign_conflict_ = false;
+    turn_sign_confirmed_time_s_ = -1.0;
+    turn_sign_confirmed_next_pole_ = -1;
+    last_short_arm_obs_time_s_ = -1.0;
+    last_short_arm_obs_dist_to_b_m_ = -1.0;
+    entry_preturn_start_dist_m_ = cfg_.tight_entry_preturn_dist_m;
+    entry_start_yaw_ = 0.0;
+    tight_entry_aligning_at_a_ = false;
+    entry_a_heading_err_deg_ = 0.0;
     tracker_.reset();
 }
 
@@ -131,6 +457,14 @@ void PoleSlalomSkillFSM::populate_output(PoleSlalomFsmOutput& out) const noexcep
     out.circle_c_odom = circle_c_odom_;
     out.circle_b_odom = circle_b_odom_;
     out.estimated_poles_odom = est_poles_odom_;
+    out.next_pole = next_pole_;
+    out.approaching_a = approaching_a_;
+    out.turn_sign_confirmed = turn_sign_confirmed_;
+    out.turn_sign_confirmed_time_s = turn_sign_confirmed_time_s_;
+    out.turn_sign_confirmed_next_pole = turn_sign_confirmed_next_pole_;
+    out.last_short_arm_obs_time_s = last_short_arm_obs_time_s_;
+    out.last_short_arm_obs_dist_to_b_m = last_short_arm_obs_dist_to_b_m_;
+    out.entry_a_heading_err_deg = entry_a_heading_err_deg_;
 }
 
 bool PoleSlalomSkillFSM::update_pole_map(
@@ -172,7 +506,12 @@ bool PoleSlalomSkillFSM::update_pole_map(
         }
         if (best_idx >= 0) {
             auto& tp = pole_map_[static_cast<std::size_t>(best_idx)];
-            const double a = cfg_.pole_ema_alpha;
+            double a = cfg_.pole_ema_alpha;
+            if (cfg_.curve_mode == PoleSlalomCurveMode::kTightTangent &&
+                circle_c_reached_ && next_pole_ < 5) {
+                // Accelerate post-C P4/P5 convergence during the ~1.3 s co-visibility window
+                a = ((sim_time_s - tp.last_seen_s) > 1.0) ? 0.45 : std::max(a, 0.35);
+            }
             tp.x = (1.0 - a) * tp.x + a * px_o;
             tp.y = (1.0 - a) * tp.y + a * py_o;
             ++tp.votes;
@@ -303,17 +642,98 @@ bool PoleSlalomSkillFSM::reconstruct_l_array_and_circles(const LegOdomState& odo
     const Eigen::Vector2d u_long(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
     const Eigen::Vector2d p3_cur(est_poles_odom_[static_cast<std::size_t>(corner_slot)][0],
                                  est_poles_odom_[static_cast<std::size_t>(corner_slot)][1]);
-    for (const auto& pt : conf) {
-        // Check if pt is a short-arm pole at ~0.90m +/- 90 deg from P3
-        const Eigen::Vector2d d3 = pt - p3_cur;
-        const double dist3 = d3.norm();
-        if (dist3 >= pitch_lo && dist3 <= pitch_hi) {
-            const double cross = u_long.x() * d3.y() - u_long.y() * d3.x();
-            const double dot = u_long.dot(d3);
-            if (std::abs(dot) < 0.25 && std::abs(cross) > 0.65) {
-                active_turn_sign_ = (cross > 0.0) ? 1 : -1;
+    if (cfg_.curve_mode == PoleSlalomCurveMode::kTightTangent) {
+        // Codex item 2: Lock short-arm turn sign once weaving past P0 (next_pole_ >= 1) so
+        // weave direction NEVER flips mid-slalom. Before P2, monitor P4 (+ P5 corroboration)
+        // to confirm direction or halt safely on genuine contradiction.
+        if (next_pole_ >= 1) {
+            turn_sign_locked_ = true;
+        }
+        int32_t best_sign = 0;
+        int32_t best_score = 0;
+        double best_short_yaw = short_arm_yaw_odom_;
+        for (const auto& tp : pole_map_) {
+            if (tp.votes < cfg_.min_pole_votes) continue;
+            const Eigen::Vector2d pt(tp.x, tp.y);
+            const Eigen::Vector2d d3 = pt - p3_cur;
+            const double dist3 = d3.norm();
+            if (dist3 >= pitch_lo && dist3 <= pitch_hi) {
+                const double cross = u_long.x() * d3.y() - u_long.y() * d3.x();
+                const double dot = u_long.dot(d3);
+                if (std::abs(dot) < 0.25 && std::abs(cross) > 0.65) {
+                    const int32_t cand_sign = (cross > 0.0) ? 1 : -1;
+                    int32_t score = tp.votes;
+                    // Check P5 corroboration at ~2*pitch along same perpendicular side
+                    for (const auto& tp5 : pole_map_) {
+                        if (tp5.votes < cfg_.min_pole_votes) continue;
+                        const Eigen::Vector2d d5(tp5.x - p3_cur.x(), tp5.y - p3_cur.y());
+                        const double dist5 = d5.norm();
+                        if (dist5 >= 2.0 * pitch - 0.25 && dist5 <= 2.0 * pitch + 0.25) {
+                            const double c5 = u_long.x() * d5.y() - u_long.y() * d5.x();
+                            const double dot5 = u_long.dot(d5);
+                            if (std::abs(dot5) < 0.35 && c5 * static_cast<double>(cand_sign) > 1.40) {
+                                score += 2;
+                                break;
+                            }
+                        }
+                    }
+                    if (score > best_score) {
+                        best_score = score;
+                        best_sign = cand_sign;
+                        best_short_yaw = std::atan2(d3.y(), d3.x());
+                    }
+                }
+            }
+        }
+        if (best_sign != 0) {
+            if (!turn_sign_locked_) {
+                const bool sign_changed = (best_sign != active_turn_sign_);
+                active_turn_sign_ = best_sign;
                 corner_observed_ = true;
-                short_arm_yaw_odom_ = std::atan2(d3.y(), d3.x());
+                short_arm_yaw_odom_ = best_short_yaw;
+                if (sign_changed) {
+                    // Immediately re-project P4/P5 slots along updated short arm even if P3 isn't directly snapped yet
+                    const Eigen::Vector2d u_s_new(std::cos(short_arm_yaw_odom_), std::sin(short_arm_yaw_odom_));
+                    est_poles_odom_[4] = {p3_cur.x() + pitch * u_s_new.x(), p3_cur.y() + pitch * u_s_new.y()};
+                    est_poles_odom_[5] = {p3_cur.x() + 2.0 * pitch * u_s_new.x(), p3_cur.y() + 2.0 * pitch * u_s_new.y()};
+                }
+                if (!turn_sign_confirmed_) {
+                    turn_sign_confirmed_ = true;
+                    turn_sign_confirmed_time_s_ = last_time_s_;
+                    turn_sign_confirmed_next_pole_ = next_pole_;
+                }
+            } else if (best_sign == active_turn_sign_) {
+                corner_observed_ = true;
+                short_arm_yaw_odom_ = best_short_yaw;
+                if (!turn_sign_confirmed_) {
+                    turn_sign_confirmed_ = true;
+                    turn_sign_confirmed_time_s_ = last_time_s_;
+                    turn_sign_confirmed_next_pole_ = next_pole_;
+                }
+            } else if (best_score >= 3 && !circle_c_reached_) {
+                // Strong contradicting short-arm evidence after weave already started:
+                // NEVER flip weave direction online; flag conflict for safe HOLD!
+                turn_sign_conflict_ = true;
+            }
+        }
+    } else {
+        for (const auto& pt : conf) {
+            // Check if pt is a short-arm pole at ~0.90m +/- 90 deg from P3
+            const Eigen::Vector2d d3 = pt - p3_cur;
+            const double dist3 = d3.norm();
+            if (dist3 >= pitch_lo && dist3 <= pitch_hi) {
+                const double cross = u_long.x() * d3.y() - u_long.y() * d3.x();
+                const double dot = u_long.dot(d3);
+                if (std::abs(dot) < 0.25 && std::abs(cross) > 0.65) {
+                    active_turn_sign_ = (cross > 0.0) ? 1 : -1;
+                    corner_observed_ = true;
+                    short_arm_yaw_odom_ = std::atan2(d3.y(), d3.x());
+                    if (!turn_sign_confirmed_) {
+                        turn_sign_confirmed_ = true;
+                        turn_sign_confirmed_time_s_ = last_time_s_;
+                        turn_sign_confirmed_next_pole_ = next_pole_;
+                    }
+                }
             }
         }
     }
@@ -381,6 +801,12 @@ bool PoleSlalomSkillFSM::reconstruct_l_array_and_circles(const LegOdomState& odo
     }
     const Eigen::Vector2d cb = p5 + off * u_short_fin;
     circle_b_odom_ = {cb.x(), cb.y()};
+    if (snapped_p4 || snapped_p5) {
+        last_short_arm_obs_time_s_ = last_time_s_;
+        last_short_arm_obs_dist_to_b_m_ = std::hypot(
+            odom.pos_odom[0] - circle_b_odom_[0],
+            odom.pos_odom[1] - circle_b_odom_[1]);
+    }
     return true;
 }
 
@@ -431,7 +857,103 @@ bool PoleSlalomSkillFSM::track_passages(double x, double y) noexcept {
     return true;
 }
 
+bool PoleSlalomSkillFSM::compute_tight_entry_heading_at_a(double& out_psi_at_a) const noexcept {
+    const Eigen::Vector2d ca(circle_a_odom_[0], circle_a_odom_[1]);
+    const Eigen::Vector2d p0(est_poles_odom_[0][0], est_poles_odom_[0][1]);
+    const int32_t s_long = active_turn_sign_ * cfg_.first_weave_sign;
+    const int32_t spin0 = -s_long;
+    Eigen::Vector2d t_in_0{};
+    if (!compute_point_to_circle_tangent(ca, p0, cfg_.tight_pole_radius_m, spin0, true, t_in_0)) {
+        return false;
+    }
+    const double raw_yaw = std::atan2(t_in_0.y() - ca.y(), t_in_0.x() - ca.x());
+    const double rel = wrap_angle(raw_yaw - long_arm_yaw_odom_);
+    const double max_dev = cfg_.tight_heading_max_dev_deg * (kPi / 180.0);
+    out_psi_at_a = wrap_angle(
+        long_arm_yaw_odom_ + std::clamp(cfg_.tight_heading_gain * rel, -max_dev, max_dev));
+    return true;
+}
+
+bool PoleSlalomSkillFSM::build_tight_entry_to_a_path(const LegOdomState& odom) noexcept {
+    const Eigen::Vector2d r_pos(odom.pos_odom[0], odom.pos_odom[1]);
+    const Eigen::Vector2d ca(circle_a_odom_[0], circle_a_odom_[1]);
+    const double dist = (ca - r_pos).norm();
+    if (dist < 0.04) {
+        return false;
+    }
+    double psi_at_a = long_arm_yaw_odom_;
+    if (!compute_tight_entry_heading_at_a(psi_at_a)) {
+        return false;
+    }
+
+    // Build straight position path r_pos -> Circle A with smooth quintic pre-turn over the
+    // final entry_preturn_start_dist_m_ meters so robot reaches Circle A aligned to psi_at_a!
+    Path2D seg{};
+    if (generate_straight_path(r_pos, ca, cfg_.path_ds_m, seg, true, entry_start_yaw_, psi_at_a) != Status::kOk ||
+        seg.points.size() < 2) {
+        return false;
+    }
+    const double pre_dist = std::max(0.18, entry_preturn_start_dist_m_);
+    const double settle_lead = std::min(0.08, 0.25 * pre_dist);
+    const double eff_span = std::max(0.10, pre_dist - settle_lead);
+    std::vector<double> s_vec(seg.points.size(), 0.0);
+    std::vector<double> tan_unw(seg.points.size(), 0.0);
+    std::vector<double> head_unw(seg.points.size(), 0.0);
+    const double dyaw_total = wrap_angle(psi_at_a - entry_start_yaw_);
+    for (std::size_t i = 0; i < seg.points.size(); ++i) {
+        auto& pt = seg.points[i];
+        const double d_rem = std::max(0.0, seg.total_length - pt.s);
+        // Complete quintic pre-turn slightly before Circle A center so yaw settles within <=5 deg on arrival
+        const double u = std::clamp(1.0 - (d_rem - settle_lead) / eff_span, 0.0, 1.0);
+        const double h_unw = entry_start_yaw_ + dyaw_total * quintic_smooth(u);
+        pt.heading_yaw = wrap_angle(h_unw);
+        s_vec[i] = pt.s;
+        tan_unw[i] = pt.tangent_yaw;
+        head_unw[i] = h_unw;
+    }
+    // Coupled speed profile during A-entry: slows forward motion automatically if pre-turn
+    // is short, ensuring heading reaches psi_at_a before arriving at Circle A!
+    compute_coupled_speed_profile(
+        s_vec, tan_unw, head_unw,
+        std::min(cfg_.tight_cruise_speed_m_s, 0.48),
+        cfg_.tight_max_lat_accel_m_s2,
+        std::min(cfg_.tight_max_wz_ff_rad_s, 0.74),
+        0.24,  // allow modest lateral speed during pre-turn alignment onto Circle A
+        cfg_.tight_max_ax_m_s2,
+        cfg_.tight_decel_m_s2,
+        cfg_.tight_max_awz_plan_rad_s2,
+        0.32,  // fly-through speed into Circle A when aligned
+        seg.speed_profile_m_s);
+
+    active_path_ = std::move(seg);
+    has_active_path_ = true;
+    ++plan_version_;
+
+    PathTrackerConfig tcfg = cfg_.tracker;
+    tcfg.cruise_speed_m_s = std::min(cfg_.tight_cruise_speed_m_s, 0.48);
+    tcfg.max_vx_fwd_m_s = cfg_.tight_max_vx_fwd_m_s;
+    tcfg.max_vy_ff_m_s = 0.24;
+    tcfg.max_vy_m_s = cfg_.tight_max_vy_m_s;
+    tcfg.max_wz_rad_s = cfg_.tight_max_wz_rad_s;
+    tcfg.max_lat_accel_m_s2 = cfg_.tight_max_lat_accel_m_s2;
+    tcfg.max_ax_m_s2 = cfg_.tight_max_ax_m_s2;
+    tcfg.max_ay_m_s2 = 1.50;
+    tcfg.decel_m_s2 = cfg_.tight_decel_m_s2;
+    tcfg.max_awz_rad_s2 = cfg_.tight_max_awz_rad_s2;
+    tcfg.lookahead_min_m = 0.035;
+    tcfg.lookahead_max_m = 0.055;
+    tcfg.min_confidence = cfg_.min_odom_confidence;
+    tcfg.goal_pos_tol_m = 0.08;
+    tcfg.goal_yaw_tol_rad = std::max(0.08, cfg_.tight_entry_align_tol_deg * (kPi / 180.0));
+    tracker_.configure(tcfg);
+    tracker_.set_path(active_path_);
+    return true;
+}
+
 bool PoleSlalomSkillFSM::build_entry_to_a_path(const LegOdomState& odom) noexcept {
+    if (cfg_.curve_mode == PoleSlalomCurveMode::kTightTangent) {
+        return build_tight_entry_to_a_path(odom);
+    }
     const Eigen::Vector2d r_pos(odom.pos_odom[0], odom.pos_odom[1]);
     const Eigen::Vector2d ca(circle_a_odom_[0], circle_a_odom_[1]);
     const Eigen::Vector2d u_long(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
@@ -483,6 +1005,369 @@ bool PoleSlalomSkillFSM::build_entry_to_a_path(const LegOdomState& odom) noexcep
 }
 
 bool PoleSlalomSkillFSM::build_slalom_spline_path(
+    const LegOdomState& odom,
+    bool preserve_progress) noexcept {
+    if (cfg_.curve_mode == PoleSlalomCurveMode::kTightTangent) {
+        return build_tight_slalom_path(odom, preserve_progress);
+    }
+    return build_legacy_slalom_spline_path(odom, preserve_progress);
+}
+
+bool PoleSlalomSkillFSM::build_tight_slalom_path(
+    const LegOdomState& odom,
+    bool preserve_progress) noexcept {
+    const Eigen::Vector2d r_pos(odom.pos_odom[0], odom.pos_odom[1]);
+    const Eigen::Vector2d u_short(std::cos(short_arm_yaw_odom_), std::sin(short_arm_yaw_odom_));
+    const Eigen::Vector2d n_short(-u_short.y(), u_short.x());
+
+    std::array<Eigen::Vector2d, 6> poles{};
+    for (int k = 0; k < 6; ++k) {
+        poles[static_cast<std::size_t>(k)] = Eigen::Vector2d(
+            est_poles_odom_[static_cast<std::size_t>(k)][0],
+            est_poles_odom_[static_cast<std::size_t>(k)][1]);
+    }
+    const Eigen::Vector2d ca(circle_a_odom_[0], circle_a_odom_[1]);
+    const Eigen::Vector2d cc(circle_c_odom_[0], circle_c_odom_[1]);
+    const Eigen::Vector2d cb(circle_b_odom_[0], circle_b_odom_[1]);
+
+    const double r_p = cfg_.tight_pole_radius_m;
+    const double r_c = cfg_.tight_corner_radius_m;
+    std::array<double, 6> radii = {r_p, r_p, r_p, r_c, r_p, r_p};
+    if (circle_c_reached_) {
+        // After Circle C, P0..P3 are frozen while P4/P5 snap to fresh D435i observations.
+        // If accumulated long-arm odom drift compresses ||P4 - P3||, gracefully tighten the
+        // already-passed P3 arc radius so the P3->P4 internal bitangent stays feasible and
+        // fresh P4/P5/B updates are never dropped.
+        const double d34 = (poles[4] - poles[3]).norm();
+        if (std::isfinite(d34) && d34 > 0.62 && d34 <= radii[3] + radii[4] + 0.04) {
+            radii[3] = std::clamp(d34 - radii[4] - 0.04, 0.26, r_c);
+        }
+    }
+    const int32_t s_long = active_turn_sign_ * cfg_.first_weave_sign;
+    const int32_t s_short = active_turn_sign_;
+    const std::array<int32_t, 6> spins = {
+        -s_long, s_long, -s_long, s_short, -s_short, s_short};
+
+    auto fail_safe = [&]() noexcept -> bool {
+        if (preserve_progress && has_active_path_) {
+            // Keep already-validated active_path_ rather than jumping between poles!
+            return true;
+        }
+        return build_legacy_slalom_spline_path(odom, preserve_progress);
+    };
+
+    // 1. Construct exact internal-bitangent + circular-arc geometry on ds_fine = 5 mm grid
+    constexpr double kDsFine = 0.005;
+    Eigen::Vector2d t_in_0{};
+    if (!compute_point_to_circle_tangent(ca, poles[0], radii[0], spins[0], true, t_in_0)) {
+        return fail_safe();
+    }
+    std::vector<Eigen::Vector2d> raw_pts;
+    raw_pts.reserve(2000);
+    append_segment_points(ca, t_in_0, kDsFine, raw_pts);
+
+    Eigen::Vector2d t_in_cur = t_in_0;
+    for (int k = 0; k < 5; ++k) {
+        Eigen::Vector2d t_out_k{}, t_in_next{};
+        if (!compute_internal_bitangent(
+                poles[static_cast<std::size_t>(k)], radii[static_cast<std::size_t>(k)],
+                spins[static_cast<std::size_t>(k)],
+                poles[static_cast<std::size_t>(k + 1)], radii[static_cast<std::size_t>(k + 1)],
+                spins[static_cast<std::size_t>(k + 1)],
+                t_out_k, t_in_next)) {
+            return fail_safe();
+        }
+        if (!append_arc_points(
+                poles[static_cast<std::size_t>(k)], radii[static_cast<std::size_t>(k)],
+                t_in_cur, t_out_k, spins[static_cast<std::size_t>(k)], kDsFine, raw_pts)) {
+            return fail_safe();
+        }
+        append_segment_points(t_out_k, t_in_next, kDsFine, raw_pts);
+        t_in_cur = t_in_next;
+    }
+
+    Eigen::Vector2d t_out_5{};
+    if (!compute_point_to_circle_tangent(cb, poles[5], radii[5], spins[5], false, t_out_5)) {
+        return fail_safe();
+    }
+    if (!append_arc_points(poles[5], radii[5], t_in_cur, t_out_5, spins[5], kDsFine, raw_pts)) {
+        return fail_safe();
+    }
+    append_segment_points(t_out_5, cb, kDsFine, raw_pts);
+
+    // Codex item 4: Delayed re-alignment past Circle B!
+    // Continue straight along exit tangent through Circle B until dist(p_clear, P5) >= tight_exit_clear_p5_dist_m
+    // (nominally 0.62 m, ~0.235 m past B) BEFORE turning back to short_arm_yaw_odom.
+    const Eigen::Vector2d u_exit = (cb - t_out_5).normalized();
+    const double d_along_b = (cb - poles[5]).dot(u_exit);
+    const double r_perp_sq = std::max(0.0, (cb - poles[5]).squaredNorm() - d_along_b * d_along_b);
+    const double r_clear = std::max(cfg_.tight_exit_clear_p5_dist_m, (cb - poles[5]).norm() + 0.02);
+    const double d_total_clear = std::sqrt(std::max(0.0, r_clear * r_clear - r_perp_sq));
+    const double d_pullout = cfg_.tight_exit_realign_enabled
+        ? std::max(0.05, d_total_clear - d_along_b)
+        : 0.0;
+    const Eigen::Vector2d p_clear = cb + d_pullout * u_exit;
+    if (d_pullout > 1e-3) {
+        append_segment_points(cb, p_clear, kDsFine, raw_pts);
+    }
+
+    // 2. Resample uniformly at 5 mm and apply coordinate Gaussian smoothing (sigma_xy) with A & p_clear pinned
+    std::vector<double> s_u;
+    std::vector<Eigen::Vector2d> xy_u;
+    if (!resample_polyline_uniform(raw_pts, kDsFine, s_u, xy_u) || xy_u.size() < 10) {
+        return fail_safe();
+    }
+    const std::size_t n_main = xy_u.size();
+    const double ds_actual = s_u.back() / static_cast<double>(n_main - 1);
+    std::vector<double> x0(n_main), y0(n_main);
+    for (std::size_t i = 0; i < n_main; ++i) {
+        x0[i] = xy_u[i].x();
+        y0[i] = xy_u[i].y();
+    }
+    const std::vector<double> x_sm = gaussian_smooth_1d_edge(x0, ds_actual, cfg_.tight_xy_smooth_sigma_m);
+    const std::vector<double> y_sm = gaussian_smooth_1d_edge(y0, ds_actual, cfg_.tight_xy_smooth_sigma_m);
+
+    std::vector<Eigen::Vector2d> main_fin(n_main);
+    for (std::size_t i = 0; i < n_main; ++i) {
+        const double ws = quintic_smooth(s_u[i] / 0.24);
+        const double we = quintic_smooth((s_u.back() - s_u[i]) / 0.24);
+        const double wp = ws * we;
+        main_fin[i] = Eigen::Vector2d(
+            x0[i] + wp * (x_sm[i] - x0[i]),
+            y0[i] + wp * (y_sm[i] - y0[i]));
+    }
+    std::vector<double> s_main;
+    std::vector<Eigen::Vector2d> xy_main;
+    if (!resample_polyline_uniform(main_fin, kDsFine, s_main, xy_main) || xy_main.size() < 10) {
+        return fail_safe();
+    }
+
+    // 3. Geometric feasibility & safety margin verification on 5 mm curve
+    double min_c_dist = 1e9;
+    double min_b_dist = 1e9;
+    double s_c_closest = 0.5 * s_main.back();
+    double min_pole_clr = 1e9;
+    for (std::size_t i = 0; i < xy_main.size(); ++i) {
+        const double dc = (xy_main[i] - cc).norm();
+        if (dc < min_c_dist) {
+            min_c_dist = dc;
+            s_c_closest = s_main[i];
+        }
+        min_b_dist = std::min(min_b_dist, (xy_main[i] - cb).norm());
+        for (int k = 0; k < 6; ++k) {
+            min_pole_clr = std::min(min_pole_clr, (xy_main[i] - poles[static_cast<std::size_t>(k)]).norm());
+        }
+    }
+    // Enforce >= 0.27 m center-to-pole clearance, <= 0.14 m Circle C entry, <= 0.06 m Circle B pass
+    if (min_pole_clr < 0.27 || min_c_dist > 0.14 || min_b_dist > 0.06) {
+        return fail_safe();
+    }
+
+    // 4. Tangent angles, unwrapped Gaussian heading smoothing (sigma_yaw), +-60 deg protective guard
+    const std::size_t nm = xy_main.size();
+    const double ds_m_main = s_main.back() / static_cast<double>(nm - 1);
+    std::vector<double> tan_main(nm, 0.0);
+    for (std::size_t i = 0; i < nm; ++i) {
+        Eigen::Vector2d d;
+        if (i == 0) d = xy_main[1] - xy_main[0];
+        else if (i + 1 == nm) d = xy_main[nm - 1] - xy_main[nm - 2];
+        else d = xy_main[i + 1] - xy_main[i - 1];
+        tan_main[i] = (d.norm() > 1e-12) ? std::atan2(d.y(), d.x()) : long_arm_yaw_odom_;
+    }
+    std::vector<double> tan_unw_main(nm, 0.0);
+    tan_unw_main[0] = tan_main[0];
+    for (std::size_t i = 1; i < nm; ++i) {
+        tan_unw_main[i] = tan_unw_main[i - 1] + wrap_angle(tan_main[i] - tan_main[i - 1]);
+    }
+    const std::vector<double> psi_sm = gaussian_smooth_1d_edge(
+        tan_unw_main, ds_m_main, cfg_.tight_yaw_smooth_sigma_m);
+
+    // Smoothly transitioning local arm axis across corner P3 (for +-60 deg protective guard)
+    const double dyaw_arm = wrap_angle(short_arm_yaw_odom_ - long_arm_yaw_odom_);
+    const double max_dev = cfg_.tight_heading_max_dev_deg * (kPi / 180.0);
+    std::vector<double> head_unw_main(nm, 0.0);
+    for (std::size_t i = 0; i < nm; ++i) {
+        const double u_arm = cubic_smooth((s_main[i] - (s_c_closest - 0.55)) / 1.10);
+        const double arm_axis = long_arm_yaw_odom_ + u_arm * dyaw_arm;
+        const double rel = wrap_angle(psi_sm[i] - arm_axis);
+        const double h_clamped = arm_axis + std::clamp(cfg_.tight_heading_gain * rel, -max_dev, max_dev);
+        if (i == 0) {
+            head_unw_main[i] = h_clamped;
+        } else {
+            head_unw_main[i] = head_unw_main[i - 1] + wrap_angle(h_clamped - head_unw_main[i - 1]);
+        }
+    }
+    // Optional extra yaw lookahead (default 0.0 m; PathTracker already has L_d lookahead)
+    if (cfg_.tight_yaw_lookahead_m > 1e-4) {
+        const std::size_t shift = static_cast<std::size_t>(std::llround(cfg_.tight_yaw_lookahead_m / ds_m_main));
+        std::vector<double> shifted(nm, 0.0);
+        for (std::size_t i = 0; i < nm; ++i) {
+            shifted[i] = head_unw_main[std::min(nm - 1, i + shift)];
+        }
+        head_unw_main = std::move(shifted);
+    }
+
+    // 5. Append delayed post-B re-alignment glide (ONLY after dist(pos, P5) >= 0.62 m!)
+    std::vector<double> s_all = s_main;
+    std::vector<Eigen::Vector2d> xy_all = xy_main;
+    std::vector<double> tan_unw_all = tan_unw_main;
+    std::vector<double> head_unw_all = head_unw_main;
+
+    if (cfg_.tight_exit_realign_enabled) {
+        const Eigen::Vector2d p_start_realign = xy_all.back();
+        const double s_start_realign = s_all.back();
+        const double h_start_realign = head_unw_all.back();
+        const double h_target_realign =
+            h_start_realign + wrap_angle(short_arm_yaw_odom_ - h_start_realign);
+
+        const double along_clear = (p_start_realign - poles[5]).dot(u_short);
+        const double lat_clear = (p_start_realign - poles[5]).dot(n_short);
+        const Eigen::Vector2d p_end =
+            poles[5] + std::max(r_clear + 0.06, along_clear + 0.08) * u_short + (0.30 * lat_clear) * n_short;
+        const double glide_len = (p_end - p_start_realign).norm();
+        if (glide_len > 0.02) {
+            const double glide_tan = std::atan2(p_end.y() - p_start_realign.y(), p_end.x() - p_start_realign.x());
+            const double glide_tan_unw =
+                tan_unw_all.back() + wrap_angle(glide_tan - tan_unw_all.back());
+            const int n_g = std::max(6, static_cast<int>(std::ceil(glide_len / kDsFine)));
+            for (int j = 1; j <= n_g; ++j) {
+                const double u = static_cast<double>(j) / static_cast<double>(n_g);
+                const Eigen::Vector2d pt = (1.0 - u) * p_start_realign + u * p_end;
+                s_all.push_back(s_start_realign + u * glide_len);
+                xy_all.push_back(pt);
+                tan_unw_all.push_back(glide_tan_unw);
+                head_unw_all.push_back(h_start_realign + (h_target_realign - h_start_realign) * quintic_smooth(u));
+            }
+        }
+    }
+
+    // 6. Jointly coupled forward-backward speed profile on 5 mm fine grid
+    std::vector<double> v_fine;
+    compute_coupled_speed_profile(
+        s_all, tan_unw_all, head_unw_all,
+        cfg_.tight_cruise_speed_m_s,
+        cfg_.tight_max_lat_accel_m_s2,
+        cfg_.tight_max_wz_ff_rad_s,
+        cfg_.tight_max_vy_ff_m_s,
+        cfg_.tight_max_ax_m_s2,
+        cfg_.tight_decel_m_s2,
+        cfg_.tight_max_awz_plan_rad_s2,
+        0.0,  // brake cleanly to zero at final goal
+        v_fine);
+
+    // 7. Build Path2D resampled at cfg_.path_ds_m (with curvature & speed_profile_m_s)
+    const double total_len = s_all.back();
+    const std::size_t n_fine = s_all.size();
+    std::vector<double> kappa_fine(n_fine, 0.0);
+    for (std::size_t i = 0; i < n_fine; ++i) {
+        if (i == 0) {
+            const double ds = std::max(1e-6, s_all[1] - s_all[0]);
+            kappa_fine[i] = (tan_unw_all[1] - tan_unw_all[0]) / ds;
+        } else if (i + 1 == n_fine) {
+            const double ds = std::max(1e-6, s_all[n_fine - 1] - s_all[n_fine - 2]);
+            kappa_fine[i] = (tan_unw_all[n_fine - 1] - tan_unw_all[n_fine - 2]) / ds;
+        } else {
+            const double ds = std::max(1e-6, s_all[i + 1] - s_all[i - 1]);
+            kappa_fine[i] = (tan_unw_all[i + 1] - tan_unw_all[i - 1]) / ds;
+        }
+    }
+
+    const std::size_t n_out = std::max<std::size_t>(
+        4, static_cast<std::size_t>(std::ceil(total_len / cfg_.path_ds_m)));
+    Path2D cand{};
+    cand.points.reserve(n_out + 1);
+    cand.speed_profile_m_s.reserve(n_out + 1);
+    std::size_t j = 0;
+    double max_abs_k = 0.0;
+    for (std::size_t i = 0; i <= n_out; ++i) {
+        const double sq = (static_cast<double>(i) / static_cast<double>(n_out)) * total_len;
+        while (j + 2 < n_fine && s_all[j + 1] < sq) {
+            ++j;
+        }
+        const double dseg = s_all[j + 1] - s_all[j];
+        const double a = (dseg > 1e-12) ? std::clamp((sq - s_all[j]) / dseg, 0.0, 1.0) : 0.0;
+        PathPoint2D pt{};
+        pt.x = (1.0 - a) * xy_all[j].x() + a * xy_all[j + 1].x();
+        pt.y = (1.0 - a) * xy_all[j].y() + a * xy_all[j + 1].y();
+        pt.s = sq;
+        pt.tangent_yaw = wrap_angle(tan_unw_all[j] + a * (tan_unw_all[j + 1] - tan_unw_all[j]));
+        pt.heading_yaw = wrap_angle(head_unw_all[j] + a * (head_unw_all[j + 1] - head_unw_all[j]));
+        pt.curvature = kappa_fine[j] + a * (kappa_fine[j + 1] - kappa_fine[j]);
+        max_abs_k = std::max(max_abs_k, std::abs(pt.curvature));
+        cand.points.push_back(pt);
+        cand.speed_profile_m_s.push_back(v_fine[j] + a * (v_fine[j + 1] - v_fine[j]));
+    }
+    cand.total_length = cand.points.back().s;
+    cand.max_abs_curvature = max_abs_k;
+    if (validate_path2d(cand) != Status::kOk) {
+        return fail_safe();
+    }
+
+    // 8. Mid-slalom replan continuity check & progress preservation (NEVER trim before Circle A!)
+    if (preserve_progress && circle_a_reached_) {
+        std::size_t best_k = 0;
+        double best_d = 1e9;
+        for (std::size_t k = 0; k < cand.points.size(); ++k) {
+            const double d = std::hypot(cand.points[k].x - r_pos.x(), cand.points[k].y - r_pos.y());
+            if (d < best_d) {
+                best_d = d;
+                best_k = k;
+            }
+        }
+        if (has_active_path_ && best_d > 0.25) {
+            // Sudden pole jump: keep already-validated active_path_!
+            return true;
+        }
+        if (best_k > 0 && best_k + 3 < cand.points.size()) {
+            Path2D trimmed{};
+            const double s0 = cand.points[best_k].s;
+            trimmed.points.reserve(cand.points.size() - best_k);
+            trimmed.speed_profile_m_s.reserve(cand.points.size() - best_k);
+            double trim_max_k = 0.0;
+            for (std::size_t k = best_k; k < cand.points.size(); ++k) {
+                PathPoint2D pt = cand.points[k];
+                pt.s -= s0;
+                trim_max_k = std::max(trim_max_k, std::abs(pt.curvature));
+                trimmed.points.push_back(pt);
+                trimmed.speed_profile_m_s.push_back(cand.speed_profile_m_s[k]);
+            }
+            trimmed.total_length = trimmed.points.back().s;
+            trimmed.max_abs_curvature = trim_max_k;
+            cand = std::move(trimmed);
+        }
+    }
+
+    // 9. Configure independent PathTracker envelope (bypassing legacy std::max lower-bound floor!)
+    PathTrackerConfig tcfg = cfg_.tracker;
+    tcfg.cruise_speed_m_s = cfg_.tight_cruise_speed_m_s;
+    tcfg.max_vx_fwd_m_s = cfg_.tight_max_vx_fwd_m_s;
+    tcfg.max_vy_ff_m_s = cfg_.tight_max_vy_ff_m_s;
+    tcfg.max_vy_m_s = cfg_.tight_max_vy_m_s;
+    tcfg.max_wz_rad_s = cfg_.tight_max_wz_rad_s;
+    tcfg.max_lat_accel_m_s2 = cfg_.tight_max_lat_accel_m_s2;
+    tcfg.max_ax_m_s2 = cfg_.tight_max_ax_m_s2;
+    tcfg.max_ay_m_s2 = 1.50;
+    tcfg.decel_m_s2 = cfg_.tight_decel_m_s2;
+    tcfg.max_awz_rad_s2 = cfg_.tight_max_awz_rad_s2;
+    tcfg.lookahead_min_m = 0.035;
+    tcfg.lookahead_max_m = 0.055;
+    tcfg.min_confidence = cfg_.min_odom_confidence;
+    tcfg.goal_pos_tol_m = 0.04;
+    tcfg.goal_yaw_tol_rad = 0.08;
+
+    active_path_ = std::move(cand);
+    has_active_path_ = true;
+    ++plan_version_;
+    tracker_.configure(tcfg);
+    if (preserve_progress && circle_a_reached_) {
+        tracker_.update_path_in_place(active_path_);
+    } else {
+        tracker_.set_path(active_path_);
+    }
+    return true;
+}
+
+bool PoleSlalomSkillFSM::build_legacy_slalom_spline_path(
     const LegOdomState& odom,
     bool preserve_progress) noexcept {
     const Eigen::Vector2d u_long(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
@@ -780,15 +1665,41 @@ Status PoleSlalomSkillFSM::step(
             const double dist_a = std::hypot(rx - circle_a_odom_[0], ry - circle_a_odom_[1]);
             const double along_a =
                 (rx - circle_a_odom_[0]) * u_long.x() + (ry - circle_a_odom_[1]) * u_long.y();
-            if (dist_a <= 0.09) {
-                circle_a_reached_ = true;
-                approaching_a_ = false;
-                build_slalom_spline_path(odom_state, false);
-            } else if (along_a <= 0.12 && build_entry_to_a_path(odom_state)) {
-                approaching_a_ = true;
+            if (cfg_.curve_mode == PoleSlalomCurveMode::kTightTangent) {
+                entry_preturn_start_dist_m_ =
+                    std::min(cfg_.tight_entry_preturn_dist_m, std::max(0.25, dist_a));
+                entry_start_yaw_ = ryaw;
+                tight_entry_aligning_at_a_ = false;
+                double psi_at_a = long_arm_yaw_odom_;
+                const bool have_psi = compute_tight_entry_heading_at_a(psi_at_a);
+                const double yaw_err_a = have_psi ? std::abs(wrap_angle(psi_at_a - ryaw)) : 0.0;
+                const double align_tol = cfg_.tight_entry_align_tol_deg * (kPi / 180.0);
+                if (dist_a <= 0.09 && yaw_err_a <= align_tol) {
+                    entry_a_heading_err_deg_ = yaw_err_a * (180.0 / kPi);
+                    circle_a_reached_ = true;
+                    approaching_a_ = false;
+                    build_slalom_spline_path(odom_state, false);
+                } else if (dist_a <= 0.09) {
+                    // Already at Circle A but heading not aligned -> finish in-place pre-turn before P0!
+                    approaching_a_ = true;
+                    tight_entry_aligning_at_a_ = true;
+                } else if (along_a <= 0.12 && build_entry_to_a_path(odom_state)) {
+                    approaching_a_ = true;
+                } else {
+                    approaching_a_ = false;
+                    build_slalom_spline_path(odom_state, false);
+                }
             } else {
-                approaching_a_ = false;
-                build_slalom_spline_path(odom_state, false);
+                if (dist_a <= 0.09) {
+                    circle_a_reached_ = true;
+                    approaching_a_ = false;
+                    build_slalom_spline_path(odom_state, false);
+                } else if (along_a <= 0.12 && build_entry_to_a_path(odom_state)) {
+                    approaching_a_ = true;
+                } else {
+                    approaching_a_ = false;
+                    build_slalom_spline_path(odom_state, false);
+                }
             }
         } else {
             const double moved = std::hypot(rx - search_origin_x_, ry - search_origin_y_);
@@ -813,7 +1724,7 @@ Status PoleSlalomSkillFSM::step(
     if (state_ == BridgeFsmState::kCross) {
         if (approaching_a_) {
             if (pole_updated) {
-                if (reconstruct_l_array_and_circles(odom_state)) {
+                if (reconstruct_l_array_and_circles(odom_state) && !tight_entry_aligning_at_a_) {
                     build_entry_to_a_path(odom_state);
                 }
             }
@@ -821,35 +1732,93 @@ Status PoleSlalomSkillFSM::step(
             const Eigen::Vector2d u_long_a(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
             const double along_a =
                 (rx - circle_a_odom_[0]) * u_long_a.x() + (ry - circle_a_odom_[1]) * u_long_a.y();
-            if (dist_a <= 0.11 || (along_a >= -0.02 && dist_a <= 0.13)) {
-                circle_a_reached_ = true;
-                approaching_a_ = false;
-                previous_xy_ = {rx, ry};
-                have_previous_ = true;
-                build_slalom_spline_path(odom_state, false);
-            } else {
-                TrackerOutput tout{};
-                tracker_.track(odom_state, dt, tout, odom_age_s);
-                out.tracker_out = tout;
-                out.vx_cmd = tout.vx_cmd;
-                out.vy_cmd = tout.vy_cmd;
-                out.wz_cmd = tout.wz_cmd;
-                if (tout.reached) {
-                    if (dist_a <= cfg_.required_circle_hit_tol_m) {
+            if (cfg_.curve_mode == PoleSlalomCurveMode::kTightTangent) {
+                double psi_at_a = long_arm_yaw_odom_;
+                const bool have_psi = compute_tight_entry_heading_at_a(psi_at_a);
+                const double yaw_err_a = have_psi ? wrap_angle(psi_at_a - ryaw) : 0.0;
+                const double align_tol = cfg_.tight_entry_align_tol_deg * (kPi / 180.0);
+                const bool in_a_zone = (dist_a <= 0.11 || (along_a >= -0.02 && dist_a <= 0.13));
+                if (in_a_zone || tight_entry_aligning_at_a_) {
+                    if (std::abs(yaw_err_a) <= align_tol) {
+                        entry_a_heading_err_deg_ = std::abs(yaw_err_a) * (180.0 / kPi);
                         circle_a_reached_ = true;
+                        approaching_a_ = false;
+                        tight_entry_aligning_at_a_ = false;
+                        previous_xy_ = {rx, ry};
+                        have_previous_ = true;
+                        build_slalom_spline_path(odom_state, false);
+                    } else {
+                        // Codex item 1: Gated pre-turn completion at Circle A before launching past P0
+                        tight_entry_aligning_at_a_ = true;
+                        const double ex_o = circle_a_odom_[0] - rx;
+                        const double ey_o = circle_a_odom_[1] - ry;
+                        const double cy = std::cos(ryaw), sy = std::sin(ryaw);
+                        out.vx_cmd = std::clamp(1.2 * (cy * ex_o + sy * ey_o), -0.10, 0.10);
+                        out.vy_cmd = std::clamp(1.2 * (-sy * ex_o + cy * ey_o), -0.10, 0.10);
+                        out.wz_cmd = std::clamp(
+                            3.5 * yaw_err_a, -cfg_.tight_max_wz_ff_rad_s, cfg_.tight_max_wz_ff_rad_s);
+                        populate_output(out);
+                        return Status::kOk;
                     }
+                } else {
+                    TrackerOutput tout{};
+                    tracker_.track(odom_state, dt, tout, odom_age_s);
+                    out.tracker_out = tout;
+                    out.vx_cmd = tout.vx_cmd;
+                    out.vy_cmd = tout.vy_cmd;
+                    out.wz_cmd = tout.wz_cmd;
+                    if (tout.reached) {
+                        if (std::abs(yaw_err_a) <= align_tol) {
+                            entry_a_heading_err_deg_ = std::abs(yaw_err_a) * (180.0 / kPi);
+                            if (dist_a <= cfg_.required_circle_hit_tol_m) {
+                                circle_a_reached_ = true;
+                            }
+                            approaching_a_ = false;
+                            previous_xy_ = {rx, ry};
+                            have_previous_ = true;
+                            build_slalom_spline_path(odom_state, false);
+                        } else {
+                            tight_entry_aligning_at_a_ = true;
+                        }
+                    }
+                    populate_output(out);
+                    return Status::kOk;
+                }
+            } else {
+                if (dist_a <= 0.11 || (along_a >= -0.02 && dist_a <= 0.13)) {
+                    circle_a_reached_ = true;
                     approaching_a_ = false;
                     previous_xy_ = {rx, ry};
                     have_previous_ = true;
                     build_slalom_spline_path(odom_state, false);
+                } else {
+                    TrackerOutput tout{};
+                    tracker_.track(odom_state, dt, tout, odom_age_s);
+                    out.tracker_out = tout;
+                    out.vx_cmd = tout.vx_cmd;
+                    out.vy_cmd = tout.vy_cmd;
+                    out.wz_cmd = tout.wz_cmd;
+                    if (tout.reached) {
+                        if (dist_a <= cfg_.required_circle_hit_tol_m) {
+                            circle_a_reached_ = true;
+                        }
+                        approaching_a_ = false;
+                        previous_xy_ = {rx, ry};
+                        have_previous_ = true;
+                        build_slalom_spline_path(odom_state, false);
+                    }
+                    populate_output(out);
+                    return Status::kOk;
                 }
-                populate_output(out);
-                return Status::kOk;
             }
         }
 
         if (pole_updated && next_pole_ < 5) {
             if (reconstruct_l_array_and_circles(odom_state)) {
+                if (turn_sign_conflict_) {
+                    enter_hold(BridgeHoldReason::kClearanceMarginInsufficient, out);
+                    return Status::kOk;
+                }
                 build_slalom_spline_path(odom_state, true);
             }
         }
@@ -865,7 +1834,16 @@ Status PoleSlalomSkillFSM::step(
         out.vy_cmd = tout.vy_cmd;
         out.wz_cmd = tout.wz_cmd;
 
-        if (tout.reached || (next_pole_ == 6 && circle_b_reached_ && tout.dist_to_goal_m <= 0.035)) {
+        const bool tight_near_goal =
+            (cfg_.curve_mode == PoleSlalomCurveMode::kTightTangent) &&
+            (tout.tracker_status == TrackerStatus::kTracking) &&
+            next_pole_ == 6 && circle_b_reached_ &&
+            tout.dist_to_goal_m <= 0.045 &&
+            (!cfg_.tight_exit_realign_enabled || std::abs(tout.heading_error_rad) <= 0.12);
+        const bool legacy_near_goal =
+            (cfg_.curve_mode == PoleSlalomCurveMode::kLegacyWide) &&
+            next_pole_ == 6 && circle_b_reached_ && tout.dist_to_goal_m <= 0.035;
+        if (tout.reached || tight_near_goal || legacy_near_goal) {
             if (next_pole_ == 6 && circle_b_reached_) {
                 state_ = BridgeFsmState::kVerify;
                 verify_settled_ticks_ = 0;

@@ -2248,7 +2248,68 @@ quad_nav_core::PoleSlalomFsmConfig from_c_pole_fsm_cfg(
     cfg.verify_max_speed_m_s = c.verify_max_speed_m_s;
     cfg.verify_settle_ticks = c.verify_settle_ticks;
     cfg.tracker = from_c_tracker_config(c.tracker);
+    cfg.curve_mode = static_cast<quad_nav_core::PoleSlalomCurveMode>(c.curve_mode);
+    cfg.tight_pole_radius_m = c.tight_pole_radius_m;
+    cfg.tight_corner_radius_m = c.tight_corner_radius_m;
+    cfg.tight_xy_smooth_sigma_m = c.tight_xy_smooth_sigma_m;
+    cfg.tight_yaw_smooth_sigma_m = c.tight_yaw_smooth_sigma_m;
+    cfg.tight_heading_gain = c.tight_heading_gain;
+    cfg.tight_heading_max_dev_deg = c.tight_heading_max_dev_deg;
+    cfg.tight_yaw_lookahead_m = c.tight_yaw_lookahead_m;
+    cfg.tight_cruise_speed_m_s = c.tight_cruise_speed_m_s;
+    cfg.tight_max_vx_fwd_m_s = c.tight_max_vx_fwd_m_s;
+    cfg.tight_max_vy_ff_m_s = c.tight_max_vy_ff_m_s;
+    cfg.tight_max_vy_m_s = c.tight_max_vy_m_s;
+    cfg.tight_max_wz_ff_rad_s = c.tight_max_wz_ff_rad_s;
+    cfg.tight_max_wz_rad_s = c.tight_max_wz_rad_s;
+    cfg.tight_max_lat_accel_m_s2 = c.tight_max_lat_accel_m_s2;
+    cfg.tight_max_ax_m_s2 = c.tight_max_ax_m_s2;
+    cfg.tight_decel_m_s2 = c.tight_decel_m_s2;
+    cfg.tight_max_awz_plan_rad_s2 = c.tight_max_awz_plan_rad_s2;
+    cfg.tight_max_awz_rad_s2 = c.tight_max_awz_rad_s2;
+    cfg.tight_entry_preturn_dist_m = c.tight_entry_preturn_dist_m;
+    cfg.tight_entry_align_tol_deg = c.tight_entry_align_tol_deg;
+    cfg.tight_exit_clear_p5_dist_m = c.tight_exit_clear_p5_dist_m;
+    cfg.tight_exit_realign_enabled = (c.tight_exit_realign_enabled != 0);
     return cfg;
+}
+
+void to_c_pole_fsm_output(
+    const quad_nav_core::PoleSlalomFsmOutput& cpp_out,
+    qnc_pole_slalom_fsm_output_t& out_fsm) noexcept {
+    std::memset(&out_fsm, 0, sizeof(out_fsm));
+    out_fsm.struct_size = static_cast<uint32_t>(sizeof(qnc_pole_slalom_fsm_output_t));
+    out_fsm.state = static_cast<int32_t>(cpp_out.state);
+    out_fsm.hold_reason = static_cast<int32_t>(cpp_out.hold_reason);
+    out_fsm.vx_cmd = cpp_out.vx_cmd;
+    out_fsm.vy_cmd = cpp_out.vy_cmd;
+    out_fsm.wz_cmd = cpp_out.wz_cmd;
+    out_fsm.confirmed_pole_count = cpp_out.confirmed_pole_count;
+    out_fsm.corner_observed = cpp_out.corner_observed ? 1 : 0;
+    out_fsm.circle_a_reached = cpp_out.circle_a_reached ? 1 : 0;
+    out_fsm.circle_c_reached = cpp_out.circle_c_reached ? 1 : 0;
+    out_fsm.circle_b_reached = cpp_out.circle_b_reached ? 1 : 0;
+    out_fsm.skill_completed = cpp_out.skill_completed ? 1 : 0;
+    out_fsm.plan_version = cpp_out.plan_version;
+    out_fsm.circle_a_odom[0] = cpp_out.circle_a_odom[0];
+    out_fsm.circle_a_odom[1] = cpp_out.circle_a_odom[1];
+    out_fsm.circle_c_odom[0] = cpp_out.circle_c_odom[0];
+    out_fsm.circle_c_odom[1] = cpp_out.circle_c_odom[1];
+    out_fsm.circle_b_odom[0] = cpp_out.circle_b_odom[0];
+    out_fsm.circle_b_odom[1] = cpp_out.circle_b_odom[1];
+    for (int i = 0; i < 6; ++i) {
+        out_fsm.estimated_poles_odom[i * 2 + 0] = cpp_out.estimated_poles_odom[static_cast<std::size_t>(i)][0];
+        out_fsm.estimated_poles_odom[i * 2 + 1] = cpp_out.estimated_poles_odom[static_cast<std::size_t>(i)][1];
+    }
+    to_c_tracker_output(cpp_out.tracker_out, out_fsm.tracker_out);
+    out_fsm.next_pole = cpp_out.next_pole;
+    out_fsm.approaching_a = cpp_out.approaching_a ? 1 : 0;
+    out_fsm.turn_sign_confirmed = cpp_out.turn_sign_confirmed ? 1 : 0;
+    out_fsm.turn_sign_confirmed_time_s = cpp_out.turn_sign_confirmed_time_s;
+    out_fsm.turn_sign_confirmed_next_pole = cpp_out.turn_sign_confirmed_next_pole;
+    out_fsm.last_short_arm_obs_time_s = cpp_out.last_short_arm_obs_time_s;
+    out_fsm.last_short_arm_obs_dist_to_b_m = cpp_out.last_short_arm_obs_dist_to_b_m;
+    out_fsm.entry_a_heading_err_deg = cpp_out.entry_a_heading_err_deg;
 }
 
 quad_nav_core::RampStairsDetectorConfig from_c_rs_det_cfg(
@@ -2710,6 +2771,29 @@ void qnc_default_pole_slalom_fsm_config(qnc_pole_slalom_fsm_config_t* out_cfg) {
     out_cfg->verify_settle_ticks = d.verify_settle_ticks;
     qnc_default_path_tracker_config(&out_cfg->tracker);
     out_cfg->tracker.max_vy_ff_m_s = d.tracker.max_vy_ff_m_s;
+    out_cfg->curve_mode = static_cast<int32_t>(d.curve_mode);
+    out_cfg->tight_pole_radius_m = d.tight_pole_radius_m;
+    out_cfg->tight_corner_radius_m = d.tight_corner_radius_m;
+    out_cfg->tight_xy_smooth_sigma_m = d.tight_xy_smooth_sigma_m;
+    out_cfg->tight_yaw_smooth_sigma_m = d.tight_yaw_smooth_sigma_m;
+    out_cfg->tight_heading_gain = d.tight_heading_gain;
+    out_cfg->tight_heading_max_dev_deg = d.tight_heading_max_dev_deg;
+    out_cfg->tight_yaw_lookahead_m = d.tight_yaw_lookahead_m;
+    out_cfg->tight_cruise_speed_m_s = d.tight_cruise_speed_m_s;
+    out_cfg->tight_max_vx_fwd_m_s = d.tight_max_vx_fwd_m_s;
+    out_cfg->tight_max_vy_ff_m_s = d.tight_max_vy_ff_m_s;
+    out_cfg->tight_max_vy_m_s = d.tight_max_vy_m_s;
+    out_cfg->tight_max_wz_ff_rad_s = d.tight_max_wz_ff_rad_s;
+    out_cfg->tight_max_wz_rad_s = d.tight_max_wz_rad_s;
+    out_cfg->tight_max_lat_accel_m_s2 = d.tight_max_lat_accel_m_s2;
+    out_cfg->tight_max_ax_m_s2 = d.tight_max_ax_m_s2;
+    out_cfg->tight_decel_m_s2 = d.tight_decel_m_s2;
+    out_cfg->tight_max_awz_plan_rad_s2 = d.tight_max_awz_plan_rad_s2;
+    out_cfg->tight_max_awz_rad_s2 = d.tight_max_awz_rad_s2;
+    out_cfg->tight_entry_preturn_dist_m = d.tight_entry_preturn_dist_m;
+    out_cfg->tight_entry_align_tol_deg = d.tight_entry_align_tol_deg;
+    out_cfg->tight_exit_clear_p5_dist_m = d.tight_exit_clear_p5_dist_m;
+    out_cfg->tight_exit_realign_enabled = d.tight_exit_realign_enabled ? 1 : 0;
 }
 
 qnc_pole_slalom_fsm_t* qnc_pole_slalom_fsm_create(const qnc_pole_slalom_fsm_config_t* cfg) {
@@ -2765,28 +2849,7 @@ int32_t qnc_pole_slalom_fsm_step(
     quad_nav_core::PoleSlalomFsmOutput cpp_out{};
     const auto st = fsm->impl.step(
         sim_time_s, from_c_leg_odom_state(*odom_state), odom_age_s, q_arr, det_ptr, cpp_out);
-    std::memset(out_fsm, 0, sizeof(*out_fsm));
-    out_fsm->struct_size = static_cast<uint32_t>(sizeof(qnc_pole_slalom_fsm_output_t));
-    out_fsm->state = static_cast<int32_t>(cpp_out.state);
-    out_fsm->hold_reason = static_cast<int32_t>(cpp_out.hold_reason);
-    out_fsm->vx_cmd = cpp_out.vx_cmd;
-    out_fsm->vy_cmd = cpp_out.vy_cmd;
-    out_fsm->wz_cmd = cpp_out.wz_cmd;
-    out_fsm->confirmed_pole_count = cpp_out.confirmed_pole_count;
-    out_fsm->corner_observed = cpp_out.corner_observed ? 1 : 0;
-    out_fsm->circle_a_reached = cpp_out.circle_a_reached ? 1 : 0;
-    out_fsm->circle_c_reached = cpp_out.circle_c_reached ? 1 : 0;
-    out_fsm->circle_b_reached = cpp_out.circle_b_reached ? 1 : 0;
-    out_fsm->skill_completed = cpp_out.skill_completed ? 1 : 0;
-    out_fsm->plan_version = cpp_out.plan_version;
-    out_fsm->circle_a_odom[0] = cpp_out.circle_a_odom[0]; out_fsm->circle_a_odom[1] = cpp_out.circle_a_odom[1];
-    out_fsm->circle_c_odom[0] = cpp_out.circle_c_odom[0]; out_fsm->circle_c_odom[1] = cpp_out.circle_c_odom[1];
-    out_fsm->circle_b_odom[0] = cpp_out.circle_b_odom[0]; out_fsm->circle_b_odom[1] = cpp_out.circle_b_odom[1];
-    for (int i = 0; i < 6; ++i) {
-        out_fsm->estimated_poles_odom[i * 2 + 0] = cpp_out.estimated_poles_odom[static_cast<std::size_t>(i)][0];
-        out_fsm->estimated_poles_odom[i * 2 + 1] = cpp_out.estimated_poles_odom[static_cast<std::size_t>(i)][1];
-    }
-    to_c_tracker_output(cpp_out.tracker_out, out_fsm->tracker_out);
+    to_c_pole_fsm_output(cpp_out, *out_fsm);
     return static_cast<int32_t>(st);
 }
 
@@ -3559,6 +3622,19 @@ int32_t qnc_mission_manager_set_action_feedback(
     cpp_fb.failed = (fb->failed != 0);
     cpp_fb.suppress_airborne_estop = (fb->suppress_airborne_estop != 0);
     mgr->impl.set_action_feedback(cpp_fb);
+    return static_cast<int32_t>(quad_nav_core::Status::kOk);
+}
+
+int32_t qnc_mission_manager_get_pole_slalom_output(
+    const qnc_mission_manager_t* mgr,
+    qnc_pole_slalom_fsm_output_t* out_fsm) {
+    if (mgr == nullptr || out_fsm == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (out_fsm->struct_size != static_cast<uint32_t>(sizeof(qnc_pole_slalom_fsm_output_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    to_c_pole_fsm_output(mgr->impl.last_pole_slalom_output(), *out_fsm);
     return static_cast<int32_t>(quad_nav_core::Status::kOk);
 }
 

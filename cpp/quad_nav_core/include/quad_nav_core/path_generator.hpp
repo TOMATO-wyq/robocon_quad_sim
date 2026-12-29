@@ -22,6 +22,9 @@ struct Path2D {
     std::vector<PathPoint2D> points;
     double total_length = 0.0;
     double max_abs_curvature = 0.0;
+    // Optional per-point coupled reference speed envelope (m/s).
+    // Empty for legacy paths (tracker uses its standard speed scheduling unchanged).
+    std::vector<double> speed_profile_m_s;
 };
 
 struct QuinticSCurveConfig {
@@ -51,12 +54,13 @@ double compute_quintic_scurve_peak_vy(
 Status validate_path2d(const Path2D& path) noexcept;
 
 // Interpolate Path2D at arc length s_query (clamped to [0, total_length]).
-// Optionally computes d(heading_yaw)/ds in rad/m for angular velocity feedforward.
+// Optionally computes d(heading_yaw)/ds in rad/m and optional speed profile cap (m/s, <0 if absent).
 Status sample_path2d_at_s(
     const Path2D& path,
     double s_query,
     PathPoint2D& out_point,
-    double* out_dheading_ds = nullptr) noexcept;
+    double* out_dheading_ds = nullptr,
+    double* out_speed_limit_m_s = nullptr) noexcept;
 
 // 1a. Straight line segment between start_xy and end_xy.
 Status generate_straight_path(

@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define QUAD_NAV_CORE_ABI_VERSION 9U
+#define QUAD_NAV_CORE_ABI_VERSION 10U
 
 typedef struct qnc_pointcloud_config_t {
     uint32_t struct_size;
@@ -579,6 +579,30 @@ typedef struct qnc_pole_slalom_fsm_config_t {
     double verify_max_speed_m_s;
     int32_t verify_settle_ticks;
     qnc_path_tracker_config_t tracker;
+    // ABI v10: switchable curve mode (0=legacy_wide default, 1=tight_tangent) & consensus params
+    int32_t curve_mode;
+    double tight_pole_radius_m;
+    double tight_corner_radius_m;
+    double tight_xy_smooth_sigma_m;
+    double tight_yaw_smooth_sigma_m;
+    double tight_heading_gain;
+    double tight_heading_max_dev_deg;
+    double tight_yaw_lookahead_m;
+    double tight_cruise_speed_m_s;
+    double tight_max_vx_fwd_m_s;
+    double tight_max_vy_ff_m_s;
+    double tight_max_vy_m_s;
+    double tight_max_wz_ff_rad_s;
+    double tight_max_wz_rad_s;
+    double tight_max_lat_accel_m_s2;
+    double tight_max_ax_m_s2;
+    double tight_decel_m_s2;
+    double tight_max_awz_plan_rad_s2;
+    double tight_max_awz_rad_s2;
+    double tight_entry_preturn_dist_m;
+    double tight_entry_align_tol_deg;
+    double tight_exit_clear_p5_dist_m;
+    int32_t tight_exit_realign_enabled;
 } qnc_pole_slalom_fsm_config_t;
 
 typedef struct qnc_pole_slalom_fsm_output_t {
@@ -600,6 +624,15 @@ typedef struct qnc_pole_slalom_fsm_output_t {
     double circle_b_odom[2];
     double estimated_poles_odom[12];  // 6 x 2
     qnc_tracker_output_t tracker_out;
+    // ABI v10: whitelisted internal FSM telemetry
+    int32_t next_pole;
+    int32_t approaching_a;
+    int32_t turn_sign_confirmed;
+    double turn_sign_confirmed_time_s;
+    int32_t turn_sign_confirmed_next_pole;
+    double last_short_arm_obs_time_s;
+    double last_short_arm_obs_dist_to_b_m;
+    double entry_a_heading_err_deg;
 } qnc_pole_slalom_fsm_output_t;
 
 typedef struct qnc_ramp_stairs_detector_config_t {
@@ -1398,6 +1431,9 @@ int32_t qnc_mission_manager_get_action_request(
 int32_t qnc_mission_manager_set_action_feedback(
     qnc_mission_manager_t* mgr,
     const qnc_action_feedback_t* fb);
+int32_t qnc_mission_manager_get_pole_slalom_output(
+    const qnc_mission_manager_t* mgr,
+    qnc_pole_slalom_fsm_output_t* out_fsm);
 
 #ifdef __cplusplus
 }

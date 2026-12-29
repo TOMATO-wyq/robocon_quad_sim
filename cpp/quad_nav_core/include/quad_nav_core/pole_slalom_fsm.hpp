@@ -14,6 +14,11 @@
 
 namespace quad_nav_core {
 
+enum class PoleSlalomCurveMode : int32_t {
+    kLegacyWide = 0,
+    kTightTangent = 1,
+};
+
 struct PoleSlalomFsmConfig {
     double search_speed_m_s = 0.28;
     double search_step_m = 1.10;
@@ -63,6 +68,44 @@ struct PoleSlalomFsmConfig {
         cfg.max_vy_ff_m_s = 0.28;
         return cfg;
     }();
+
+    // Switchable curve generator mode:
+    // - kLegacyWide (0, default): strictly preserves the 25089d2 wide Catmull-Rom S-arc baseline.
+    // - kTightTangent (1): Codex + Neon consensus internal-bitangent + circular-arc + Gaussian
+    //   smoothed tangent-following curve with coupled speed envelope and 3D transition guards.
+    PoleSlalomCurveMode curve_mode = PoleSlalomCurveMode::kLegacyWide;
+
+    // Consensus tight-tangent geometry & smoothing parameters (active only when curve_mode == kTightTangent)
+    double tight_pole_radius_m = 0.36;         // ordinary pole arc radius r_pole (m)
+    double tight_corner_radius_m = 0.39;       // corner pole P3 arc radius r_corner (m)
+    double tight_xy_smooth_sigma_m = 0.08;     // coordinate arc-length Gaussian sigma_xy (m)
+    double tight_yaw_smooth_sigma_m = 0.10;    // unwrapped tangent Gaussian sigma_yaw (m)
+    double tight_heading_gain = 1.0;           // tangent-following heading gain
+    double tight_heading_max_dev_deg = 60.0;   // protective heading clamp relative to smooth arm axis (deg)
+    double tight_yaw_lookahead_m = 0.0;        // extra arc-length yaw lookahead on top of PathTracker L_d (m)
+
+    // Independent reference velocity & acceleration envelope for kTightTangent
+    // (bypasses legacy std::max lower-bound floor so feedback headroom is preserved)
+    double tight_cruise_speed_m_s = 0.50;
+    double tight_max_vx_fwd_m_s = 0.56;
+    double tight_max_vy_ff_m_s = 0.12;
+    double tight_max_vy_m_s = 0.30;
+    double tight_max_wz_ff_rad_s = 0.78;
+    double tight_max_wz_rad_s = 0.85;
+    double tight_max_lat_accel_m_s2 = 0.40;
+    double tight_max_ax_m_s2 = 1.50;
+    double tight_decel_m_s2 = 0.90;
+    double tight_max_awz_plan_rad_s2 = 2.10;
+    double tight_max_awz_rad_s2 = 2.40;
+
+    // 3D transition guards for kTightTangent (Codex cross-review items 1-4):
+    // 1) Pre-turn before Circle A over 0.6-0.8 m and gate launch within entry_align_tol_deg
+    double tight_entry_preturn_dist_m = 0.70;
+    double tight_entry_align_tol_deg = 5.0;
+    // 4) After tangent entry into Circle B, continue along exit tangent until dist(pos, P5) >= clear_p5_dist_m
+    //    before smoothly rotating back to short_arm_yaw_odom (prevents RL_shank sweeping P5)
+    double tight_exit_clear_p5_dist_m = 0.62;
+    bool tight_exit_realign_enabled = true;
 };
 
 struct PoleSlalomFsmOutput {
@@ -90,6 +133,16 @@ struct PoleSlalomFsmOutput {
         {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0},
     }};
     TrackerOutput tracker_out{};
+
+    // Whitelisted internal FSM telemetry (zero ground truth)
+    int32_t next_pole = 0;
+    bool approaching_a = false;
+    bool turn_sign_confirmed = false;
+    double turn_sign_confirmed_time_s = -1.0;
+    int32_t turn_sign_confirmed_next_pole = -1;
+    double last_short_arm_obs_time_s = -1.0;
+    double last_short_arm_obs_dist_to_b_m = -1.0;
+    double entry_a_heading_err_deg = 0.0;
 };
 
 Status validate_pole_slalom_fsm_config(const PoleSlalomFsmConfig& cfg) noexcept;
@@ -132,7 +185,11 @@ private:
         const PoleSlalomDetectionResult& det) noexcept;
     bool reconstruct_l_array_and_circles(const LegOdomState& odom) noexcept;
     bool build_entry_to_a_path(const LegOdomState& odom) noexcept;
+    bool build_tight_entry_to_a_path(const LegOdomState& odom) noexcept;
     bool build_slalom_spline_path(const LegOdomState& odom, bool preserve_progress) noexcept;
+    bool build_legacy_slalom_spline_path(const LegOdomState& odom, bool preserve_progress) noexcept;
+    bool build_tight_slalom_path(const LegOdomState& odom, bool preserve_progress) noexcept;
+    bool compute_tight_entry_heading_at_a(double& out_psi_at_a) const noexcept;
     bool build_search_path(double rx, double ry, double ryaw) noexcept;
     bool track_passages(double x, double y) noexcept;
     void populate_output(PoleSlalomFsmOutput& out) const noexcept;
@@ -173,6 +230,19 @@ private:
     Path2D active_path_{};
     int32_t plan_version_ = 0;
     int32_t verify_settled_ticks_ = 0;
+
+    // Tight-tangent 3D transition state & telemetry
+    bool turn_sign_locked_ = false;
+    bool turn_sign_confirmed_ = false;
+    bool turn_sign_conflict_ = false;
+    double turn_sign_confirmed_time_s_ = -1.0;
+    int32_t turn_sign_confirmed_next_pole_ = -1;
+    double last_short_arm_obs_time_s_ = -1.0;
+    double last_short_arm_obs_dist_to_b_m_ = -1.0;
+    double entry_preturn_start_dist_m_ = 0.70;
+    double entry_start_yaw_ = 0.0;
+    bool tight_entry_aligning_at_a_ = false;
+    double entry_a_heading_err_deg_ = 0.0;
 };
 
 }  // namespace quad_nav_core

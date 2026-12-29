@@ -944,8 +944,9 @@ void test_stage3_path_generator_and_tracker() {
         check(out.tracker_status == TrackerStatus::kSafetyStopLowConfidence && out.vx_cmd == 0.0,
               "Tilted unsupported tick stops immediately on tick 1");
 
-        // ABI v9 & checked default-config size protection (prevents stale ABI v8 buffer overrun)
-        check(quad_nav_abi_version() == 9U, "ABI version bumped to 9");
+        // ABI v10 & checked default-config size protection (prevents stale ABI v8 buffer overrun)
+        check(quad_nav_abi_version() == QUAD_NAV_CORE_ABI_VERSION && quad_nav_abi_version() >= 9U,
+              "ABI version bumped to >= 9 (v10)");
         qnc_path_tracker_config_t tr_c{};
         check(qnc_default_path_tracker_config_checked(&tr_c, 296U) != 0,
               "Checked tracker default writer rejects stale v8 size 296");
@@ -2081,8 +2082,8 @@ void test_stage6_detectors_skills_mission_and_abi_v8() {
     }
 
 #ifdef QUAD_NAV_CORE_HAS_C_API
-    // 3. Strict C ABI v8 version, struct_size (0 / wrong), and 9-entry K checks
-    check(quad_nav_abi_version() == 9U, "C ABI version upgraded to 9");
+    // 3. Strict C ABI v10 version, struct_size (0 / wrong), and 9-entry K checks
+    check(quad_nav_abi_version() == 10U, "C ABI version upgraded to 10");
     check(quad_nav_pole_slalom_detector_config_size() == sizeof(qnc_pole_slalom_detector_config_t),
           "ABI v8 pole det cfg size");
     check(quad_nav_pole_slalom_detection_size() == sizeof(qnc_pole_slalom_detection_t),
@@ -2264,6 +2265,72 @@ void test_stage6_detectors_skills_mission_and_abi_v8() {
               "ABI v8 ext det duplicate frame ok");
         check(edet_out.is_duplicate_frame == 1, "ABI v8 ext det same timestamp marked duplicate");
         qnc_ext_obstacle_detector_destroy(edet);
+
+        // ABI v10: switchable tight_tangent slalom curve mode & 3D transition guards
+        {
+            PoleSlalomFsmConfig def_cfg{};
+            check(def_cfg.curve_mode == PoleSlalomCurveMode::kLegacyWide,
+                  "PoleSlalomFsmConfig defaults strictly to kLegacyWide (25089d2)");
+
+            PoleSlalomFsmConfig tcfg{};
+            tcfg.curve_mode = PoleSlalomCurveMode::kTightTangent;
+            check(validate_pole_slalom_fsm_config(tcfg) == Status::kOk,
+                  "Default consensus tight_tangent config validates OK");
+
+            PoleSlalomSkillFSM fsm(tcfg);
+            LegOdomState od{};
+            od.initialized = true;
+            od.health = LegOdomHealth::kHealthy;
+            od.confidence = 0.95;
+            od.pos_odom = {2.10, -2.00, 0.30};
+            od.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
+            std::array<double, kNumJoints> qz{};
+            PoleSlalomDetectionResult pdet{};
+            pdet.num_poles = 3;
+            pdet.poles[0].valid = true; pdet.poles[0].center_bg = {1.20, 0.0};
+            pdet.poles[1].valid = true; pdet.poles[1].center_bg = {2.10, 0.0};
+            pdet.poles[2].valid = true; pdet.poles[2].center_bg = {3.00, 0.0};
+            PoleSlalomFsmOutput fout{};
+            // Feed 2 frames so P0..P2 get confirmed and L locks
+            pdet.sim_time_s = 0.02;
+            check(fsm.step(0.02, od, 0.0, qz, &pdet, fout) == Status::kOk, "tight fsm step 1");
+            pdet.sim_time_s = 0.04;
+            check(fsm.step(0.04, od, 0.0, qz, &pdet, fout) == Status::kOk, "tight fsm step 2");
+            check(fout.state == BridgeFsmState::kCross && fout.approaching_a,
+                  "tight fsm locks L and enters approaching_a pre-turn path");
+            check(fsm.has_active_path() && !fsm.active_path().speed_profile_m_s.empty(),
+                  "tight entry path carries coupled speed_profile_m_s");
+
+            // At Circle A with 0 deg heading (not yet pre-turned), FSM must gate launch & rotate in place
+            od.pos_odom = {2.85, -2.00, 0.30};
+            check(fsm.step(0.06, od, 0.0, qz, nullptr, fout) == Status::kOk, "tight fsm gate at A");
+            check(fout.approaching_a && !fout.circle_a_reached && fout.wz_cmd > 0.5,
+                  "tight fsm gates launch at A when heading misaligned (0 deg vs ~53 deg)");
+
+            // Align heading to ~53.13 deg -> launches onto tight internal-bitangent slalom curve
+            const double psi_a = std::atan2(0.36, 0.27);
+            od.quat_odom_body_wxyz = {std::cos(0.5 * psi_a), 0.0, 0.0, std::sin(0.5 * psi_a)};
+            check(fsm.step(0.08, od, 0.0, qz, nullptr, fout) == Status::kOk, "tight fsm launch at A");
+            check(!fout.approaching_a && fout.circle_a_reached,
+                  "tight fsm launches cleanly once pre-turned within <= 5 deg");
+            const Path2D& sp = fsm.active_path();
+            check(sp.points.size() > 50 && sp.speed_profile_m_s.size() == sp.points.size(),
+                  "tight slalom path built with coupled speed profile");
+            // Check endpoint clears P5 by >= 0.62 m and re-aligns to +90 deg
+            const auto& end_pt = sp.points.back();
+            const double dist_end_p5 = std::hypot(end_pt.x - 6.0, end_pt.y - (-0.2));
+            check(dist_end_p5 >= 0.62, "tight exit goal clears P5 by >= 0.62 m before realign");
+            check(std::abs(end_pt.heading_yaw - 1.57079632679) < 0.05,
+                  "tight exit goal smoothly realigns to short_arm_yaw after clearing P5");
+
+            // C ABI v10 default writer + mission_manager_get_pole_slalom_output check
+            qnc_pole_slalom_fsm_config_t pfc{};
+            qnc_default_pole_slalom_fsm_config(&pfc);
+            check(pfc.struct_size == sizeof(pfc) && pfc.curve_mode == 0 &&
+                  std::abs(pfc.tight_pole_radius_m - 0.36) < 1e-9 &&
+                  std::abs(pfc.tight_corner_radius_m - 0.39) < 1e-9,
+                  "ABI v10 pole_slalom_fsm default config exposes legacy_wide default + consensus tight params");
+        }
     }
 #endif
 }
