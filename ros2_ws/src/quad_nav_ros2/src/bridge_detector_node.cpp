@@ -126,6 +126,10 @@ BridgeDetectorNode::BridgeDetectorNode(const rclcpp::NodeOptions& options)
 
     auto sensor_qos = rclcpp::SensorDataQoS();
     auto reliable_qos = rclcpp::QoS(rclcpp::KeepLast(20)).reliable();
+    // Subscribe to 50 Hz odometry streams as BEST_EFFORT (compatible with RELIABLE
+    // publishers such as leg_odom_node) so large BEST_EFFORT depth bursts cannot
+    // trigger ~550 ms RELIABLE head-of-line blocking on the shared UDP receive buffer.
+    auto odom_qos = rclcpp::QoS(rclcpp::KeepLast(20)).best_effort();
 
     markers_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(markers_topic, reliable_qos);
     track_pose_pub_ = this->create_publisher<geometry_msgs::msg::PoseStamped>(track_topic, reliable_qos);
@@ -138,10 +142,10 @@ BridgeDetectorNode::BridgeDetectorNode(const rclcpp::NodeOptions& options)
         imu_topic, sensor_qos,
         std::bind(&BridgeDetectorNode::on_imu, this, std::placeholders::_1));
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
-        odom_topic, reliable_qos,
+        odom_topic, odom_qos,
         std::bind(&BridgeDetectorNode::on_odom, this, std::placeholders::_1));
     odom_status_sub_ = this->create_subscription<geometry_msgs::msg::Vector3Stamped>(
-        odom_status_topic, reliable_qos,
+        odom_status_topic, odom_qos,
         std::bind(&BridgeDetectorNode::on_odom_status, this, std::placeholders::_1));
     depth_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
         depth_topic, sensor_qos,

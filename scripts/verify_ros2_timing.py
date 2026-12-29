@@ -291,13 +291,52 @@ def joint_timeout(exe):
         for i in range(54, 59):
             pair(1. + i*.02)
         assert _is_zero_cmd(n.cmds[-1]), (exe, "capture watchdog")
-        # A receive-time interruption also breaks freshness if capture time pauses.
-        spin(n, .29)
-        assert _is_zero_cmd(n.cmds[-1]), (exe, "both streams expired")
+        # Re-establish motion with fresh synchronized joints before testing a 120 ms
+        # wall-clock gap (> 100 ms OdomPairBuffer gap, < 150 ms default odom_timeout_sec
+        # so the FSM is NOT latched in permanent ODOM_TIMEOUT).
+        for i in range(59, 62):
+            t = 1. + i*.02
+            n.publish_joints(t)
+            pair(t)
+        assert not _is_zero_cmd(n.cmds[-1]), (exe, "did not resume before 120 ms gap")
+        spin(n, .12)
+        pair(2.34)
         n.cmds.clear()
-        pair(2.18)
-        pair(2.20)
-        assert n.cmds and all(map(_is_zero_cmd, n.cmds)), (exe, "fresh pair reused stale joint")
+        pair(2.36)
+        pair(2.38)
+        assert n.cmds and all(map(_is_zero_cmd, n.cmds)), (exe, "fresh pair after 120 ms gap reused stale joint")
+        for t in (2.40, 2.42):
+            n.publish_joints(t)
+            pair(t)
+        assert not _is_zero_cmd(n.cmds[-1]), (exe, "fresh synchronized joints did not recover after 120 ms gap")
+
+    # Dedicated receive-time watchdog check with odom_timeout_sec=0.50 (> 280 ms pause > 250 ms joint watchdog)
+    # so the assertion is non-vacuous and verifies both stale rejection and fresh recovery.
+    long_args = ["--ros-args", "-p", "odom_timeout_sec:=0.50"]
+    if mission:
+        long_args += ["-p", "course_stages:=['narrow_bridge']"]
+    with running(exe, probe("joint_wall_rx"), *long_args) as n:
+        def pair_rx(t):
+            n.publish_imu(t)
+            n.publish_odom_status(t)
+            n.publish_odom(t, 0., 0., 0.)
+            spin(n, .021)
+
+        for i in range(6):
+            t = 1. + i*.02
+            n.publish_joints(t)
+            pair_rx(t)
+        assert not _is_zero_cmd(n.cmds[-1]), (exe, "long-odom instance not moving before 280 ms pause")
+        spin(n, .28)
+        assert _is_zero_cmd(n.cmds[-1]), (exe, "joint receive watchdog did not stop at 280 ms")
+        n.cmds.clear()
+        pair_rx(1.12)
+        pair_rx(1.14)
+        assert n.cmds and all(map(_is_zero_cmd, n.cmds)), (exe, "fresh pair after 280 ms pause reused stale joint")
+        for t in (1.16, 1.18):
+            n.publish_joints(t)
+            pair_rx(t)
+        assert not _is_zero_cmd(n.cmds[-1]), (exe, "fresh synchronized joints did not recover after 280 ms pause")
 
 
 def main():
