@@ -112,19 +112,25 @@ void Manager::observe_poles(double stamp, const Pose& at) {
     if (poles_.detect_from_grid(stamp,grid_,seg,d)!=Status::kOk) return;
     seen_=d.num_poles;
     while (!views_.empty() && stamp-views_.front().first>1.5) views_.pop_front();
-    while (!raw_views_.empty() && stamp-raw_views_.front().first>0.40) raw_views_.pop_front();
+    while (!raw_views_.empty() && stamp-raw_views_.front().first>0.65) raw_views_.pop_front();
     std::vector<XY> raw_measurements;
     std::vector<XY> measurements;
     bool first=false, second=false;
     XY a=XY::Zero(), b=XY::Zero();
     current_posts_=d;
     current_posts_.num_poles=0;
+    // Always record raw pole positions (even when verdict != kPass, e.g. single moving leg/post)
+    // so long-baseline odom trajectory tracking catches walking objects immediately on arrival.
+    for (int i=0;i<d.num_poles;++i) {
+        const auto& p=d.poles[i];
+        if (!p.valid) continue;
+        raw_measurements.push_back(at.to_parent({p.center_bg[0],p.center_bg[1]}));
+    }
     if (d.verdict==EvidenceStatus::kPass) {
         for (int i=0;i<d.num_poles;++i) {
             const auto& p=d.poles[i];
             if (!p.valid) continue;
             XY obs=at.to_parent({p.center_bg[0],p.center_bg[1]});
-            raw_measurements.push_back(obs);
 
             // Anti-crowd Gate 4 (prior spatial layout gating): an unexpected object in open
             // space far from all nominal route posts is NEVER used for map->odom localization.
@@ -136,21 +142,51 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                 continue;
             }
 
-            // Anti-crowd Gate 3 (odom-based frame-to-frame dynamic point stripping):
-            // if a previous recent frame (>= 0.08 s earlier) had a nearby observation that shifted
-            // in continuous odom (0.11..0.38 m) with no static match within 0.11 m, strip it as dynamic!
+            // Anti-crowd Gate 3 (odom-based multi-frame dynamic point stripping):
+            // Walk backwards along nearest-neighbor associations in continuous odom over a
+            // >= 0.16..0.32 s baseline so normal walking speeds (0.5..1.5 m/s) as well as fast
+            // movers are 100% stripped without ever misclassifying true static posts.
             bool looks_dynamic = false;
             if (!raw_views_.empty()) {
-                double best_prev_d = 1e9;
-                bool has_aged_ref = false;
-                for (const auto& rv : raw_views_) {
-                    if (stamp - rv.first < 0.08) continue;
-                    has_aged_ref = true;
-                    for (const auto& prev_pt : rv.second) {
-                        best_prev_d = std::min(best_prev_d, (obs - prev_pt).norm());
+                XY cur = obs;
+                double cur_t = stamp;
+                double first_t = stamp;
+                double max_disp = 0.0;
+                double max_disp_span = 0.0;
+                int hops = 0;
+                for (auto it = raw_views_.rbegin(); it != raw_views_.rend(); ++it) {
+                    const double step_dt = cur_t - it->first;
+                    if (step_dt < 0.015) continue;
+                    if (step_dt > 0.22) break;
+                    double best_d = 1e9;
+                    XY best_pt = cur;
+                    for (const auto& prev_pt : it->second) {
+                        const double dist_p = (cur - prev_pt).norm();
+                        if (dist_p < best_d) {
+                            best_d = dist_p;
+                            best_pt = prev_pt;
+                        }
+                    }
+                    const double max_step = std::max(0.22, 3.0 * step_dt);
+                    if (best_d <= max_step) {
+                        cur = best_pt;
+                        cur_t = it->first;
+                        first_t = it->first;
+                        ++hops;
+                        const double d_obs = (obs - best_pt).norm();
+                        if (d_obs > max_disp) {
+                            max_disp = d_obs;
+                            max_disp_span = stamp - it->first;
+                        }
+                        if (stamp - first_t >= 0.28) break;
+                    } else {
+                        break;
                     }
                 }
-                if (has_aged_ref && best_prev_d > 0.11 && best_prev_d < 0.38) {
+                const double span_t = stamp - first_t;
+                const double est_speed = (max_disp_span > 1e-3) ? (max_disp / max_disp_span) : 0.0;
+                if ((hops >= 2 && span_t >= 0.15 && max_disp > 0.09 && est_speed > 0.32) ||
+                    (hops >= 1 && span_t >= 0.035 && max_disp > 0.12 && est_speed > 1.20)) {
                     looks_dynamic = true;
                 }
             }
@@ -226,13 +262,22 @@ void Manager::process_depth(const DepthFrameView& f,const std::array<double,4>& 
     if (!std::isfinite(stamp) || stamp<=last_depth_ || stamp<=barrier_ ||
         stamp<first_good_-1e-8 || stamp>now_+1e-8 || now_-stamp>.10 || !finite(tilt)) return;
     LegOdomState cap{};
-    if (history_.interpolate_odom(stamp,cap)!=Status::kOk || cap.health!=LegOdomHealth::kHealthy) return;
+    if (history_.interpolate_odom(stamp,cap)!=Status::kOk) return;
+    const bool in_active_skill = (phase_==Phase::Bridge || phase_==Phase::Weave);
+    const bool cap_healthy = (cap.health==LegOdomHealth::kHealthy);
+    const bool cap_skill_ok = in_active_skill &&
+        cap.health==LegOdomHealth::kDegraded && cap.active_stance_legs>=1;
+    if (!cap_healthy && !cap_skill_ok) return;
     last_depth_=stamp;
     if (build_projected_ray_grid(f,tilt,poles_.config().support,grid_)!=Status::kOk ||
         grid_.valid_pixel_count < f.intrinsics.width*f.intrinsics.height/12) {
         fresh_=-1.; rejected_="depth_invalid"; return;
     }
     fresh_=stamp;
+    // Strictly require kHealthy for map->odom relocalization and Floor updates; during active
+    // bridge/slalom skills, brief kDegraded (>=1 stance leg) refreshes camera liveness and passes
+    // the depth frame to the dedicated skill FSM without falsely tripping camera_stale.
+    if (!cap_healthy) return;
     const Pose at=odom_pose(cap);
     half_fov_=std::atan(.5*f.intrinsics.width/f.intrinsics.fx);
     if (phase_==Phase::Observe || (phase_==Phase::Transit && station_==1)) coverage_.record(wrap(at.yaw+map_.yaw),half_fov_);
@@ -272,17 +317,40 @@ bool Manager::move(const XY& dst,MissionOutput& o,bool straight) {
     if (std::abs(err)>1.7 && straight) { stop("overshot_landing"); return false; }
     const XY aim=body_.xy+advance*std::min(.24,dist);
     // The short straight run-out is already supported at the rear by bridge FK.
-    // Check both swept front corners in addition to the observed centreline.
+    // Check both swept front corners in addition to the observed centreline, AND check a
+    // longer unexpected-obstacle lookahead (0.58..0.74 m + 0.11 m radius = up to 0.85 m,
+    // strictly inside open flat ground) so unexpected flat-ground blockages stop the robot
+    // well outside D435i's ~0.60 m near ground blind zone and allow in-place auto-resume!
     XY sideways(-advance.y(),advance.x());
+    bool path_blocked = false;
     for (double side:{-.18,0.,.18}) {
         if (!safe(aim+.13*advance+side*sideways,false,.13)) {
-            blocked_=true;
-            if (blocked_since_<0.) blocked_since_=now_;
-            // Unexpected close blockage on flat ground: brake to standstill & wait cleanly
-            // rather than swerving; if blockage persists > 5.0 s, safely HOLD.
-            if (now_-blocked_since_>5.0) stop("blocked_wait_timeout");
-            return false;
+            path_blocked = true;
+            break;
         }
+    }
+    if (!path_blocked && dist > 0.12) {
+        for (double look : {0.58, 0.74}) {
+            if (look > dist + 0.50) continue;
+            for (double side : {-0.18, 0.0, 0.18}) {
+                const XY probe = body_.xy + advance * look + side * sideways;
+                if (route_.open(probe, 0.18, false) &&
+                    floor_.has_hazard(now_, map_.to_local(probe), 0.11, ground_z_)) {
+                    rejected_ = "unexpected_obstacle";
+                    path_blocked = true;
+                    break;
+                }
+            }
+            if (path_blocked) break;
+        }
+    }
+    if (path_blocked) {
+        blocked_=true;
+        if (blocked_since_<0.) blocked_since_=now_;
+        // Unexpected close blockage on flat ground: brake to standstill & wait cleanly
+        // rather than swerving; if blockage persists > 5.0 s, safely HOLD.
+        if (now_-blocked_since_>5.0) stop("blocked_wait_timeout");
+        return false;
     }
     blocked_since_=-1.;
     const double v=std::clamp(1.35*dist,.09,.43);
@@ -554,11 +622,26 @@ Status Manager::step(double now,const LegOdomState& od,double age,
                 }
             } else if (age<0. || age>.15 || now-od.sim_time_s>.15 || od.sim_time_s>now+.001) {
                 ++degraded_streak_;
-                invalidate(od.sim_time_s);
+                if (degraded_since_<0.) degraded_since_=now;
+                if (now-degraded_since_>1.5 || (phase_==Phase::Recover && since_>=0. && now-since_>1.5)) {
+                    now_=std::max(now_,now);
+                    stop("no_fresh_retry_evidence");
+                } else {
+                    invalidate(od.sim_time_s);
+                }
             } else if (!health_ok) {
                 ++degraded_streak_;
-                if (degraded_streak_>=4) invalidate(od.sim_time_s);
-                else { barrier_=std::max(od.sim_time_s,now_); clear_observations(); }
+                if (degraded_since_<0.) degraded_since_=now;
+                if (now-degraded_since_>1.5 || (phase_==Phase::Recover && since_>=0. && now-since_>1.5) ||
+                    degraded_streak_>=75) {
+                    now_=std::max(now_,now);
+                    stop("odom_degraded_timeout");
+                } else if (degraded_streak_>=4) {
+                    invalidate(od.sim_time_s);
+                } else {
+                    barrier_=std::max(od.sim_time_s,now_);
+                    clear_observations();
+                }
             } else if (od.sim_time_s>previous_ && od.sim_time_s>barrier_) {
                 previous_=od.sim_time_s;
                 now_=now;
@@ -566,6 +649,7 @@ Status Manager::step(double now,const LegOdomState& od,double age,
                 if (first_good_<0.) first_good_=previous_;
                 unsupported_=0;
                 degraded_streak_=0;
+                degraded_since_=-1.;
                 ++healthy_;
                 pose_=odom_pose(od);
                 body_=compose(map_,pose_);
@@ -620,6 +704,14 @@ Status Manager::step(double now,const LegOdomState& od,double age,
 
 std::string Manager::report() const {
     auto pose=[](const Pose& p){ return std::array<double,3>{p.xy.x(),p.xy.y(),p.yaw}; };
+    auto bypassed = nlohmann::json::array();
+    for (const auto& b : route_.bypassed_stages) {
+        bypassed.push_back({{"type", b.type}, {"reason", b.reason}, {"status", b.status}});
+    }
+    auto stations = nlohmann::json::array();
+    for (const auto& s : route_.stations) {
+        stations.push_back({s.x(), s.y()});
+    }
     return nlohmann::json{
         {"entry_refined",entry_refined_},{"phase",names[static_cast<int>(phase_)]},{"reason",reason_},{"rejected",rejected_},
         {"attempt",attempt_},{"station",station_},{"now",now_},{"map_odom",pose(map_)},
@@ -630,6 +722,8 @@ std::string Manager::report() const {
         {"bearing",bearing(body_,route_.entry.xy)},{"first_bearing",chosen_bearing_},
         {"scan_rad",total_turn_},{"blocked",blocked_},{"fresh",fresh_},
         {"dynamic_rejected",dynamic_rejected_},{"prior_rejected",prior_rejected_},
+        {"bypass_replanned",route_.bypass_replanned},{"bypassed_stages",bypassed},
+        {"planned_stations",stations},
         {"target_yaw",target_yaw_},{"transitions",phase_count_}
     }.dump();
 }

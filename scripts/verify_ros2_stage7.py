@@ -54,6 +54,10 @@ def _sec_to_stamp(t_s: float) -> tuple[int, int]:
     return sec, max(0, nanosec)
 
 
+def _ns_to_stamp(stamp_ns: int) -> tuple[int, int]:
+    return int(stamp_ns // 1_000_000_000), int(stamp_ns % 1_000_000_000)
+
+
 def _start_node(exe: str, extra_args: list[str] | None = None) -> subprocess.Popen:
     cmd = ["ros2", "run", "quad_nav_ros2", exe]
     if extra_args:
@@ -122,6 +126,7 @@ class Stage7Verifier(Node):
         self.cmds: list[TwistStamped] = []
         self.states: list[dict] = []
         self.tf_edges: dict[str, set[str]] = {}
+        self.tf_stamps_ns: dict[str, list[int]] = {}
         self.create_subscription(TwistStamped, "/quad_nav/mission_cmd_vel", self.cmds.append, reliable)
         self.create_subscription(String, "/quad_nav/mission_state", self._on_state, reliable)
         self.create_subscription(TFMessage, "/tf", self._on_tf, reliable)
@@ -132,6 +137,8 @@ class Stage7Verifier(Node):
     def _on_tf(self, msg: TFMessage) -> None:
         for tr in msg.transforms:
             self.tf_edges.setdefault(tr.child_frame_id, set()).add(tr.header.frame_id)
+            st_ns = int(tr.header.stamp.sec) * 1_000_000_000 + int(tr.header.stamp.nanosec)
+            self.tf_stamps_ns.setdefault(tr.child_frame_id, []).append(st_ns)
 
     def wait_matched(self, *, expect_odom_sub: bool = True, timeout_s: float = 6.0) -> None:
         t0 = time.monotonic()
@@ -151,8 +158,8 @@ class Stage7Verifier(Node):
                 return
         raise RuntimeError("等待 stage7 mission_manager_node 话题匹配超时")
 
-    def publish_cam_info(self, t_s: float) -> None:
-        sec, nsec = _sec_to_stamp(t_s)
+    def publish_cam_info(self, t_s: float | None = None, *, stamp_ns: int | None = None) -> None:
+        sec, nsec = _ns_to_stamp(stamp_ns) if stamp_ns is not None else _sec_to_stamp(float(t_s))
         msg = CameraInfo()
         msg.header.stamp.sec, msg.header.stamp.nanosec = sec, nsec
         msg.header.frame_id = "camera_depth_optical_frame"
@@ -160,8 +167,8 @@ class Stage7Verifier(Node):
         msg.k = [FX, 0.0, CX, 0.0, FY, CY, 0.0, 0.0, 1.0]
         self.cam_info_pub.publish(msg)
 
-    def publish_depth(self, t_s: float, raw: bytes) -> None:
-        sec, nsec = _sec_to_stamp(t_s)
+    def publish_depth(self, t_s: float | None, raw: bytes, *, stamp_ns: int | None = None) -> None:
+        sec, nsec = _ns_to_stamp(stamp_ns) if stamp_ns is not None else _sec_to_stamp(float(t_s))
         msg = Image()
         msg.header.stamp.sec, msg.header.stamp.nanosec = sec, nsec
         msg.header.frame_id = "camera_depth_optical_frame"
@@ -172,8 +179,8 @@ class Stage7Verifier(Node):
         msg.data = raw
         self.depth_pub.publish(msg)
 
-    def publish_imu(self, t_s: float, acc_z: float = 9.81) -> None:
-        sec, nsec = _sec_to_stamp(t_s)
+    def publish_imu(self, t_s: float | None = None, acc_z: float = 9.81, *, stamp_ns: int | None = None) -> None:
+        sec, nsec = _ns_to_stamp(stamp_ns) if stamp_ns is not None else _sec_to_stamp(float(t_s))
         msg = Imu()
         msg.header.stamp.sec, msg.header.stamp.nanosec = sec, nsec
         msg.header.frame_id = "base_link"
@@ -184,8 +191,8 @@ class Stage7Verifier(Node):
         msg.linear_acceleration_covariance = [0.01, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.01]
         self.imu_pub.publish(msg)
 
-    def publish_joints(self, t_s: float) -> None:
-        sec, nsec = _sec_to_stamp(t_s)
+    def publish_joints(self, t_s: float | None = None, *, stamp_ns: int | None = None) -> None:
+        sec, nsec = _ns_to_stamp(stamp_ns) if stamp_ns is not None else _sec_to_stamp(float(t_s))
         msg = JointState()
         msg.header.stamp.sec, msg.header.stamp.nanosec = sec, nsec
         msg.name = list(CANONICAL_JOINTS)
@@ -193,8 +200,17 @@ class Stage7Verifier(Node):
         msg.velocity = [0.0] * 12
         self.joint_pub.publish(msg)
 
-    def publish_odom_bundle(self, t_s: float, x: float, *, health: int = 1, conf: float = 0.92, stance: int = 4) -> None:
-        sec, nsec = _sec_to_stamp(t_s)
+    def publish_odom_bundle(
+        self,
+        t_s: float | None,
+        x: float,
+        *,
+        health: int = 1,
+        conf: float = 0.92,
+        stance: int = 4,
+        stamp_ns: int | None = None,
+    ) -> None:
+        sec, nsec = _ns_to_stamp(stamp_ns) if stamp_ns is not None else _sec_to_stamp(float(t_s))
         od = Odometry()
         od.header.stamp.sec, od.header.stamp.nanosec = sec, nsec
         od.header.frame_id = "odom"
@@ -266,55 +282,101 @@ def _run_dual_node_tf_and_relay_check() -> dict:
         _stop_proc_group(p_odom)
 
 
-def _run_relay_airborne_hold_and_stale_depth_check() -> dict:
-    p_mgr = _start_node("mission_manager_node", ["--ros-args", "-p", f"relay_route:={RELAY_ROUTE}"])
+def _run_unix_epoch_and_genuine_airborne_check() -> dict:
+    """
+    P0-1 & P0-2 + P1-1 ROS 2 regressions:
+    1) Feed real Unix epoch timestamps (~1.79e9 s, non-zero sub-microsecond nanosec 123456789)
+       with apply_course_bypass:=true -> MUST NOT deadlock on double->llround precision loss,
+       MUST publish /quad_nav/mission_state (with bypassed_stages) and exact-stamp map->odom TF;
+    2) Inject genuine sustained AIRBORNE (health=3, stance=0) -> MUST zero /quad_nav/mission_cmd_vel
+       immediately, keep publishing /quad_nav/mission_state, latch HOLD(lost_support) after >=8 ticks,
+       and STAY latched in HOLD(lost_support) with (0,0,0) even after healthy odom resumes!
+    """
+    course_yaml = ROOT / "configs" / "course.yaml"
+    p_mgr = _start_node(
+        "mission_manager_node",
+        [
+            "--ros-args",
+            "-p", f"relay_route:={RELAY_ROUTE}",
+            "-p", f"course_yaml:={course_yaml}",
+            "-p", "apply_course_bypass:=true",
+        ],
+    )
     node = Stage7Verifier()
     try:
         node.wait_matched(expect_odom_sub=True)
         raw = _render_flat_ground_depth()
-        t = 20.0
-        node.publish_cam_info(t)
-        # Warmup healthy ticks
-        for k in range(12):
-            t += 0.02
-            node.publish_imu(t)
-            node.publish_joints(t)
-            node.publish_odom_bundle(t, 0.0)
+        # Real ~1.79e9 s Unix epoch with tricky odd nanoseconds (cannot be represented exactly in float64)
+        base_ns = 1_790_000_000 * 1_000_000_000 + 123_456_789
+        node.publish_cam_info(stamp_ns=base_ns)
+        expected_stamps = set()
+        # 1) Warmup 16 healthy ticks at ~1.79e9 s Unix epoch
+        for k in range(1, 17):
+            ns = base_ns + k * 20_000_000
+            expected_stamps.add(ns)
+            node.publish_imu(stamp_ns=ns)
+            node.publish_joints(stamp_ns=ns)
+            node.publish_odom_bundle(None, 0.0, health=1, conf=0.92, stance=4, stamp_ns=ns)
             if k % 2 == 0:
-                node.publish_depth(t, raw)
+                node.publish_depth(None, raw, stamp_ns=ns)
             t0 = time.monotonic()
-            while time.monotonic() - t0 < 0.022:
+            while time.monotonic() - t0 < 0.025:
                 rclpy.spin_once(node, timeout_sec=0.004)
-        # 1) Inject AIRBORNE (health=3, stance=0) -> node MUST immediately zero /quad_nav/mission_cmd_vel
-        prev_cmd_n = len(node.cmds)
-        for k in range(4):
-            t += 0.02
-            node.publish_imu(t)
-            node.publish_joints(t)
-            node.publish_odom_bundle(t, 0.0, health=3, conf=0.20, stance=0)
-            t0 = time.monotonic()
-            while time.monotonic() - t0 < 0.022:
-                rclpy.spin_once(node, timeout_sec=0.004)
-        assert len(node.cmds) > prev_cmd_n
-        c_air = node.cmds[-1].twist
-        assert (float(c_air.linear.x), float(c_air.linear.y), float(c_air.angular.z)) == (0.0, 0.0, 0.0)
+        assert len(node.states) >= 6, f"Deadlock under 1.79e9 s Unix epoch stamps! states={len(node.states)}"
+        assert node.tf_edges.get("odom") == {"map"}, f"Missing map->odom TF under Unix epoch: {node.tf_edges}"
+        tf_ns = node.tf_stamps_ns.get("odom", [])
+        assert any(s in expected_stamps for s in tf_ns), f"TF stamp lost nanosecond precision: {tf_ns[-3:]}"
+        rel_init = node.states[-1]["relay"]
+        assert rel_init["phase"] == "BRIDGE", f"Unexpected phase under Unix epoch: {rel_init}"
+        bp_types = {b["type"] for b in rel_init.get("bypassed_stages", [])}
+        assert {"platform_gap", "rough_pit"}.issubset(bp_types), f"Missing course.yaml bypassed_stages: {rel_init}"
 
-        # 2) Inject 10 ticks of sustained zero-support (health=1, stance=0) -> relay latches HOLD(lost_support)
-        for k in range(12):
-            t += 0.02
-            node.publish_imu(t)
-            node.publish_joints(t)
-            node.publish_odom_bundle(t, 0.0, health=1, conf=0.20, stance=0)
-            if k % 2 == 0:
-                node.publish_depth(t, raw)
+        # 2) Inject 14 ticks of GENUINE AIRBORNE (health=3, stance=0) -> MUST zero cmd immediately
+        #    AND keep publishing state AND latch HOLD(lost_support)!
+        states_before = len(node.states)
+        for k in range(17, 31):
+            ns = base_ns + k * 20_000_000
+            node.publish_imu(stamp_ns=ns)
+            node.publish_joints(stamp_ns=ns)
+            node.publish_odom_bundle(None, 0.0, health=3, conf=0.20, stance=0, stamp_ns=ns)
             t0 = time.monotonic()
-            while time.monotonic() - t0 < 0.022:
+            while time.monotonic() - t0 < 0.025:
                 rclpy.spin_once(node, timeout_sec=0.004)
-        last = node.states[-1]
-        assert last["relay"]["phase"] == "HOLD" and last["relay"]["reason"] == "lost_support", f"Expected lost_support HOLD: {last}"
-        c = node.cmds[-1].twist
-        assert (float(c.linear.x), float(c.linear.y), float(c.angular.z)) == (0.0, 0.0, 0.0)
-        return {"airborne_zero_cmd": True, "phase": last["relay"]["phase"], "reason": last["relay"]["reason"]}
+            c_air = node.cmds[-1].twist
+            assert (float(c_air.linear.x), float(c_air.linear.y), float(c_air.angular.z)) == (0.0, 0.0, 0.0)
+        assert len(node.states) > states_before + 4, (
+            f"mission_state stopped publishing during genuine AIRBORNE: before={states_before}, after={len(node.states)}"
+        )
+        mid = node.states[-1]["relay"]
+        assert mid["phase"] == "HOLD" and mid["reason"] == "lost_support", (
+            f"Genuine AIRBORNE (health=3) failed to latch HOLD(lost_support): {mid}"
+        )
+
+        # 3) Resume 8 healthy ticks -> HOLD(lost_support) MUST remain latched with exact zero velocity!
+        for k in range(31, 39):
+            ns = base_ns + k * 20_000_000
+            node.publish_imu(stamp_ns=ns)
+            node.publish_joints(stamp_ns=ns)
+            node.publish_odom_bundle(None, 0.0, health=1, conf=0.92, stance=4, stamp_ns=ns)
+            if k % 2 == 0:
+                node.publish_depth(None, raw, stamp_ns=ns)
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 0.025:
+                rclpy.spin_once(node, timeout_sec=0.004)
+        after = node.states[-1]["relay"]
+        assert after["phase"] == "HOLD" and after["reason"] == "lost_support", (
+            f"HOLD(lost_support) unexpectedly released after healthy resume: {after}"
+        )
+        c_final = node.cmds[-1].twist
+        assert (float(c_final.linear.x), float(c_final.linear.y), float(c_final.angular.z)) == (0.0, 0.0, 0.0)
+        return {
+            "unix_epoch_states": len(node.states),
+            "exact_tf_stamp_preserved": True,
+            "bypassed_stages": sorted(bp_types),
+            "genuine_airborne_latched_hold": True,
+            "phase_after_resume": after["phase"],
+            "reason_after_resume": after["reason"],
+        }
     finally:
         node.destroy_node()
         _stop_proc_group(p_mgr)
@@ -324,10 +386,10 @@ def main() -> int:
     rclpy.init()
     try:
         tf_res = _run_dual_node_tf_and_relay_check()
-        hold_res = _run_relay_airborne_hold_and_stale_depth_check()
+        hold_res = _run_unix_epoch_and_genuine_airborne_check()
         print("[PASS] Stage 7 ROS 2 mission_manager_node(relay_route) + leg_odom_node verified!")
         print("  dual_node_tf:", json.dumps(tf_res))
-        print("  airborne_hold:", json.dumps(hold_res))
+        print("  epoch_and_airborne:", json.dumps(hold_res))
         return 0
     finally:
         rclpy.shutdown()

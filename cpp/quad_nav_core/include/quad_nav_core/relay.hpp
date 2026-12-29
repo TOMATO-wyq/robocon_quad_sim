@@ -27,6 +27,12 @@ struct Box {
     bool overlaps(XY centre, double radius) const;
 };
 
+struct BypassedStage {
+    std::string type;
+    std::string reason;
+    std::string status = "BYPASSED";
+};
+
 struct Route {
     Pose start, entry, exit;
     XY bridge_end;
@@ -36,6 +42,8 @@ struct Route {
     Box bounds{};
     std::vector<Box> occupied, no_turn;
     std::vector<XY> stations;
+    std::vector<BypassedStage> bypassed_stages;
+    bool bypass_replanned = false;
     std::array<XY,6> poles;
     bool open(XY centre, double radius, bool turning) const;
     static Route parse(const std::string& json);
@@ -70,6 +78,7 @@ class Floor {
 public:
     void observe(double t, const Pose& pose, double body_z_odom, const ProjectedRayGrid& grid);
     bool supports(double now, const XY& centre, double radius, double ground_z_odom) const;
+    bool has_hazard(double now, const XY& centre, double radius, double ground_z_odom) const;
 private:
     struct Cell { double t = -100., min_z = 0., max_z = 0.; };
     std::map<std::pair<int,int>, Cell> cells_;
@@ -134,7 +143,7 @@ private:
     int front_votes_ = 0, exit_votes_ = 0, support_count_ = 0, healthy_ = 0;
     int direction_ = 1, phase_count_ = 0, unsupported_ = 0, degraded_streak_ = 0;
     int dynamic_rejected_ = 0, prior_rejected_ = 0;
-    double blocked_since_ = -1.;
+    double blocked_since_ = -1., degraded_since_ = -1.;
     bool bridge_fixed_ = false, stable_lock_ = false, scan_started_ = false;
     Pose entry_fit_;
     bool entry_refined_ = false;

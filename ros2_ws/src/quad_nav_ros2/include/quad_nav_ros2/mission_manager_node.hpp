@@ -48,8 +48,16 @@ private:
     void publish_state_json(const quad_nav_core::MissionOutput& out);
     void publish_action_request_json();
     void publish_markers(const quad_nav_core::MissionOutput& out);
+    double relay_rel_time_s(int64_t stamp_ns) noexcept;
+
+    struct BypassedStageInfo {
+        std::string obstacle_type;
+        std::string reason;
+        std::string status = "BYPASSED";
+    };
 
     quad_nav_core::MissionManager mgr_{};
+    std::vector<BypassedStageInfo> bypassed_stages_;
     std::unique_ptr<quad_nav_core::relay::Manager> relay_;
     std::unique_ptr<tf2_ros::TransformBroadcaster> map_broadcaster_;
     rclcpp::Subscription<geometry_msgs::msg::Vector3Stamped>::SharedPtr rear_sub_;
@@ -74,6 +82,7 @@ private:
     OdomPairBuffer pairs_;
 
     bool has_odom_ = false;
+    int64_t latest_odom_stamp_ns_ = 0;
     std::chrono::steady_clock::time_point last_odom_rx_steady_{};
     quad_nav_core::LegOdomState latest_odom_{};
 
@@ -88,6 +97,7 @@ private:
 
     bool pending_depth_ = false;
     int64_t last_depth_stamp_ns_ = 0;
+    int64_t pending_depth_stamp_ns_ = 0;
     int64_t depth_frame_counter_ = 0;
     double pending_depth_time_s_ = 0.0;
     int32_t pending_depth_w_ = 0;
@@ -96,6 +106,9 @@ private:
     std::vector<uint8_t> pending_mask_buf_;
     std::array<double, 4> pending_depth_imu_wxyz_ = {1.0, 0.0, 0.0, 0.0};
 
+    bool has_relay_origin_ = false;
+    int64_t relay_origin_ns_ = 0;
+    int64_t last_step_stamp_ns_ = 0;
     double mission_sim_time_s_ = 0.0;
     std::array<double, 3> last_cmd_{};
 

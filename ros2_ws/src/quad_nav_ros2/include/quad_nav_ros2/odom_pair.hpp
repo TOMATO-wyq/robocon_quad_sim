@@ -40,6 +40,8 @@ public:
             pending_.erase(pending_.begin(), pending_.lower_bound(ns));
             stop_health_ = health;
             stop_confidence_ = v.y;
+            stop_stance_legs_ = static_cast<int>(v.z);
+            stop_ns_ = ns;
         } else if (health != Health::kHealthy || v.y < min_confidence) {
             return invalidate(ns);
         }
@@ -95,6 +97,9 @@ public:
     const quad_nav_core::LegOdomState& state() const { return current_.state; }
     Health stop_health() const { return stop_health_; }
     double stop_confidence() const { return stop_confidence_; }
+    int stop_stance_legs() const { return stop_stance_legs_; }
+    int64_t committed_ns() const { return committed_ns_; }
+    int64_t stop_ns() const { return stop_ns_; }
     Clock::time_point received() const { return current_.first_rx; }
     bool skewed() const { return newest() - committed_ns_ > kMaxSkewNs; }
     // FK must be contemporaneous with the pair. The wall watchdog alone
@@ -171,10 +176,12 @@ private:
     Sample current_{};
     Health stop_health_ = Health::kFault;
     double stop_confidence_ = 0.0;
+    int stop_stance_legs_ = 0;
     double timeout_s_ = 0.0;
     int64_t odom_ns_ = 0;
     int64_t status_ns_ = 0;
     int64_t fault_ns_ = 0;
+    int64_t stop_ns_ = 0;
     int64_t committed_ns_ = 0;
     int64_t valid_since_ns_ = 0;
 };

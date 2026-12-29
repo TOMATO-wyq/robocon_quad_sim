@@ -785,12 +785,34 @@ class CppMissionManager:
         course_yaml: str | Path,
         *,
         obstacles_yaml: str | Path | None = None,
+        apply_bypass: bool = False,
     ) -> "CppMissionManager":
         with open(course_yaml, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
         stages_raw = data.get("stages", [])
         stages = []
+        bypassed_stages: list[dict[str, Any]] = []
+        traversed_stages: list[str] = []
         for s in stages_raw:
+            otype_name = str(s["obstacle_type"])
+            cap_en = bool(s.get("capability_enabled", True))
+            mode = str(s.get("mode", "traverse" if cap_en else "bypass"))
+            fallback = str(s.get("fallback", ""))
+            is_bypass = (mode == "bypass") or (not cap_en and fallback == "bypass")
+            if is_bypass:
+                ebox_raw = s.get("exclusion_box")
+                bypassed_stages.append({
+                    "obstacle_type": otype_name,
+                    "mode": "bypass",
+                    "fallback": fallback,
+                    "reason": str(s.get("reason", "gait_capability_gap")),
+                    "status": "BYPASSED",
+                    "exclusion_box": tuple(float(v) for v in ebox_raw) if ebox_raw is not None else None,
+                })
+                if apply_bypass:
+                    continue
+            else:
+                traversed_stages.append(otype_name)
             th_raw = s.get("transition_hint") or {}
             th = TransitionHint(
                 transit_fwd_m=float(th_raw.get("transit_fwd_m", 0.0)),
@@ -803,13 +825,13 @@ class CppMissionManager:
             )
             stages.append(
                 MissionStageSpec(
-                    obstacle_type=ObstacleType.from_name(s["obstacle_type"]),
+                    obstacle_type=ObstacleType.from_name(otype_name),
                     nominal_length_m=float(s.get("nominal_length_m", 3.0)),
                     nominal_width_m=float(s.get("nominal_width_m", 0.40)),
                     arm2_length_m=float(s.get("arm2_length_m", 0.0)),
                     l_turn_deg=float(s.get("l_turn_deg", 90.0)),
                     expect_descending=bool(s.get("expect_descending", False)),
-                    capability_enabled=bool(s.get("capability_enabled", True)),
+                    capability_enabled=cap_en,
                     timeout_s=float(s.get("timeout_s", 45.0)),
                     post_stage_turn_deg=float(s.get("post_stage_turn_deg", 0.0)),
                     transition_hint=th,
@@ -862,7 +884,7 @@ class CppMissionManager:
                 "tire_height_max_m": ta.get("height_max_m", 0.21),
                 "tire_min_count": ta.get("min_count", 2),
             }
-        return cls(
+        mgr = cls(
             stages,
             min_odom_confidence=float(data.get("min_odom_confidence", 0.04)),
             odom_timeout_s=float(data.get("odom_timeout_s", 0.15)),
@@ -873,6 +895,9 @@ class CppMissionManager:
             rough_pit_detector_overrides=pit_ov,
             ext_detector_overrides=ext_ov,
         )
+        mgr.bypassed_stages = bypassed_stages
+        mgr.traversed_stages = traversed_stages
+        return mgr
 
     def reset(self) -> None:
         if self._handle:

@@ -63,28 +63,61 @@ quad_nav_core::ObstacleType parse_obstacle_type_name(const std::string& name) {
     throw std::invalid_argument("Unsupported obstacle_type in course_stages: " + name);
 }
 
-quad_nav_core::MissionCourseConfig read_course(const std::string& path) {
+struct CourseBypassEntry {
+    std::string obstacle_type;
+    std::string mode;
+    std::string reason;
+    bool has_exclusion_box = false;
+    std::array<double, 4> exclusion_box{};
+};
+
+quad_nav_core::MissionCourseConfig read_course(
+    const std::string& path,
+    bool apply_bypass,
+    std::vector<CourseBypassEntry>* bypass_out = nullptr) {
     const auto course = YAML::LoadFile(path);
     const auto stages = course["stages"];
     if (!stages.IsSequence() || stages.size() == 0 || stages.size() > quad_nav_core::kMaxMissionStages) {
         throw std::invalid_argument("course.yaml must contain 1..16 stages");
     }
     quad_nav_core::MissionCourseConfig cfg{};
-    cfg.num_stages = static_cast<int32_t>(stages.size());
     cfg.min_odom_confidence = course["min_odom_confidence"].as<double>(cfg.min_odom_confidence);
     cfg.odom_timeout_s = course["odom_timeout_s"].as<double>(cfg.odom_timeout_s);
     cfg.max_tilt_stop_rad = course["max_tilt_stop_rad"].as<double>(cfg.max_tilt_stop_rad);
     cfg.transition_turn_speed_rad_s = course["transition_turn_speed_rad_s"].as<double>(cfg.transition_turn_speed_rad_s);
+    int32_t out_idx = 0;
     for (std::size_t i = 0; i < stages.size(); ++i) {
-        auto& sp = cfg.stages[i];
         const auto s = stages[i];
-        sp.obstacle_type = parse_obstacle_type_name(s["obstacle_type"].as<std::string>());
+        const std::string otype_name = s["obstacle_type"].as<std::string>();
+        const bool cap_en = s["capability_enabled"].as<bool>(true);
+        const std::string mode = s["mode"].as<std::string>(cap_en ? "traverse" : "bypass");
+        const std::string fallback = s["fallback"].as<std::string>("");
+        const bool is_bypass = (mode == "bypass") || (!cap_en && fallback == "bypass");
+        if (bypass_out != nullptr) {
+            CourseBypassEntry entry{};
+            entry.obstacle_type = otype_name;
+            entry.mode = is_bypass ? "bypass" : "traverse";
+            entry.reason = s["reason"].as<std::string>("gait_capability_gap");
+            const auto ebox = s["exclusion_box"];
+            if (ebox && ebox.IsSequence() && ebox.size() == 4) {
+                entry.has_exclusion_box = true;
+                for (std::size_t k = 0; k < 4; ++k) {
+                    entry.exclusion_box[k] = ebox[k].as<double>();
+                }
+            }
+            bypass_out->push_back(entry);
+        }
+        if (apply_bypass && is_bypass) {
+            continue;
+        }
+        auto& sp = cfg.stages[static_cast<std::size_t>(out_idx++)];
+        sp.obstacle_type = parse_obstacle_type_name(otype_name);
         sp.nominal_length_m = s["nominal_length_m"].as<double>(sp.nominal_length_m);
         sp.nominal_width_m = s["nominal_width_m"].as<double>(sp.nominal_width_m);
         sp.arm2_length_m = s["arm2_length_m"].as<double>(sp.arm2_length_m);
         sp.l_turn_deg = s["l_turn_deg"].as<double>(sp.l_turn_deg);
         sp.expect_descending = s["expect_descending"].as<bool>(sp.expect_descending);
-        sp.capability_enabled = s["capability_enabled"].as<bool>(sp.capability_enabled);
+        sp.capability_enabled = cap_en;
         sp.timeout_s = s["timeout_s"].as<double>(sp.timeout_s);
         sp.post_stage_turn_deg = s["post_stage_turn_deg"].as<double>(sp.post_stage_turn_deg);
         const auto hint = s["transition_hint"];
@@ -98,7 +131,61 @@ quad_nav_core::MissionCourseConfig read_course(const std::string& path) {
         h.expect_lock_dist_max_m = hint["expect_lock_dist_max_m"].as<double>(h.expect_lock_dist_max_m);
         h.max_safe_advance_m = hint["max_safe_advance_m"].as<double>(h.max_safe_advance_m);
     }
+    if (out_idx <= 0) {
+        throw std::invalid_argument("course.yaml must have at least 1 active traverse stage");
+    }
+    cfg.num_stages = out_idx;
     return cfg;
+}
+
+std::string merge_course_bypass_into_relay_json(
+    const std::string& raw_relay_json,
+    const std::vector<CourseBypassEntry>& entries) {
+    auto j = nlohmann::json::parse(raw_relay_json);
+    if (!j.contains("occupied") || !j["occupied"].is_array()) {
+        j["occupied"] = nlohmann::json::array();
+    }
+    auto bypassed_arr = nlohmann::json::array();
+    for (const auto& e : entries) {
+        auto& occ = j["occupied"];
+        if (e.mode == "bypass") {
+            bypassed_arr.push_back({
+                {"type", e.obstacle_type},
+                {"reason", e.reason},
+                {"status", "BYPASSED"},
+            });
+            if (e.has_exclusion_box) {
+                bool updated = false;
+                for (auto& item : occ) {
+                    if (item.is_object() && item.value("type", "") == e.obstacle_type) {
+                        item["rect"] = e.exclusion_box;
+                        item["reason"] = e.reason;
+                        updated = true;
+                        break;
+                    }
+                }
+                if (!updated) {
+                    occ.push_back({
+                        {"type", e.obstacle_type},
+                        {"rect", e.exclusion_box},
+                        {"reason", e.reason},
+                    });
+                }
+            }
+        } else {
+            // Stage configured as mode: traverse -> remove any stale bypass exclusion box for it.
+            for (auto it = occ.begin(); it != occ.end();) {
+                if (it->is_object() && it->value("type", "") == e.obstacle_type) {
+                    it = occ.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+    }
+    j["bypassed_stages"] = bypassed_arr;
+    j["auto_plan_bypass"] = true;
+    return j.dump();
 }
 
 geometry_msgs::msg::Point make_pt(double x, double y, double z) {
@@ -142,7 +229,16 @@ MissionManagerNode::MissionManagerNode(const rclcpp::NodeOptions& options)
         "course_stages", std::vector<std::string>{});
     const auto course_path = this->declare_parameter<std::string>("course_yaml",
         ament_index_cpp::get_package_share_directory("quad_nav_ros2") + "/configs/course.yaml");
-    auto mcfg = stage_names.empty() ? read_course(course_path) : quad_nav_core::MissionCourseConfig{};
+    const bool apply_course_bypass = this->declare_parameter<bool>("apply_course_bypass", false);
+    std::vector<CourseBypassEntry> course_entries;
+    auto mcfg = stage_names.empty()
+        ? read_course(course_path, apply_course_bypass, &course_entries)
+        : quad_nav_core::MissionCourseConfig{};
+    for (const auto& e : course_entries) {
+        if (e.mode == "bypass") {
+            bypassed_stages_.push_back(BypassedStageInfo{e.obstacle_type, e.reason, "BYPASSED"});
+        }
+    }
     odom_timeout_sec_ = this->declare_parameter<double>("odom_timeout_sec", mcfg.odom_timeout_s);
     if (!std::isfinite(odom_timeout_sec_) || odom_timeout_sec_ <= 0.0) {
         throw std::invalid_argument("odom_timeout_sec must be finite and > 0");
@@ -241,7 +337,10 @@ MissionManagerNode::MissionManagerNode(const rclcpp::NodeOptions& options)
         }
         std::ostringstream json;
         json << stream.rdbuf();
-        relay_ = std::make_unique<quad_nav_core::relay::Manager>(json.str(), 2);
+        const std::string route_json = apply_course_bypass && !course_entries.empty()
+            ? merge_course_bypass_into_relay_json(json.str(), course_entries)
+            : json.str();
+        relay_ = std::make_unique<quad_nav_core::relay::Manager>(route_json, 2);
         map_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
         rear_sub_ = this->create_subscription<geometry_msgs::msg::Vector3Stamped>(
             this->declare_parameter<std::string>("rear_stance_topic", "/quad_nav/rear_stance"),
@@ -377,6 +476,7 @@ void MissionManagerNode::on_depth_image(const sensor_msgs::msg::Image::SharedPtr
     }
 
     last_depth_stamp_ns_ = stamp_ns;
+    pending_depth_stamp_ns_ = stamp_ns;
     ++depth_frame_counter_;
     pending_depth_time_s_ = static_cast<double>(stamp_ns) * 1e-9;
     pending_depth_w_ = W;
@@ -425,11 +525,21 @@ void MissionManagerNode::on_odom(const nav_msgs::msg::Odometry::SharedPtr msg) {
     handle_odom_event(pairs_.odom(ns, *msg, max_pos_var_m2_, std::min(odom_timeout_sec_, 0.10)));
 }
 
+double MissionManagerNode::relay_rel_time_s(int64_t stamp_ns) noexcept {
+    if (!has_relay_origin_) {
+        relay_origin_ns_ = stamp_ns;
+        has_relay_origin_ = true;
+    }
+    // Offset by +10.0 s so even an earlier depth capture near startup remains strictly positive
+    // while retaining full sub-nanosecond IEEE-754 double precision for ~1.79e9 s Unix epochs.
+    return 10.0 + static_cast<double>(stamp_ns - relay_origin_ns_) * 1e-9;
+}
+
 void MissionManagerNode::handle_odom_event(OdomPairBuffer::Event event) {
     if (event == OdomPairBuffer::Event::kGap || event == OdomPairBuffer::Event::kFault) {
         mgr_.interrupt_observations();
-        if (relay_) {
-            relay_->interrupt(latest_odom_.sim_time_s);
+        if (relay_ && latest_odom_stamp_ns_ > 0) {
+            relay_->interrupt(relay_rel_time_s(latest_odom_stamp_ns_));
             rear_stance_.clear();
             joint_history_.clear();
         }
@@ -437,6 +547,7 @@ void MissionManagerNode::handle_odom_event(OdomPairBuffer::Event event) {
     }
     if (event == OdomPairBuffer::Event::kReady) {
         latest_odom_ = pairs_.state();
+        latest_odom_stamp_ns_ = pairs_.committed_ns();
         last_odom_rx_steady_ = pairs_.received();
         has_odom_ = true;
         if (latest_odom_.health == quad_nav_core::LegOdomHealth::kHealthy) return;
@@ -447,11 +558,17 @@ void MissionManagerNode::handle_odom_event(OdomPairBuffer::Event event) {
         const bool valid_status = event == OdomPairBuffer::Event::kStopStatus;
         latest_odom_.health = valid_status ? pairs_.stop_health() : quad_nav_core::LegOdomHealth::kFault;
         latest_odom_.confidence = valid_status ? pairs_.stop_confidence() : 0.0;
+        latest_odom_.active_stance_legs = valid_status ? pairs_.stop_stance_legs() : 0;
+        if (valid_status && pairs_.stop_ns() > latest_odom_stamp_ns_) {
+            latest_odom_stamp_ns_ = pairs_.stop_ns();
+            latest_odom_.sim_time_s = static_cast<double>(latest_odom_stamp_ns_) * 1e-9;
+            last_odom_rx_steady_ = std::chrono::steady_clock::now();
+        }
     }
     pending_depth_ = false;
-    if (relay_) {
-        relay_->invalidate(latest_odom_.sim_time_s);
-    }
+    // Do NOT pre-call relay_->invalidate() here for kAirborne/kDegraded: doing so advances
+    // barrier_ to the current stamp before on_timer() runs relay_->step(), which would prevent
+    // relay_->step() from counting sustained AIRBORNE ticks toward HOLD(lost_support).
     publish_cmd(0.0, 0.0, 0.0);
 }
 
@@ -552,28 +669,49 @@ void MissionManagerNode::on_timer() {
 
     // Never count a second wall timer tick as a new capture. Slow camera
     // processing must not advance settle counters, ALIGN or the blind budget.
-    const double cand_t = latest_odom_.sim_time_s;
+    const int64_t cand_ns = latest_odom_stamp_ns_;
+    const double cand_t = relay_ ? relay_rel_time_s(cand_ns) : latest_odom_.sim_time_s;
+    const bool healthy = (latest_odom_.health == quad_nav_core::LegOdomHealth::kHealthy);
+    const bool odom_fresh = (odom_age_s <= odom_timeout_sec_);
     auto joints = latest_q_;
+    quad_nav_core::LegOdomState step_odom = latest_odom_;
     if (relay_) {
-        const auto ns = std::llround(1e9 * cand_t);
-        const auto rear = rear_stance_.find(ns);
-        auto joint = joint_history_.upper_bound(ns);
-        if (latest_odom_.health != quad_nav_core::LegOdomHealth::kHealthy ||
-            odom_age_s > odom_timeout_sec_ || rear == rear_stance_.end() ||
-            rear->second[2] != latest_odom_.active_stance_legs || joint == joint_history_.begin() ||
-            ns - std::prev(joint)->first > 5000000LL) {
-            if (odom_age_s > odom_timeout_sec_ || latest_odom_.health != quad_nav_core::LegOdomHealth::kHealthy) {
-                relay_->invalidate(cand_t);
+        step_odom.sim_time_s = cand_t;
+        const auto rear = rear_stance_.find(cand_ns);
+        auto joint = joint_history_.upper_bound(cand_ns);
+        const bool rear_ok =
+            (rear != rear_stance_.end() &&
+             rear->second[2] == static_cast<double>(step_odom.active_stance_legs));
+        const bool joint_ok =
+            (joint != joint_history_.begin() && cand_ns - std::prev(joint)->first <= 5000000LL);
+        if (healthy && odom_fresh) {
+            if (!rear_ok || !joint_ok) {
+                publish_cmd(0.0, 0.0, 0.0);
+                return;
             }
-            publish_cmd(0.0, 0.0, 0.0);
+            joints = std::prev(joint)->second;
+            step_odom.stance_prob[2] = rear->second[0];
+            step_odom.stance_prob[3] = rear->second[1];
+        } else {
+            // Non-healthy / AIRBORNE / timed-out states MUST still reach relay_->step() so
+            // sustained AIRBORNE (health=3, stance=0) latches HOLD(lost_support) and continues
+            // publishing /quad_nav/mission_state while commands stay strictly clamped to zero.
+            if (joint_ok) {
+                joints = std::prev(joint)->second;
+            }
+            if (rear_ok) {
+                step_odom.stance_prob[2] = rear->second[0];
+                step_odom.stance_prob[3] = rear->second[1];
+            } else if (step_odom.active_stance_legs == 0) {
+                step_odom.stance_prob = {0.0, 0.0, 0.0, 0.0};
+            }
+        }
+        if (cand_ns <= last_step_stamp_ns_ && odom_fresh && healthy) {
+            publish_cmd(last_cmd_[0], last_cmd_[1], last_cmd_[2]);
             return;
         }
-        joints = std::prev(joint)->second;
-        latest_odom_.stance_prob[2] = rear->second[0];
-        latest_odom_.stance_prob[3] = rear->second[1];
-    }
-    if (cand_t <= mission_sim_time_s_ && odom_age_s <= odom_timeout_sec_ &&
-        latest_odom_.health == quad_nav_core::LegOdomHealth::kHealthy) {
+        last_step_stamp_ns_ = cand_ns;
+    } else if (cand_t <= mission_sim_time_s_ && odom_fresh && healthy) {
         publish_cmd(last_cmd_[0], last_cmd_[1], last_cmd_[2]);
         return;
     }
@@ -585,7 +723,7 @@ void MissionManagerNode::on_timer() {
     const std::array<double, 4>* imu_ptr = nullptr;
     if (pending_depth_ && !pairs_.valid_capture(last_depth_stamp_ns_)) pending_depth_ = false;
     if (pending_depth_ && has_cam_info_) {
-        dv.sim_time_s = pending_depth_time_s_;
+        dv.sim_time_s = relay_ ? relay_rel_time_s(pending_depth_stamp_ns_) : pending_depth_time_s_;
         dv.step_index = depth_frame_counter_;
         dv.depth_m = pending_depth_buf_.data();
         dv.valid_mask = pending_mask_buf_.data();
@@ -598,13 +736,13 @@ void MissionManagerNode::on_timer() {
 
     quad_nav_core::MissionOutput out{};
     const auto st = relay_
-        ? relay_->step(mission_sim_time_s_, latest_odom_, odom_age_s, joints, dv_ptr, imu_ptr, out)
+        ? relay_->step(mission_sim_time_s_, step_odom, odom_age_s, joints, dv_ptr, imu_ptr, out)
         : mgr_.step(mission_sim_time_s_, latest_odom_, odom_age_s, joints, dv_ptr, imu_ptr, out);
     if (relay_) {
         geometry_msgs::msg::TransformStamped tf;
         tf.header.frame_id = "map";
         tf.child_frame_id = odom_frame_id_;
-        tf.header.stamp = rclcpp::Time(static_cast<int64_t>(std::llround(cand_t * 1e9)));
+        tf.header.stamp = rclcpp::Time(cand_ns);
         const auto& pose = relay_->transform();
         tf.transform.translation.x = pose.xy.x();
         tf.transform.translation.y = pose.xy.y();
@@ -675,6 +813,13 @@ void MissionManagerNode::publish_state_json(const quad_nav_core::MissionOutput& 
     if (relay_) {
         msg.data.pop_back();
         msg.data += R"(,"relay":)" + relay_->report() + "}";
+    } else if (!bypassed_stages_.empty()) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& b : bypassed_stages_) {
+            arr.push_back({{"type", b.obstacle_type}, {"reason", b.reason}, {"status", b.status}});
+        }
+        msg.data.pop_back();
+        msg.data += R"(,"bypassed_stages":)" + arr.dump() + "}";
     }
     state_pub_->publish(msg);
 }

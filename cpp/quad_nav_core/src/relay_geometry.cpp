@@ -93,6 +93,19 @@ Route Route::parse(const std::string& json) {
         r.occupied.push_back(box(item.at("rect")));
     }
     for (const auto& zone:j.at("no_turn")) r.no_turn.push_back(box(zone));
+    if (j.contains("bypassed_stages")) {
+        require(j.at("bypassed_stages").is_array());
+        for (const auto& bs : j.at("bypassed_stages")) {
+            require(bs.is_object() && bs.at("type").is_string() && bs.at("reason").is_string());
+            BypassedStage rec{};
+            rec.type = bs.at("type").get<std::string>();
+            rec.reason = bs.at("reason").get<std::string>();
+            rec.status = bs.value("status", std::string("BYPASSED"));
+            require(!rec.type.empty() && !rec.reason.empty());
+            r.bypassed_stages.push_back(std::move(rec));
+        }
+    }
+    const bool auto_plan_bypass = j.value("auto_plan_bypass", false);
     const auto& budget=j.at("budget");
     r.timeout=number(budget.at("timeout_s")); r.search_seconds=number(budget.at("search_s"));
     r.scan_limit=number(budget.at("scan_deg"))*pi/180.;
@@ -100,25 +113,69 @@ Route Route::parse(const std::string& json) {
     r.retries=budget.at("retries").get<int>();
     require(r.timeout>0 && r.timeout<=180 && r.search_seconds>0 && r.search_seconds<r.timeout &&
             r.scan_limit>0 && r.scan_limit<2*pi && r.retries>=0 && r.retries<=3);
-    XY prev=end.xy;
-    auto connected=[&](XY next) {
-        double length=(next-prev).norm();
-        require(length>.1 && length<=3.5);
-        for (double t=0.;t<length;t+=.025) require(r.open(prev+(next-prev)*(t/length),.36,false));
-        require(r.open(next,.43,true));
-        prev=next;
+
+    const XY staging_xy = r.entry.to_parent({-r.staging, 0.});
+    auto seg_open = [&](const XY& a, const XY& b) -> bool {
+        const double length = (b - a).norm();
+        if (!(length > 0.1 && length <= 3.5)) return false;
+        for (double t = 0.; t < length; t += 0.025) {
+            if (!r.open(a + (b - a) * (t / length), 0.36, false)) return false;
+        }
+        return r.open(b, 0.43, true);
     };
-    for (const auto& p:j.at("observation_route")) {
-        require(p.is_array() && p.size()==2);
-        XY next(number(p[0]),number(p[1]));
-        connected(next);
-        r.stations.push_back(next);
+    auto stations_valid = [&](const std::vector<XY>& st, std::size_t max_n, bool check_reloc) -> bool {
+        if (st.empty() || st.size() > max_n) return false;
+        if (check_reloc && budget.at("relocations").get<int>() < static_cast<int>(st.size()) - 1) return false;
+        if (std::abs(st.front().y()) >= 0.03 || st.front().x() <= end.xy.x() + 0.52) return false;
+        XY prev = end.xy;
+        for (const auto& next : st) {
+            if (!seg_open(prev, next)) return false;
+            prev = next;
+        }
+        return seg_open(prev, staging_xy);
+    };
+
+    if (j.contains("observation_route")) {
+        require(j.at("observation_route").is_array());
+        for (const auto& p : j.at("observation_route")) {
+            require(p.is_array() && p.size() == 2);
+            r.stations.emplace_back(number(p[0]), number(p[1]));
+        }
+    } else {
+        require(auto_plan_bypass);
     }
-    require(!r.stations.empty() && r.stations.size()<=8 &&
-            budget.at("relocations").get<int>()>=static_cast<int>(r.stations.size())-1 &&
-            std::abs(r.stations.front().y())<.03 &&
-            r.stations.front().x()>end.xy.x()+.52);
-    connected(r.entry.to_parent({-r.staging,0.}));
+
+    if (auto_plan_bypass && !stations_valid(r.stations, 12, false)) {
+        // Wire plan_static_bypass_route() directly into runtime Route construction:
+        // replan around static exclusion boxes (rounded-corner inflated, target entry whitelisted)
+        // whenever a mode: bypass box blocks the default observation route or no route was supplied.
+        XY first_station(end.xy.x() + 0.69, 0.0);
+        if (!r.stations.empty() && std::abs(r.stations.front().y()) < 0.03 &&
+            r.stations.front().x() > end.xy.x() + 0.52 && seg_open(end.xy, r.stations.front())) {
+            first_station = r.stations.front();
+        }
+        require(seg_open(end.xy, first_station));
+
+        XY obs_goal = staging_xy;
+        if (!r.stations.empty() && r.open(r.stations.back(), 0.43, true)) {
+            obs_goal = r.stations.back();
+        }
+        std::vector<XY> planned = plan_static_bypass_route(r, first_station, obs_goal, 0.46);
+        require(!planned.empty());
+        if ((obs_goal - staging_xy).norm() > 0.12 && !seg_open(obs_goal, staging_xy)) {
+            const std::vector<XY> tail = plan_static_bypass_route(r, obs_goal, staging_xy, 0.46);
+            require(tail.size() >= 2);
+            for (std::size_t ti = 1; ti + 1 < tail.size(); ++ti) {
+                planned.push_back(tail[ti]);
+            }
+        } else if ((obs_goal - staging_xy).norm() <= 0.12 && planned.size() >= 2) {
+            planned.pop_back();
+        }
+        r.stations = std::move(planned);
+        r.bypass_replanned = true;
+    }
+
+    require(stations_valid(r.stations, auto_plan_bypass ? 12U : 8U, !auto_plan_bypass));
     return r;
 }
 
@@ -190,9 +247,10 @@ std::vector<XY> plan_static_bypass_route(
     auto seg_clear = [&](const XY& a, const XY& b) -> bool {
         const double len = (b - a).norm();
         const int n = std::max(1, static_cast<int>(std::ceil(len / 0.025)));
+        const double seg_r = std::max(0.36, r_safe - 0.06);
         for (int k = 0; k <= n; ++k) {
             const XY p = a + (b - a) * (static_cast<double>(k) / static_cast<double>(n));
-            if (!route.open(p, r_safe - 0.06, false)) {
+            if (!route.open(p, seg_r, false)) {
                 return false;
             }
         }
@@ -202,7 +260,7 @@ std::vector<XY> plan_static_bypass_route(
     std::vector<uint8_t> free_cell(static_cast<std::size_t>(nx * ny), 0U);
     for (int iy = 0; iy < ny; ++iy) {
         for (int ix = 0; ix < nx; ++ix) {
-            if (route.open(to_xy(ix, iy), r_safe, false)) {
+            if (route.open(to_xy(ix, iy), r_safe, true)) {
                 free_cell[static_cast<std::size_t>(iy * nx + ix)] = 1U;
             }
         }
@@ -274,10 +332,16 @@ std::vector<XY> plan_static_bypass_route(
     while (i + 1 < dense.size()) {
         std::size_t best = i + 1;
         for (std::size_t j = dense.size() - 1; j > i + 1; --j) {
-            if ((dense[j] - dense[i]).norm() <= 3.0 && seg_clear(dense[i], dense[j])) {
+            const double dlen = (dense[j] - dense[i]).norm();
+            if (dlen <= 3.0 && (j + 1 == dense.size() || dlen >= 0.12) && seg_clear(dense[i], dense[j])) {
                 best = j;
                 break;
             }
+        }
+        // Avoid tiny duplicate sub-10cm intermediate hops right next to start/goal
+        if (best + 1 < dense.size() && (dense[best] - out.back()).norm() < 0.12) {
+            i = best;
+            continue;
         }
         out.push_back(dense[best]);
         i = best;
@@ -331,5 +395,16 @@ bool Floor::supports(double now,const XY& p,double radius,double ground_z_odom) 
                 it->second.min_z - ground_z_odom < -.085) return false;
         }
     return true;
+}
+bool Floor::has_hazard(double now,const XY& p,double radius,double ground_z_odom) const {
+    for (int i=index(p.x()-radius);i<=index(p.x()+radius);++i)
+        for (int j=index(p.y()-radius);j<=index(p.y()+radius);++j) {
+            if ((XY((i+.5)*cell,(j+.5)*cell)-p).squaredNorm()>radius*radius) continue;
+            auto it=cells_.find({i,j});
+            if (it==cells_.end() || now-it->second.t>25.) continue;
+            if (it->second.max_z - ground_z_odom > .075 ||
+                it->second.min_z - ground_z_odom < -.085) return true;
+        }
+    return false;
 }
 } // namespace quad_nav_core::relay

@@ -225,8 +225,19 @@ def _mk_packet(t: float, step_idx: int, depth: DepthFrame | None) -> SensorPacke
     )
 
 
-def test_stage7_truth_isolation_ast_guard_and_bypass_plan() -> None:
-    """AST 守卫：quad_nav/relay.py 零真值/MuJoCo/XML 导入，且 course.yaml Bypass 配置严格排除不计通关。"""
+def test_stage7_truth_isolation_ast_guard_and_bypass_plan(tmp_path: Path) -> None:
+    """
+    AST 守卫 + 运行时配置化 Bypass 完整接线验证 (P1-1):
+    1) quad_nav/relay.py 零真值/MuJoCo/XML 导入；
+    2) course.yaml mode: bypass 与 fallback: bypass 真正接入 Relay 与 CppMissionManager 运行时：
+       - 新增压住默认 observation_route 的 mode: bypass 静态禁入盒时，C++ Route::parse() 自动调用
+         plan_static_bypass_route() 重规划绕行航点且零碰静态禁入盒，并在仿真中端到端走通至 OBSERVE；
+       - 将 rough_pit 从 mode: bypass 改为 mode: traverse 后，立即从 route['occupied'] 移除并纳入 traversed；
+       - CppMissionManager.from_course_yaml(..., apply_bypass=True) 排除 BYPASSED 关不计通关数。
+    """
+    import yaml
+    from quad_nav import CppMissionManager
+
     src = (REPO_ROOT / "quad_nav" / "relay.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     forbidden = {"mujoco", "quad_sim", "truth_logger", "TruthLogger"}
@@ -243,15 +254,84 @@ def test_stage7_truth_isolation_ast_guard_and_bypass_plan() -> None:
     assert "rough_pit" in bypassed_types
     assert all(b.status == "BYPASSED" and b.reason == "gait_capability_gap" for b in bypassed)
     assert "narrow_bridge" in traversed and "l_piles_slalom" in traversed
-    # Verify bypassed obstacles are NEVER in traversed list (never counted toward pass count)
     assert set(bypassed_types).isdisjoint(set(traversed))
-    # Route loads cleanly into Relay C++ core (static exclusion boxes validated!)
-    mgr = Relay(route, mode="search")
+    assert route["auto_plan_bypass"] is True
+
+    # 1) CppMissionManager.from_course_yaml(..., apply_bypass=True) drops BYPASSED stages from active traversal
+    mgr_m = CppMissionManager.from_course_yaml(DEFAULT_COURSE, apply_bypass=True)
+    try:
+        active_types = [lg.obstacle_type.name.lower() for lg in mgr_m.get_stage_logs()]
+        assert len(active_types) == 4
+        assert "platform_gap" not in active_types and "rough_pit" not in active_types
+        assert {b["obstacle_type"] for b in mgr_m.bypassed_stages} == {"platform_gap", "rough_pit"}
+        assert all(b["status"] == "BYPASSED" for b in mgr_m.bypassed_stages)
+    finally:
+        mgr_m.close()
+
+    # 2) Add a mode: bypass static exclusion box [4.50, -2.10, 5.30, -1.30] directly blocking the default
+    #    observation_route -> Relay.from_course_yaml() MUST auto-replan via C++ plan_static_bypass_route()
+    #    AND drive cleanly around the exclusion box with zero collisions!
+    course_data = yaml.safe_load(DEFAULT_COURSE.read_text(encoding="utf-8"))
+    blocking_box = [4.50, -2.10, 5.30, -1.30]
+    course_data["stages"].append({
+        "obstacle_type": "tire_array",
+        "mode": "bypass",
+        "fallback": "bypass",
+        "reason": "gait_capability_gap",
+        "exclusion_box": blocking_box,
+        "nominal_length_m": 0.80,
+        "nominal_width_m": 0.80,
+        "capability_enabled": False,
+    })
+    blocked_yaml = tmp_path / "course_blocked_bypass.yaml"
+    blocked_yaml.write_text(yaml.safe_dump(course_data), encoding="utf-8")
+
+    mgr = Relay.from_course_yaml(blocked_yaml, mode="search")
     try:
         rep = mgr.report()
         assert rep["phase"] == "BRIDGE"
+        assert rep["bypass_replanned"] is True, f"Expected plan_static_bypass_route to replan: {rep}"
+        assert any(b["type"] == "tire_array" and b["status"] == "BYPASSED" for b in rep["bypassed_stages"])
+        # Verify planned bypass stations & driven trajectory strictly clear the blocking exclusion box
+        t, rx_o, ry_o = _drive_relay_across_bridge_to_transit(mgr)
+        yaw = 0.0
+        flat_d = _render_cylinders_depth([], w=424, h=240)
+        reached_observe = False
+        xmin, ymin, xmax, ymax = blocking_box
+        for k in range(1, 2600):
+            t += 0.02
+            out = mgr.step(_mk_packet(t, 8000 + k, flat_d if k % 2 == 0 else None), _mk_odom(t, rx_o, ry_o, yaw))
+            rep = mgr.report()
+            bx, by, _ = rep["map_body"]
+            # Distance from robot center to static exclusion box must stay strictly positive (zero box intrusion!)
+            dist_to_box = math.hypot(bx - min(max(bx, xmin), xmax), by - min(max(by, ymin), ymax))
+            assert dist_to_box > 0.30, f"Bypass trajectory intruded exclusion box: pos=({bx:.2f},{by:.2f}) dist={dist_to_box:.3f}"
+            assert out.completed_stages == 1, "Bypassed stages must NEVER be counted in completed_stages!"
+            if rep["phase"] == "OBSERVE":
+                reached_observe = True
+                break
+            if rep["phase"] == "HOLD":
+                raise AssertionError(f"Unexpected HOLD during static bypass transit: {rep}")
+            vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+            cy, sy = math.cos(yaw), math.sin(yaw)
+            rx_o += (cy * vx - sy * vy) * 0.02
+            ry_o += (sy * vx + cy * vy) * 0.02
+            yaw = math.atan2(math.sin(yaw + wz * 0.02), math.cos(yaw + wz * 0.02))
+        assert reached_observe, f"Replanned static bypass route did not reach OBSERVE: {mgr.report()}"
     finally:
         mgr.close()
+
+    # 3) Switching rough_pit from mode: bypass -> mode: traverse removes it from route['occupied']!
+    course_data2 = yaml.safe_load(DEFAULT_COURSE.read_text(encoding="utf-8"))
+    for st in course_data2["stages"]:
+        if st["obstacle_type"] == "rough_pit":
+            st["mode"] = "traverse"
+    trav_yaml = tmp_path / "course_rough_traverse.yaml"
+    trav_yaml.write_text(yaml.safe_dump(course_data2), encoding="utf-8")
+    route2, bypassed2, traversed2 = load_course_bypass_plan(trav_yaml)
+    assert "rough_pit" in traversed2
+    assert all(b.obstacle_type != "rough_pit" for b in bypassed2)
+    assert all(item["type"] != "rough_pit" for item in route2["occupied"])
 
 
 def test_stage7_anticrowd_gate1_tall_human_leg_rejected_by_detector() -> None:
@@ -381,15 +461,16 @@ def test_stage7_flat_blockage_wait_resume_and_timeout_hold_never_swerves() -> No
             out = mgr_a.step(_mk_packet(t, 1000 + k, flat_d if k % 2 == 0 else None), _mk_odom(t, rx_o, ry_o, 0.0))
         assert out.cmd.vx > 0.05
 
-        # Place an unexpected obstacle (e.g. referee stepping in) 0.65 m ahead in odom:
-        # as the robot approaches within braking check horizon, it MUST paint hazard,
-        # brake to exact zero velocity, and wait cleanly WITHOUT swerving!
-        wall_x_odom = rx_o + 0.65
+        # Place an unexpected obstacle (e.g. referee stepping in) 0.90 m ahead in odom:
+        # as the robot approaches, it MUST stop WELL OUTSIDE D435i's ~0.60 m near ground blind zone
+        # (>= 0.65 m from wall), with exact zero velocity and zero swerve, and when the obstacle walks away,
+        # automatically resume moving forward IN-PLACE with ZERO odom teleport!
+        wall_x_odom = rx_o + 0.90
         saw_blocked = False
-        for k in range(1, 80):
+        for k in range(1, 90):
             t += 0.02
             rel_wall_x = wall_x_odom - rx_o
-            wall_d = _render_cylinders_depth([], block_wall_x=rel_wall_x if rel_wall_x > 0.54 else None, w=424, h=240)
+            wall_d = _render_cylinders_depth([], block_wall_x=rel_wall_x, w=424, h=240)
             out = mgr_a.step(_mk_packet(t, 1100 + k, wall_d if k % 2 == 0 else None), _mk_odom(t, rx_o, ry_o, 0.0))
             rep = mgr_a.report()
             assert abs(out.cmd.vy) < 1e-9 and abs(out.cmd.wz) < 1e-9, f"Unexpected swerve while approaching blockage: {out.cmd}"
@@ -398,20 +479,42 @@ def test_stage7_flat_blockage_wait_resume_and_timeout_hold_never_swerves() -> No
                 assert (out.cmd.vx, out.cmd.vy, out.cmd.wz) == (0.0, 0.0, 0.0)
                 assert out.completed_stages == 1
             rx_o += float(out.cmd.vx) * 0.02
+        stop_dist = wall_x_odom - rx_o
         assert saw_blocked and mgr_a.report()["phase"] == "TRANSIT"
+        assert stop_dist >= 0.65, f"Stopped inside D435i near blind zone: stop_dist={stop_dist:.3f} m"
 
-        # Blockage moves away: fresh clear floor view (at rx_o - 0.12 so camera sees cleared spot,
-        # or simply clear floor in FOV) -> verify no false HOLD while waiting and clean resume once floor is re-observed!
-        # Back-step camera view slightly by shifting odom -0.15 only to re-expose the cleared floor cell inside >=0.60m FOV
-        # (in real life, the person steps aside while still >=0.60m away when blocked_wall is at 0.72m).
+        # Blockage moves away: feed pure flat ground at the EXACT SAME rx_o (NO odom teleport!)
+        # Robot MUST see clear ground at >= 0.65 m and resume moving forward autonomously!
         resumed = False
-        for k in range(1, 30):
+        for k in range(1, 25):
             t += 0.02
-            out = mgr_a.step(_mk_packet(t, 1200 + k, flat_d if k % 2 == 0 else None), _mk_odom(t, rx_o - 0.20, ry_o, 0.0))
-            if not mgr_a.report()["blocked"]:
+            out = mgr_a.step(_mk_packet(t, 1200 + k, flat_d if k % 2 == 0 else None), _mk_odom(t, rx_o, ry_o, 0.0))
+            if not mgr_a.report()["blocked"] and out.cmd.vx > 0.05:
                 resumed = True
                 break
-        assert resumed, f"Did not resume after temporary blockage cleared: {mgr_a.report()}"
+        assert resumed, f"Did not resume in-place (zero teleport) after blockage cleared: stop_dist={stop_dist:.3f} {mgr_a.report()}"
+
+        # Also test sudden close obstacle appearing at 0.65 m (just outside 0.60 m FOV) -> stops immediately & resumes in-place!
+        wall_close_x = rx_o + 0.65
+        saw_close_block = False
+        for k in range(1, 40):
+            t += 0.02
+            rel_w = wall_close_x - rx_o
+            wall_d = _render_cylinders_depth([], block_wall_x=rel_w, w=424, h=240)
+            out = mgr_a.step(_mk_packet(t, 1300 + k, wall_d if k % 2 == 0 else None), _mk_odom(t, rx_o, ry_o, 0.0))
+            if mgr_a.report()["blocked"]:
+                saw_close_block = True
+                assert (out.cmd.vx, out.cmd.vy, out.cmd.wz) == (0.0, 0.0, 0.0)
+            rx_o += float(out.cmd.vx) * 0.02
+        assert saw_close_block and (wall_close_x - rx_o) >= 0.61
+        resumed_close = False
+        for k in range(1, 25):
+            t += 0.02
+            out = mgr_a.step(_mk_packet(t, 1400 + k, flat_d if k % 2 == 0 else None), _mk_odom(t, rx_o, ry_o, 0.0))
+            if not mgr_a.report()["blocked"] and out.cmd.vx > 0.05:
+                resumed_close = True
+                break
+        assert resumed_close, f"Did not resume in-place after 0.65 m wall cleared: {mgr_a.report()}"
     finally:
         mgr_a.close()
 
@@ -641,6 +744,155 @@ def test_stage7_fault_stale_barrier_and_invalid_route_rejected() -> None:
         assert rep["phase"] == "HOLD" and rep["reason"] == "lost_support"
     finally:
         mgr.close()
+
+
+def test_stage7_anticrowd_gate3_normal_walking_speeds_05_to_15_mps() -> None:
+    """
+    P1-2 回归：防人群门控 3（基于 odom 帧间动态点剥离）对常规步行速度 0.5 / 0.8 / 1.5 m/s
+    实现稳定剔除（dynamic_rejected 显著递增），且对静止真桩零误踢！
+    """
+    def _drive_to_observe_static(mgr: Relay) -> tuple[float, float, float, float]:
+        t, rx_o, ry_o = _drive_relay_across_bridge_to_transit(mgr)
+        yaw = 0.0
+        flat_d = _render_cylinders_depth([], w=424, h=240)
+        for k in range(1, 2000):
+            t += 0.02
+            out = mgr.step(_mk_packet(t, 9000 + k, flat_d if k % 2 == 0 else None), _mk_odom(t, rx_o, ry_o, yaw))
+            rep = mgr.report()
+            if rep["phase"] == "OBSERVE":
+                return t, rx_o, ry_o, yaw
+            vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+            cy, sy = math.cos(yaw), math.sin(yaw)
+            rx_o += (cy * vx - sy * vy) * 0.02
+            ry_o += (sy * vx + cy * vy) * 0.02
+            yaw = math.atan2(math.sin(yaw + wz * 0.02), math.cos(yaw + wz * 0.02))
+        raise AssertionError("Did not reach OBSERVE")
+
+    def _to_bg(poles_map, body_map):
+        bx, by, byaw = body_map
+        c, s = math.cos(-byaw), math.sin(-byaw)
+        out = []
+        for px, py, rad, ch in poles_map:
+            dx, dy = px - bx, py - by
+            lx = c * dx - s * dy
+            ly = s * dx + c * dy
+            if 0.45 <= lx <= 3.40 and abs(ly) <= 2.40:
+                out.append((lx, ly, rad, ch))
+        return out
+
+    real_l_poles = [
+        (6.80 + 0.90 * min(i, 3), -4.00 + 0.90 * max(0, i - 3), 0.05, 0.10)
+        for i in range(6)
+    ]
+
+    # 1) Walking distractor at 0.5, 0.8, 1.5 m/s passing right across the P2 prior zone (x=8.60, y=-4.00)
+    #    alongside two static poles (P0, P1) -> every walking speed MUST be stripped by Gate 3!
+    for speed_mps in (0.5, 0.8, 1.5):
+        mgr = Relay(mode="search")
+        try:
+            t, rx_o, ry_o, yaw = _drive_to_observe_static(mgr)
+            # Point directly toward P2 (8.60, -4.00) so the walker is continuously in FOV
+            bm0 = mgr.report()["map_body"]
+            yaw_to_p2 = math.atan2(-4.00 - bm0[1], 8.60 - bm0[0])
+            yaw = yaw_to_p2 - mgr.report()["map_odom"][2]
+            # Walk back and forth across [8.25, 8.95] at exact speed_mps (well within 0.42 m of P2=8.60)
+            for k in range(1, 55):
+                t += 0.02
+                dt_walk = 0.02 * k
+                # Triangle wave of exact constant speed_mps over 0.70 m span
+                span = 0.70
+                phase = (dt_walk * speed_mps) % (2.0 * span)
+                wx = 8.25 + (phase if phase <= span else (2.0 * span - phase))
+                # Include P1 static + moving cylinder inside P2 prior zone (so verdict=PASS with 2 poles)
+                scene = [real_l_poles[1], (wx, -4.00, 0.05, 0.10)]
+                bm = mgr.report()["map_body"]
+                cyls = _to_bg(scene, bm)
+                df = _render_cylinders_depth(cyls, sim_time_s=t, step_index=9500 + k, w=424, h=240) if k % 2 == 0 else None
+                mgr.step(_mk_packet(t, 9500 + k, df), _mk_odom(t, rx_o, ry_o, yaw))
+            rep = mgr.report()
+            assert rep["dynamic_rejected"] >= 8, (
+                f"Gate 3 missed walking distractor at {speed_mps} m/s: {rep}"
+            )
+            assert rep["matches"] == 0 and rep["phase"] == "OBSERVE"
+        finally:
+            mgr.close()
+
+    # 2) Pure static L-poles -> ZERO false dynamic rejections and clean lock into APPROACH!
+    mgr_s = Relay(mode="search")
+    try:
+        t, rx_o, ry_o, yaw = _drive_to_observe_static(mgr_s)
+        bm0 = mgr_s.report()["map_body"]
+        yaw = math.atan2(-3.60 - bm0[1], 8.60 - bm0[0]) - mgr_s.report()["map_odom"][2]
+        for k in range(1, 40):
+            t += 0.02
+            bm = mgr_s.report()["map_body"]
+            cyls = _to_bg(real_l_poles, bm)
+            df = _render_cylinders_depth(cyls, sim_time_s=t, step_index=9800 + k, w=424, h=240) if k % 2 == 0 else None
+            mgr_s.step(_mk_packet(t, 9800 + k, df), _mk_odom(t, rx_o, ry_o, yaw))
+            if mgr_s.report()["phase"] == "APPROACH":
+                break
+        rep_s = mgr_s.report()
+        assert rep_s["phase"] == "APPROACH", f"Static L-poles failed to lock: {rep_s}"
+        assert rep_s["dynamic_rejected"] == 0, f"Gate 3 falsely rejected static poles: {rep_s}"
+    finally:
+        mgr_s.close()
+
+
+def test_stage7_bridge_degraded_depth_and_persistent_degraded_liveness() -> None:
+    """
+    P2-1 & P2-2 回归：
+    1) 过桥期间（Phase::Bridge）连续 >0.12 s 出现 kDegraded（stance>=1）时，
+       process_depth 正常刷新 fresh_ 并向 bridge skill 透传深度，绝不误触发 camera_stale HOLD；
+    2) 平地转场（Phase::Transit）持续输入 kDegraded 里程计时，经 RECOVER 后在 >1.5 s
+       明确升级为 HOLD(odom_degraded_timeout) + 零速，绝不永久挂死在 RECOVER。
+    """
+    flat_d = _render_cylinders_depth([], w=424, h=240)
+
+    # Part 1: Bridge kDegraded (> 0.24 s) with valid depth does NOT falsely trip camera_stale
+    mgr_b = Relay(mode="search")
+    try:
+        t = 0.0
+        for k in range(1, 12):
+            t = 0.02 * k
+            mgr_b.step(_mk_packet(t, k, flat_d if k % 2 == 0 else None), _mk_odom(t, 0.0, 0.0))
+        for k in range(12, 26):
+            t = 0.02 * k
+            out = mgr_b.step(
+                _mk_packet(t, k, flat_d if k % 2 == 0 else None),
+                _mk_odom(t, 0.0, 0.0, health=LegOdomHealth.DEGRADED, stance=2, conf=0.35),
+            )
+            rep = mgr_b.report()
+            assert rep["phase"] == "BRIDGE", f"Bridge kDegraded falsely triggered {rep}"
+            assert rep["reason"] != "camera_stale"
+        assert mgr_b.report()["fresh"] >= t - 0.06
+    finally:
+        mgr_b.close()
+
+    # Part 2: Persistent DEGRADED in TRANSIT escalates from RECOVER -> HOLD(odom_degraded_timeout)
+    mgr_d = Relay(mode="search")
+    try:
+        t, rx_o, ry_o = _drive_relay_across_bridge_to_transit(mgr_d)
+        saw_recover = False
+        for k in range(1, 130):
+            t += 0.02
+            out = mgr_d.step(
+                _mk_packet(t, 9900 + k, flat_d if k % 2 == 0 else None),
+                _mk_odom(t, rx_o, ry_o, health=LegOdomHealth.DEGRADED, stance=2, conf=0.30),
+            )
+            assert (out.cmd.vx, out.cmd.vy, out.cmd.wz) == (0.0, 0.0, 0.0)
+            rep = mgr_d.report()
+            if rep["phase"] == "RECOVER":
+                saw_recover = True
+            if rep["phase"] == "HOLD":
+                break
+        rep_d = mgr_d.report()
+        assert saw_recover, f"Expected transient RECOVER before escalating: {rep_d}"
+        assert rep_d["phase"] == "HOLD" and rep_d["reason"] == "odom_degraded_timeout", (
+            f"Persistent DEGRADED hung in RECOVER instead of HOLD(odom_degraded_timeout): {rep_d}"
+        )
+        assert out.completed_stages == 1
+    finally:
+        mgr_d.close()
 
 
 def test_stage7_truth_isolation_bit_exact_simulation() -> None:

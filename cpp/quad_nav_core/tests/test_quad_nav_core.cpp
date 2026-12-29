@@ -2367,6 +2367,38 @@ void test_stage7_relay_and_anticrowd() {
                 check(br.open(q, 0.40, false), "Stage7 bypass path strictly clears static exclusion boxes");
             }
         }
+
+        // Runtime Route::parse() wiring: auto_plan_bypass replans when a mode: bypass box blocks observation_route
+        const std::string blocked_json = R"({
+            "frame":"bridge_entrance_x_forward_y_left",
+            "start":[-0.8,0,0],
+            "layout_error_m":0.06,
+            "bounds":[-3.5,-5.0,10.5,1.0],
+            "steps":[
+                {"id":"deck","type":"narrow_bridge","next":"weave","direction":1,
+                 "entry":[0,0,0],"exit":[3,0,0],"width":0.4,"height":0.1},
+                {"id":"weave","type":"l_piles_slalom","next":null,"direction":1,
+                 "entry":[6.35,-4.0,0],"exit":[9.50,-1.75,90],"pitch":0.9,"diameter":0.1,"height":0.1}
+            ],
+            "observation_route":[[3.69,0.0],[3.95,-1.54],[5.92,-1.93],[6.68,-2.46]],
+            "staging_distance_m":0.59,
+            "auto_plan_bypass":true,
+            "bypassed_stages":[{"type":"custom_bypass","reason":"gait_capability_gap","status":"BYPASSED"}],
+            "occupied":[
+                {"type":"high_wall","rect":[4.66,-0.4,4.74,0.4],"reason":"ACTION_JUMP"},
+                {"type":"custom_bypass","rect":[4.50,-2.10,5.30,-1.30],"reason":"gait_capability_gap"}
+            ],
+            "no_turn":[[-0.1,-0.3,3.04,0.3]],
+            "budget":{"timeout_s":180,"search_s":12,"scan_deg":225,"retries":2,"relocations":3}
+        })";
+        const rr::Route replanned = rr::Route::parse(blocked_json);
+        check(replanned.bypass_replanned, "Stage7 Route::parse auto-replans around blocking mode:bypass box");
+        check(replanned.bypassed_stages.size() == 1 && replanned.bypassed_stages[0].status == "BYPASSED",
+              "Stage7 Route::parse preserves BYPASSED metadata");
+        check(replanned.stations.size() >= 2, "Stage7 replanned bypass stations non-empty");
+        for (const auto& st_pt : replanned.stations) {
+            check(replanned.open(st_pt, 0.43, true), "Stage7 replanned bypass station clears exclusion boxes");
+        }
     }
 }
 
