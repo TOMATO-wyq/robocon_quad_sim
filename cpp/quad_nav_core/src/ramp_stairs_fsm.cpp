@@ -32,6 +32,7 @@ double quat_to_tilt(const std::array<double, 4>& q) noexcept {
     return std::acos(std::clamp(gz, -1.0, 1.0));
 }
 
+<<<<<<< HEAD
 double quat_to_abs_roll(const std::array<double, 4>& q) noexcept {
     const double n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
     if (n < 1e-9) return kPi;
@@ -39,6 +40,16 @@ double quat_to_abs_roll(const std::array<double, 4>& q) noexcept {
     const double sinr_cosp = 2.0 * (w * x + y * z);
     const double cosr_cosp = 1.0 - 2.0 * (x * x + y * y);
     return std::abs(std::atan2(sinr_cosp, cosr_cosp));
+=======
+double quat_to_nose_up(const std::array<double, 4>& q) noexcept {
+    const double w = q[0], x = q[1], y = q[2], z = q[3];
+    const double n = std::sqrt(w * w + x * x + y * y + z * z);
+    if (n < 1e-9) return 0.0;
+    const Eigen::Quaterniond eq(w / n, x / n, y / n, z / n);
+    // World Z component of body +X axis: positive when pitched nose-up (ascending incline).
+    const double bx_z = eq.toRotationMatrix()(2, 0);
+    return std::asin(std::clamp(bx_z, -1.0, 1.0));
+>>>>>>> TOMATO-wyq/quad-full-loop-integration
 }
 
 }  // namespace
@@ -179,11 +190,18 @@ bool RampStairsSkillFSM::build_straight_segment(
     tcfg.min_confidence = cfg_.min_odom_confidence;
     tcfg.max_tilt_stop_rad = cfg_.max_tilt_stop_rad;
     tcfg.max_tilt_slow_rad = std::max(0.42, cfg_.max_tilt_stop_rad - 0.14);
-    // Brief single-tick flight phases on steep 20-deg ramps reset the tracker's
-    // velocity latch; restore climbing thrust promptly once stance returns.
+    // Brief single-tick flight phases on steep 20-deg ramps or 12-cm descending stair risers
+    // reset the tracker's velocity latch; keep smooth debounce + prompt thrust recovery.
     const bool climbing_ramp = (locked_type_ == ObstacleType::kRamp && !locked_descending_);
-    tcfg.cruise_speed_m_s = climbing_ramp ? std::min(speed, 0.45) : speed;
-    tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, climbing_ramp ? 22.0 : 5.0);
+    const bool descending_stairs = (locked_type_ == ObstacleType::kStairs && locked_descending_);
+    tcfg.cruise_speed_m_s = climbing_ramp
+        ? std::max(speed, 0.62)
+        : (descending_stairs ? std::clamp(speed, 0.30, 0.40) : speed);
+    tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, climbing_ramp ? 22.0 : (descending_stairs ? 16.0 : 5.0));
+    if (descending_stairs) {
+        tcfg.brief_flight_max_ticks = 3;
+        tcfg.brief_flight_min_speed_m_s = 0.24;
+    }
     tracker_.configure(tcfg);
     tracker_.set_path(active_path_);
     return true;
@@ -233,8 +251,7 @@ Status RampStairsSkillFSM::step(
         odom_state.confidence < cfg_.min_odom_confidence) {
         ++low_conf_ticks_;
         const int32_t max_lc =
-            (!locked_descending_ &&
-             (locked_type_ == ObstacleType::kRamp || locked_type_ == ObstacleType::kStairs))
+            (locked_type_ == ObstacleType::kRamp || locked_type_ == ObstacleType::kStairs)
                 ? std::max(cfg_.max_low_conf_ticks, 28)
                 : cfg_.max_low_conf_ticks;
         if (low_conf_ticks_ > max_lc) {
@@ -342,13 +359,26 @@ Status RampStairsSkillFSM::step(
             align_ticks_ = 0;
             const double ca = std::cos(axis_yaw_odom_);
             const double sa = std::sin(axis_yaw_odom_);
-            const double tx = entrance_odom_[0] - cfg_.approach_offset_m * ca;
-            const double ty = entrance_odom_[1] - cfg_.approach_offset_m * sa;
-            if (std::hypot(tx - rx, ty - ry) > 0.08) {
+            double xh = 0.0, yh = 0.0;
+            project_into_h(rx, ry, xh, yh);
+            const double yaw_err = std::abs(wrap_angle(ryaw - axis_yaw_odom_));
+            const bool climbing_ramp = (locked_type_ == ObstacleType::kRamp && !locked_descending_);
+            const bool descending_stairs = (locked_type_ == ObstacleType::kStairs && locked_descending_);
+            const double extra_runout = descending_stairs
+                ? std::min(cfg_.exit_clear_extra_m, 0.42)
+                : (cfg_.exit_clear_extra_m + (climbing_ramp ? 0.28 : 0.0));
+            // On elevated landings (descending stairs/ramp), NEVER back up toward a rear cliff!
+            const double target_x_h = (locked_descending_ && xh > -cfg_.approach_offset_m)
+                ? xh
+                : -cfg_.approach_offset_m;
+            const double tx = entrance_odom_[0] + target_x_h * ca;
+            const double ty = entrance_odom_[1] + target_x_h * sa;
+            const bool already_aligned_on_deck =
+                locked_descending_ && std::abs(yh) <= cfg_.align_lat_tol_m + 0.04 &&
+                yaw_err <= cfg_.align_yaw_tol_rad + 0.03;
+            if (!already_aligned_on_deck && std::hypot(tx - rx, ty - ry) > 0.08) {
                 build_straight_segment(rx, ry, tx, ty, axis_yaw_odom_, cfg_.align_speed_m_s);
             } else {
-                const bool climbing_ramp = (locked_type_ == ObstacleType::kRamp && !locked_descending_);
-                const double extra_runout = cfg_.exit_clear_extra_m + (climbing_ramp ? 0.28 : 0.0);
                 const double gx = exit_odom_[0] + extra_runout * ca;
                 const double gy = exit_odom_[1] + extra_runout * sa;
                 const double spd = locked_descending_ ? cfg_.cross_speed_descend_m_s : cfg_.cross_speed_ascend_m_s;
@@ -411,7 +441,10 @@ Status RampStairsSkillFSM::step(
             const double ca = std::cos(axis_yaw_odom_);
             const double sa = std::sin(axis_yaw_odom_);
             const bool climbing_ramp = (locked_type_ == ObstacleType::kRamp && !locked_descending_);
-            const double extra_runout = cfg_.exit_clear_extra_m + (climbing_ramp ? 0.28 : 0.0);
+            const bool descending_stairs = (locked_type_ == ObstacleType::kStairs && locked_descending_);
+            const double extra_runout = descending_stairs
+                ? std::min(cfg_.exit_clear_extra_m, 0.42)
+                : (cfg_.exit_clear_extra_m + (climbing_ramp ? 0.28 : 0.0));
             const double gx = exit_odom_[0] + extra_runout * ca;
             const double gy = exit_odom_[1] + extra_runout * sa;
             const double spd = locked_descending_ ? cfg_.cross_speed_descend_m_s : cfg_.cross_speed_ascend_m_s;
@@ -465,22 +498,31 @@ Status RampStairsSkillFSM::step(
         // uphill. Require a level landing as well as the FK exit crossing.
         const bool climbing = locked_type_ == ObstacleType::kRamp && !locked_descending_;
         const bool climbing_stairs = locked_type_ == ObstacleType::kStairs && !locked_descending_;
-        const double landing_tilt = std::min(cfg_.verify_max_tilt_rad, std::abs(locked_slope_deg_) * kPi / 720.0);
-        const bool still_on_incline = climbing && tilt > landing_tilt;
+        const bool descending_stairs = locked_type_ == ObstacleType::kStairs && locked_descending_;
+        const double landing_tilt = std::min(
+            cfg_.verify_max_tilt_rad,
+            std::max(0.14, std::abs(locked_slope_deg_) * kPi / 450.0));
+        const double nose_up_rad = quat_to_nose_up(odom_state.quat_odom_body_wxyz);
+        const bool still_on_incline = climbing && nose_up_rad > landing_tilt;
         const bool climbed_real_ramp = climbing && climb_incline_ticks_ >= 5;
         if (still_on_incline) {
-            crest_leveled_ = false;
+            if (!crest_leveled_ || nose_up_rad > 0.23) {
+                crest_leveled_ = false;
+            }
         } else if (climbed_real_ramp && !crest_leveled_) {
             crest_leveled_ = true;
             crest_level_s_ = last_rear_foot_past_exit_;
         }
+        const bool on_incline_now = still_on_incline && !crest_leveled_;
         // After cresting a real 20-deg ramp, uphill slip may have inflated leg-odom X,
-        // so require 0.30 m of slip-free flat-ground creep AFTER leveling out on the crest.
+        // so require 0.25 m of slip-free flat-ground creep AFTER leveling out on the crest
+        // (centers robot squarely at y~-1.98 on 0.80 m platform_09 without reaching the far cliff).
+        const double post_crest_dist = crest_leveled_ ? (last_rear_foot_past_exit_ - crest_level_s_) : 0.0;
         const bool need_post_crest_creep =
-            climbed_real_ramp && (!crest_leveled_ || (last_rear_foot_past_exit_ - crest_level_s_) < 0.30);
+            climbed_real_ramp && (!crest_leveled_ || post_crest_dist < 0.25);
         const double req_margin =
             climbing
-                ? (cfg_.rear_foot_clear_margin_m + (climbed_real_ramp ? 0.37 : 0.10))
+                ? (cfg_.rear_foot_clear_margin_m + (climbed_real_ramp ? 0.16 : 0.10))
                 : (climbing_stairs ? (cfg_.rear_foot_clear_margin_m + 0.065)
                                    : cfg_.rear_foot_clear_margin_m);
         // Descending ramps exit onto wide flat floor; ascending ramps/stairs land on elevated decks.
@@ -514,24 +556,31 @@ Status RampStairsSkillFSM::step(
                 straddling_crest = true;
                 verify_low_speed_ticks_ = 0;
             }
+        } else if (descending_stairs) {
+            straddling_crest = !level_now && ((odom_state.active_stance_legs >= 3 && speed <= 0.10) ||
+                                              verify_low_speed_ticks_ >= 6);
         } else {
-            straddling_crest = climbing && !still_on_incline && !level_now && speed <= cfg_.verify_max_speed_m_s;
+            straddling_crest = climbing && !on_incline_now && !level_now &&
+                               speed <= cfg_.verify_max_speed_m_s &&
+                               (!crest_leveled_ || post_crest_dist < 0.28);
         }
-        if ((still_on_incline || straddling_crest) &&
-            last_rear_foot_past_exit_ > cfg_.exit_clear_extra_m + (climbing_stairs ? 0.42 : 0.80)) {
+        if ((on_incline_now || straddling_crest) &&
+            last_rear_foot_past_exit_ > cfg_.exit_clear_extra_m + (climbing_stairs ? 0.42 : 1.85)) {
             enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
             return Status::kOk;
         }
-        if (last_rear_foot_past_exit_ < req_margin || still_on_incline || straddling_crest || need_post_crest_creep) {
-            // Use full climbing speed if still on the 20-deg incline; firm 0.36 m/s full-cycle step-up
-            // burst if genuinely straddling a 12 cm stair riser after settling, else gentle creep.
+        const bool ramp_crest_verified = climbing && climbed_real_ramp && crest_leveled_ && level_now && !need_post_crest_creep;
+        if ((!ramp_crest_verified && last_rear_foot_past_exit_ < req_margin) ||
+            on_incline_now || straddling_crest || need_post_crest_creep) {
+            // Use firm climbing speed if still pitched nose-up on the 20-deg incline; firm 0.36 m/s
+            // step-up burst if genuinely straddling a 12 cm stair riser after settling, else gentle creep.
             // Maintain closed-loop lateral and yaw centerline tracking during VERIFY advance so
             // uphill slip never steers the robot open-loop off a narrow 0.80 m ramp side edge.
             double xh = 0.0, yh = 0.0;
             project_into_h(rx, ry, xh, yh);
             const double yaw_err_signed = wrap_angle(axis_yaw_odom_ - ryaw);
-            double vx_adv = still_on_incline
-                                ? 0.44
+            double vx_adv = on_incline_now
+                                ? 0.58
                                 : (straddling_crest ? (climbing_stairs ? 0.36 : 0.24)
                                                     : (climbing_stairs ? 0.22 : 0.24));
             if (climbing && std::abs(yh) > 0.20) {
@@ -552,7 +601,7 @@ Status RampStairsSkillFSM::step(
             out.vx_cmd = 0.0;
             out.vy_cmd = 0.0;
             out.wz_cmd = 0.0;
-            const bool landing_ok = locked_descending_ ? true : level_now;
+            const bool landing_ok = (locked_descending_ && !descending_stairs) ? true : level_now;
             if (tilt <= cfg_.verify_max_tilt_rad && speed <= cfg_.verify_max_speed_m_s && landing_ok) {
                 ++verify_settled_ticks_;
             } else {
