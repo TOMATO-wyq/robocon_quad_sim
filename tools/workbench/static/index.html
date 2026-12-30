@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ROBOCON XZ2 仿真调参工作台</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="appShell" class="app-shell">
+    <!-- 行 1：48px 固定顶栏（六组固定预算，零横向滚动） -->
+    <header id="topbar" class="topbar" role="banner">
+      <!-- 组 1：链路与仿真运行状态 (144px / 紧凑 96px) -->
+      <div class="tb-group tb-run">
+        <button id="btnRunStatus" type="button" class="tb-status-btn" title="查看仿真时钟、RTF 与连接详情" aria-label="运行状态详情" aria-haspopup="dialog" aria-expanded="false">
+          <span class="run-line1">
+            <span id="connDot" class="status-dot dot-offline" aria-hidden="true"></span>
+            <span id="connLabel" class="run-conn">离线</span>
+            <span id="runStateLabel" class="run-state">已暂停</span>
+          </span>
+          <span class="run-line2 tabular">
+            <span id="simTimeVal">t=0.00s</span>
+            <span id="rtfVal">1.00×</span>
+          </span>
+        </button>
+      </div>
+
+      <!-- 组 2：模式互斥切换 (248px / 紧凑 160px) -->
+      <div class="tb-group tb-mode">
+        <div id="modeSegDesktop" class="mode-seg" role="group" aria-label="控制模式">
+          <button id="btnModeManual" type="button" class="seg-item active" data-mode="manual" title="切换手动遥控">手动</button>
+          <button id="btnModeSkill" type="button" class="seg-item seg-skill" aria-haspopup="menu" aria-expanded="false" title="选择单关自主技能">
+            <span id="skillBtnLabel" class="ellipsis">单关</span><span class="caret" aria-hidden="true">▾</span>
+          </button>
+          <button id="btnModeCourse" type="button" class="seg-item" data-mode="full_course" title="切换全赛道顺序串跑">全赛道</button>
+        </div>
+        <button id="btnModeCompact" type="button" class="tb-btn mode-compact-btn" aria-haspopup="menu" aria-expanded="false" title="切换控制模式">
+          <span id="modeCompactLabel" class="ellipsis">手动</span><span class="caret" aria-hidden="true">▾</span>
+        </button>
+      </div>
+
+      <!-- 组 3：FSM 固定状态槽 (144px / 紧凑 112px) -->
+      <div class="tb-group tb-fsm">
+        <button id="btnFsmStatus" type="button" class="fsm-slot" title="查看 FSM 与任务阶段详情" aria-label="FSM 与任务详情" aria-haspopup="dialog" aria-expanded="false">
+          <span id="fsmDot" class="status-dot dot-neutral" aria-hidden="true"></span>
+          <span id="fsmBadge" class="ellipsis">手控 MANUAL</span>
+        </button>
+      </div>
+
+      <!-- 组 4：顶栏常驻 32px 告警槽（零增删节点、零换行、零整页位移） -->
+      <div class="tb-group tb-alert">
+        <button id="alertBanner" type="button" class="alert-slot level-ok" aria-haspopup="dialog" aria-expanded="false" title="点击查看告警、HOLD 原因与故障注入详情">
+          <span id="alertDot" class="status-dot dot-ok" aria-hidden="true"></span>
+          <span id="alertSummary" class="alert-summary">正常</span>
+          <span id="alertInjectBadge" class="alert-chip chip-inject is-empty" aria-hidden="true"></span>
+          <span id="alertCountBadge" class="alert-chip chip-count is-empty" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <!-- 组 5：播放与录制组 (332px / 紧凑 244px) -->
+      <div class="tb-group tb-playback" role="group" aria-label="仿真播放控制">
+        <button id="btnPlayPause" type="button" class="tb-btn btn-play" title="播放或暂停仿真 (P)" aria-label="播放或暂停">
+          <span id="playIcon" class="btn-ico" aria-hidden="true">▶</span><span id="playText" class="btn-lbl">播放</span>
+        </button>
+        <button id="btnStep" type="button" class="tb-btn btn-step" title="单步推进 +20 ms" aria-label="单步推进 20 毫秒">+20ms</button>
+        <button id="btnSpeedMenu" type="button" class="tb-btn btn-speed tabular" aria-haspopup="menu" aria-expanded="false" title="切换仿真倍速" aria-label="仿真倍速">
+          <span id="speedVal">1×</span><span class="caret" aria-hidden="true">▾</span>
+        </button>
+        <button id="btnReset" type="button" class="tb-btn btn-reset" title="在当前起点重置仿真" aria-label="重置仿真">
+          <span class="btn-ico" aria-hidden="true">↺</span><span class="btn-lbl">重置</span>
+        </button>
+        <button id="btnRecord" type="button" class="tb-btn btn-record" title="录制或停止 MP4 视频" aria-label="录制视频">
+          <span id="recDot" class="rec-dot" aria-hidden="true"></span><span id="recText" class="rec-text tabular">录制</span>
+        </button>
+      </div>
+
+      <!-- 组 6：TP / 布局 / 工具 (184px / 紧凑 144px) -->
+      <div class="tb-group tb-right-actions">
+        <button id="btnTp" type="button" class="tb-btn btn-tp" aria-haspopup="dialog" aria-expanded="false" title="传送到标定点位 (TP)">
+          <span>TP</span>
+          <span id="tpOptInd" class="tp-opt-ind" aria-hidden="true"></span>
+          <span class="caret" aria-hidden="true">▾</span>
+        </button>
+        <button id="btnLayout" type="button" class="tb-btn btn-layout" aria-haspopup="menu" aria-expanded="false" title="切换双画布比例">布局</button>
+        <button id="btnTools" type="button" class="tb-btn btn-tools" aria-expanded="false" aria-controls="toolsDrawer" title="展开或收起右侧工具抽屉">工具</button>
+      </div>
+    </header>
+
+    <!-- 行 2：主工作区（左大相机 + 8px 分隔条 + 右大 2D 地图 + 默认关闭的 340px 工具抽屉） -->
+    <main id="mainArea" class="main-area" role="main">
+      <div id="dualStage" class="dual-stage">
+        <!-- 左画布：实时相机区 -->
+        <section id="paneCamera" class="canvas-pane pane-camera" aria-label="实时相机画面">
+          <div id="videoStage" class="video-stage mode-single">
+            <div id="slotPrimary" class="video-slot slot-primary">
+              <img id="imgPrimary" class="video-img" alt="主视角实时相机画面" />
+              <div id="primaryStatusOverlay" class="cam-status-overlay is-hidden" aria-live="off">等待图像</div>
+            </div>
+            <div id="slotSecondary" class="video-slot slot-secondary is-hidden" data-corner="br">
+              <div id="pipHeader" class="pip-header" title="拖动可停靠四角">
+                <select id="selViewSecondary" class="pip-select" aria-label="选择副视角">
+                  <option value="third_person">跟随</option>
+                  <option value="top_down">俯视</option>
+                  <option value="foot_closeup">足部</option>
+                  <option value="d435i_rgb">RGB</option>
+                  <option value="d435i_depth" selected>深度</option>
+                </select>
+                <button id="btnSwapViews" type="button" class="pip-swap-btn" title="交换主副视角" aria-label="交换主副视角">⇄</button>
+              </div>
+              <img id="imgSecondary" class="video-img" alt="副视角实时相机画面" />
+              <div id="secondaryStatusOverlay" class="cam-status-overlay is-hidden" aria-live="off">等待图像</div>
+            </div>
+          </div>
+
+          <!-- 左上悬浮：5 视角切换胶囊（窄栏自动切下拉） -->
+          <div id="camTopLeft" class="pane-corner corner-tl">
+            <div id="camViewPills" class="pill-group" role="group" aria-label="相机视角选择">
+              <button type="button" class="pill-btn active" data-view="third_person" title="第三人称斜侧跟随">跟随</button>
+              <button type="button" class="pill-btn" data-view="top_down" title="上帝俯视视角">俯视</button>
+              <button type="button" class="pill-btn" data-view="foot_closeup" title="足部与后弯小腿特写">足部</button>
+              <button type="button" class="pill-btn" data-view="d435i_rgb" title="D435i 第一视角 RGB">RGB</button>
+              <button type="button" class="pill-btn" data-view="d435i_depth" title="D435i 伪彩深度（含 NaN/量程外标注）">深度</button>
+            </div>
+            <select id="selViewPrimaryCompact" class="compact-view-select" aria-label="选择主视角">
+              <option value="third_person" selected>跟随</option>
+              <option value="top_down">俯视</option>
+              <option value="foot_closeup">足部</option>
+              <option value="d435i_rgb">RGB</option>
+              <option value="d435i_depth">深度</option>
+            </select>
+          </div>
+
+          <!-- 右上悬浮：视觉 Debug 总开关 + 单画面 / 画中画 / 双视角 -->
+          <div class="pane-corner corner-tr">
+            <button id="btnVisionDebug" type="button" class="pill-single active" aria-pressed="true" title="一键开关视觉感知 Debug 叠加层（语义着色 / 几何投影 / 2D点云 / 诊断HUD）">
+              <span class="vdbg-dot" aria-hidden="true"></span><span>视觉Debug</span>
+            </button>
+            <button id="btnVideoLayout" type="button" class="pill-single" aria-haspopup="menu" aria-expanded="false" title="切换视频区画面组合（不影响左右分栏）">
+              <span id="videoLayoutLabel">单画面</span><span class="caret" aria-hidden="true">▾</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- 中央 8px 分隔条（中心线 1px，支持拖拽、双击复原 58:42、键盘左右键 2% 微调） -->
+        <div id="splitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="调节相机与地图分栏比例（双击恢复默认）" tabindex="0">
+          <div class="splitter-line"></div>
+        </div>
+
+        <!-- 右画布：2D 实时态势地图 -->
+        <section id="paneMap" class="canvas-pane pane-map" aria-label="2D 实时态势地图">
+          <canvas id="arenaCanvas" class="arena-canvas"></canvas>
+
+          <!-- 左上悬浮：跟随 / 聚焦 / 全景 -->
+          <div class="pane-corner corner-tl">
+            <div class="pill-group" role="group" aria-label="地图视图模式">
+              <button id="btnFollowDog" type="button" class="pill-btn active" title="实时跟随机器狗 (175 px/m)">跟随</button>
+              <button id="btnFocusDog" type="button" class="pill-btn" title="立即居中放大机器狗周围">聚焦</button>
+              <button id="btnFitArena" type="button" class="pill-btn" title="完整呈现 14×6m 赛场不裁边">全景</button>
+            </div>
+          </div>
+
+          <!-- 右上悬浮：- / + / 图层 -->
+          <div class="pane-corner corner-tr">
+            <div class="pill-group" role="group" aria-label="地图缩放与图层">
+              <button id="btnZoomOut" type="button" class="pill-btn pill-icon" title="缩小地图" aria-label="缩小地图">−</button>
+              <button id="btnZoomIn" type="button" class="pill-btn pill-icon" title="放大地图" aria-label="放大地图">+</button>
+              <button id="btnLayers" type="button" class="pill-btn" aria-haspopup="dialog" aria-expanded="false" title="图层开关与完整图例">图层</button>
+            </div>
+          </div>
+
+          <!-- 左下悬浮：精简语义图例（线型 + 文字双重编码） -->
+          <div class="pane-corner corner-bl map-legend" aria-hidden="true">
+            <span class="leg-item"><i class="leg-line leg-gt"></i>实线 真值</span>
+            <span class="leg-item"><i class="leg-line leg-odom"></i>虚线 odom</span>
+            <span class="leg-item"><i class="leg-line leg-plan"></i>点线 规划</span>
+            <span class="leg-item"><i class="leg-wedge"></i>扇形 视野</span>
+          </div>
+
+          <!-- 右下悬浮：当前相关净空与鼠标坐标 -->
+          <div class="pane-corner corner-br map-corner-hud">
+            <span id="cursorCoord" class="corner-coord tabular"></span>
+            <span id="mapRelevantClear" class="corner-clear tabular">平地</span>
+          </div>
+        </section>
+      </div>
+
+      <!-- 右侧可收起 340px 工具抽屉（默认关闭，不因模式/HOLD/故障自动打开） -->
+      <aside id="toolsDrawer" class="tools-drawer is-closed" aria-label="工作台工具抽屉" aria-hidden="true">
+        <div class="drawer-tabs" role="tablist" aria-label="工具标签页">
+          <button id="tabBtnTuning" type="button" class="drawer-tab active" role="tab" aria-selected="true" aria-controls="tabTuning" data-tab="tuning">调参</button>
+          <button id="tabBtnMission" type="button" class="drawer-tab" role="tab" aria-selected="false" aria-controls="tabMission" data-tab="mission">任务与手控</button>
+          <button id="tabBtnDiag" type="button" class="drawer-tab" role="tab" aria-selected="false" aria-controls="tabDiag" data-tab="diag">波形与诊断</button>
+          <button id="btnCloseDrawer" type="button" class="drawer-close" title="收起工具抽屉 (Esc)" aria-label="收起工具抽屉">×</button>
+        </div>
+
+        <!-- 标签 1：调参 -->
+        <div id="tabTuning" class="drawer-pane active" role="tabpanel" aria-labelledby="tabBtnTuning">
+          <div class="drawer-scroll" id="scrollTuning">
+            <div class="section-head">
+              <span>速度档位</span>
+              <span id="paramPresetBadge" class="inline-tag">standard</span>
+            </div>
+            <div class="preset-seg" id="speedPresetBtns" role="group" aria-label="速度档位预设">
+              <button type="button" class="preset-btn" data-preset="conservative">保守</button>
+              <button type="button" class="preset-btn active" data-preset="standard">标准</button>
+              <button type="button" class="preset-btn" data-preset="racing">竞速</button>
+            </div>
+
+            <div class="sliders-wrap" id="slidersBox">
+              <div class="param-group-title">速度上限</div>
+              <div class="slider-item">
+                <div class="slider-row-top">
+                  <label for="sl_vx_max">前进上限 <span class="param-key">vx_max</span></label>
+                  <span id="val_vx_max" class="slider-val tabular">0.55 m/s</span>
+                </div>
+                <input type="range" id="sl_vx_max" data-key="vx_max" min="0.15" max="0.85" step="0.01" value="0.55" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-row-top">
+                  <label for="sl_vy_max">横移上限 <span class="param-key">vy_max</span></label>
+                  <span id="val_vy_max" class="slider-val tabular">0.30 m/s</span>
+                </div>
+                <input type="range" id="sl_vy_max" data-key="vy_max" min="0.10" max="0.50" step="0.01" value="0.30" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-row-top">
+                  <label for="sl_wz_max">转向上限 <span class="param-key">wz_max</span></label>
+                  <span id="val_wz_max" class="slider-val tabular">0.55 rad/s</span>
+                </div>
+                <input type="range" id="sl_wz_max" data-key="wz_max" min="0.20" max="1.20" step="0.05" value="0.55" />
+              </div>
+
+              <div class="param-group-title">支撑</div>
+              <div class="slider-item">
+                <div class="slider-row-top">
+                  <label for="sl_brief_flight_max_ticks">短腾空去抖 <span class="param-key">brief_flight_max_ticks</span></label>
+                  <span id="val_brief_flight_max_ticks" class="slider-val tabular">0 拍</span>
+                </div>
+                <input type="range" id="sl_brief_flight_max_ticks" data-key="brief_flight_max_ticks" min="0" max="3" step="1" value="0" />
+                <div class="slider-note">0 拍为阶段 3 默认零支撑当拍停机；1–3 拍容忍 20–60 ms 短腾空</div>
+              </div>
+
+              <div class="param-group-title">分关</div>
+              <div class="slider-item">
+                <div class="slider-row-top">
+                  <label for="sl_bridge_cross_speed">独木桥巡航 <span class="param-key">bridge_cross_speed</span></label>
+                  <span id="val_bridge_cross_speed" class="slider-val tabular">0.66 m/s</span>
+                </div>
+                <input type="range" id="sl_bridge_cross_speed" data-key="bridge_cross_speed" min="0.20" max="0.80" step="0.02" value="0.66" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-row-top">
+                  <label for="sl_slalom_cruise_speed">绕桩巡航 <span class="param-key">slalom_cruise_speed</span></label>
+                  <span id="val_slalom_cruise_speed" class="slider-val tabular">0.46 m/s</span>
+                </div>
+                <input type="range" id="sl_slalom_cruise_speed" data-key="slalom_cruise_speed" min="0.20" max="0.70" step="0.02" value="0.46" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-row-top">
+                  <label for="sl_slalom_lateral_offset">绕桩摆幅 <span class="param-key">slalom_lateral_offset</span></label>
+                  <span id="val_slalom_lateral_offset" class="slider-val tabular">0.38 m</span>
+                </div>
+                <input type="range" id="sl_slalom_lateral_offset" data-key="slalom_lateral_offset" min="0.24" max="0.55" step="0.01" value="0.38" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-row-top">
+                  <label for="sl_slalom_heading_max_dev_deg">绕桩最大偏航 <span class="param-key">heading_max_dev</span></label>
+                  <span id="val_slalom_heading_max_dev_deg" class="slider-val tabular">35.0°</span>
+                </div>
+                <input type="range" id="sl_slalom_heading_max_dev_deg" data-key="slalom_heading_max_dev_deg" min="10" max="60" step="1" value="35" />
+              </div>
+              <div class="slider-item">
+                <div class="slider-row-top">
+                  <label for="sl_ramp_descend_speed">斜坡/楼梯/砖木坑 <span class="param-key">terrain_speed</span></label>
+                  <span id="val_ramp_descend_speed" class="slider-val tabular">0.36 m/s</span>
+                </div>
+                <input type="range" id="sl_ramp_descend_speed" data-key="ramp_descend_speed" min="0.15" max="0.60" step="0.01" value="0.36" />
+              </div>
+            </div>
+          </div>
+
+          <!-- 固定 48px 吸底操作栏 -->
+          <div class="drawer-footer">
+            <button id="btnExportYaml" type="button" class="ui-btn ui-btn-accent">导出 YAML</button>
+            <a id="lnkDownloadYaml" href="/api/params/yaml" download="robocon_workbench_params.yaml" class="ui-btn">下载</a>
+            <button id="btnResetParams" type="button" class="ui-btn">恢复默认</button>
+          </div>
+        </div>
+
+        <!-- 标签 2：任务与手控 -->
+        <div id="tabMission" class="drawer-pane" role="tabpanel" aria-labelledby="tabBtnMission">
+          <div class="drawer-scroll" id="scrollMission">
+            <div class="section-head">
+              <span>单关自主技能</span>
+              <span id="missionStateTag" class="inline-tag">MANUAL</span>
+            </div>
+            <div class="skill-grid" id="drawerSkillBtns">
+              <button type="button" class="ui-btn" data-mode="skill_bridge">独木桥</button>
+              <button type="button" class="ui-btn" data-mode="skill_slalom">L 形绕桩</button>
+              <button type="button" class="ui-btn" data-mode="skill_stairs">上楼梯</button>
+              <button type="button" class="ui-btn" data-mode="skill_ramp">下斜坡</button>
+              <button type="button" class="ui-btn" data-mode="skill_rough_pit">砖木坑</button>
+              <button type="button" class="ui-btn" data-mode="full_course">全赛道串跑</button>
+            </div>
+
+            <div class="section-head mt-12">
+              <span>全赛道关卡编排</span>
+              <span id="courseProgressText" class="muted-text tabular">0/6</span>
+            </div>
+            <div id="courseList" class="course-list"></div>
+
+            <div id="manualCard" class="manual-card mt-12">
+              <div class="section-head">
+                <span>手动遥控</span>
+                <button id="btnEnterManual" type="button" class="ui-btn ui-btn-sm">切到手动</button>
+              </div>
+              <div class="joystick-row">
+                <div id="virtualJoystick" class="joystick-pad" role="application" aria-label="平面速度虚拟摇杆（拖动控制前进与横移，松开归零）" tabindex="0">
+                  <div class="joy-cross-h"></div>
+                  <div class="joy-cross-v"></div>
+                  <span class="joy-lbl joy-n">前</span>
+                  <span class="joy-lbl joy-s">后</span>
+                  <span class="joy-lbl joy-w">左</span>
+                  <span class="joy-lbl joy-e">右</span>
+                  <div id="joyKnob" class="joy-knob"></div>
+                </div>
+                <div class="joy-side-btns">
+                  <button type="button" class="ui-btn tp-key" data-teleop="q" title="左转 (Q)">↺ 左转</button>
+                  <button type="button" class="ui-btn tp-key" data-teleop="e" title="右转 (E)">↻ 右转</button>
+                  <button type="button" class="ui-btn ui-btn-danger tp-key" data-teleop="stop" title="立即归零 (Space)">■ 停止</button>
+                </div>
+              </div>
+
+              <div class="teleop-pad mt-8" aria-label="按住移动松开停止方向键区">
+                <button type="button" class="ui-btn tp-key" data-teleop="q">Q ↺</button>
+                <button type="button" class="ui-btn tp-key" data-teleop="w">W ↑</button>
+                <button type="button" class="ui-btn tp-key" data-teleop="e">E ↻</button>
+                <button type="button" class="ui-btn tp-key" data-teleop="a">A ←</button>
+                <button type="button" class="ui-btn ui-btn-danger tp-key" data-teleop="stop">■ 停</button>
+                <button type="button" class="ui-btn tp-key" data-teleop="d">D →</button>
+                <div></div>
+                <button type="button" class="ui-btn tp-key" data-teleop="s">S ↓</button>
+                <div></div>
+              </div>
+
+              <div id="teleopCmdVal" class="teleop-readout tabular">指令 vx 0.00 · vy 0.00 · wz 0.00</div>
+              <div id="teleopHint" class="helper-note">按住方向键走、松开归零；非手动时按 WASD / Q、E 会接管为手动；Space 归零，P 播放/暂停。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 标签 3：波形与诊断 -->
+        <div id="tabDiag" class="drawer-pane" role="tabpanel" aria-labelledby="tabBtnDiag">
+          <div class="drawer-scroll" id="scrollDiag">
+            <div class="section-head">
+              <span>实时波形（最近 10 s）</span>
+              <button id="btnJumpAlertDetail" type="button" class="ui-btn ui-btn-sm">告警详情</button>
+            </div>
+            <div class="wave-stack">
+              <div class="wave-box">
+                <div class="wave-meta">
+                  <span>速度跟踪 (m/s, −0.4~0.9)</span>
+                  <span class="wave-keys"><i class="wk-cyan"></i>指令 <i class="wk-green"></i>实测</span>
+                </div>
+                <canvas id="waveVel" class="wave-canvas"></canvas>
+              </div>
+              <div class="wave-box">
+                <div class="wave-meta">
+                  <span>机身姿态角 (°, −25~25)</span>
+                  <span class="wave-keys"><i class="wk-amber"></i>俯仰 <i class="wk-purple"></i>横滚</span>
+                </div>
+                <canvas id="waveRpy" class="wave-canvas"></canvas>
+              </div>
+              <div class="wave-box">
+                <div class="wave-meta">
+                  <span>里程计健康与漂移 (0~1 / 4腿 / 50cm)</span>
+                  <span class="wave-keys"><i class="wk-cyan"></i>置信 <i class="wk-green"></i>腿/4 <i class="wk-rose"></i>漂移/50</span>
+                </div>
+                <canvas id="waveOdom" class="wave-canvas"></canvas>
+              </div>
+            </div>
+
+            <!-- 视觉感知 Debug 子开关与实时指标 -->
+            <details id="visionDbgDetails" class="diag-collapse mt-12" open>
+              <summary class="diag-summary">
+                <span>视觉感知 Debug</span>
+                <span id="visionDbgStatusTag" class="inline-tag">IDLE</span>
+              </summary>
+              <div class="diag-body">
+                <label class="chk-item">
+                  <input type="checkbox" id="chkVdbgEnabled" checked />
+                  <span>开启视觉 Debug 总叠加（真实深度图与 C++ 检测器）</span>
+                </label>
+                <div class="vdbg-subgrid mt-8">
+                  <label class="chk-item"><input type="checkbox" id="chkVdbgSemantic" checked /><span>语义着色</span></label>
+                  <label class="chk-item"><input type="checkbox" id="chkVdbgGeometry" checked /><span>几何投影</span></label>
+                  <label class="chk-item"><input type="checkbox" id="chkVdbgMapPoints" checked /><span>2D 点云/检测</span></label>
+                  <label class="chk-item"><input type="checkbox" id="chkVdbgHud" checked /><span>诊断 HUD</span></label>
+                </div>
+                <div id="visionDbgMetrics" class="vdbg-metrics tabular mt-8">等待深度帧...</div>
+              </div>
+            </details>
+
+            <!-- 故障注入折叠区 -->
+            <details id="faultDetails" class="diag-collapse mt-12" open>
+              <summary class="diag-summary">
+                <span>故障注入</span>
+                <span id="faultSummaryCount" class="inline-tag">无注入</span>
+              </summary>
+              <div class="diag-body">
+                <div class="fault-grid">
+                  <button id="btnNan1s" type="button" class="ui-btn ui-btn-warn">全 NaN 深度 1 s</button>
+                  <button id="btnNanToggle" type="button" class="ui-btn">持续 NaN：关</button>
+                  <button id="btnDrop1s" type="button" class="ui-btn ui-btn-warn">相机丢帧 1 s</button>
+                  <button id="btnDropToggle" type="button" class="ui-btn">持续丢帧：关</button>
+                </div>
+                <div class="odom-inject-grid mt-8">
+                  <label>Δx (m)<input id="inOdomDx" type="number" step="0.05" value="0.12" /></label>
+                  <label>Δy (m)<input id="inOdomDy" type="number" step="0.05" value="-0.08" /></label>
+                  <label>Δyaw (°)<input id="inOdomDyaw" type="number" step="2" value="8" /></label>
+                  <button id="btnInjectOdom" type="button" class="ui-btn ui-btn-danger">叠加偏移</button>
+                </div>
+                <div class="fault-foot mt-8">
+                  <span id="faultStatusLine" class="fault-status-text tabular">当前无注入故障</span>
+                  <button id="btnClearFaults" type="button" class="ui-btn ui-btn-sm">清除全部</button>
+                </div>
+              </div>
+            </details>
+
+            <!-- 可选 RViz2 联动 -->
+            <details id="rvizDetails" class="diag-collapse mt-12">
+              <summary class="diag-summary">
+                <span>RViz2 联动（默认关闭）</span>
+                <span id="rvizStateTag" class="inline-tag">未启动</span>
+              </summary>
+              <div class="diag-body">
+                <div id="rvizStatusBox" class="helper-note">检测中...</div>
+                <div class="code-label mt-8">预配 RViz2 启动命令</div>
+                <pre id="rvizCmd1" class="code-box"></pre>
+                <div class="code-label mt-8">可选 ROS 2 节点栈命令</div>
+                <pre id="rvizCmd2" class="code-box"></pre>
+                <div class="rviz-actions mt-8">
+                  <button id="btnRvizLaunch" type="button" class="ui-btn ui-btn-accent">启动 RViz2</button>
+                  <button id="btnRvizStop" type="button" class="ui-btn ui-btn-danger">关闭</button>
+                  <button id="btnCopyRvizCmd" type="button" class="ui-btn">复制命令</button>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- 行 3：36px 固定底栏（6 列固定宽度比例 + tabular-nums，防横向抖动） -->
+    <footer id="bottomBar" class="bottombar" role="contentinfo" aria-label="实时遥测读数">
+      <button type="button" class="bbar-cell" data-detail="vel" title="点击查看完整三轴速度详情">
+        <span class="bbar-lbl">vx 指令/实测</span>
+        <span class="bbar-val tabular">
+          <span id="bbVxCmd" class="num-5">0.00</span><span class="sep">/</span><span id="bbVxAct" class="num-5">0.00</span><span class="unit">m/s</span>
+        </span>
+      </button>
+      <button type="button" class="bbar-cell" data-detail="rpy" title="点击查看完整姿态与偏航详情">
+        <span class="bbar-lbl">俯仰/横滚</span>
+        <span class="bbar-val tabular">
+          <span id="bbPitch" class="num-5">0.0</span><span class="sep">/</span><span id="bbRoll" class="num-5">0.0</span><span class="unit">°</span>
+        </span>
+      </button>
+      <button type="button" class="bbar-cell" data-detail="conf" title="点击查看 leg_odom 健康度与 ZUPT">
+        <span class="bbar-lbl">置信</span>
+        <span class="bbar-val tabular">
+          <span id="bbConf" class="num-4">1.00</span>
+        </span>
+      </button>
+      <button type="button" class="bbar-cell" data-detail="stance" title="点击查看 FL/FR/RR/RL 四足支撑概率">
+        <span class="bbar-lbl">支撑</span>
+        <span class="bbar-val tabular">
+          <span id="bbStance" class="num-3">4/4</span>
+        </span>
+      </button>
+      <button type="button" class="bbar-cell" data-detail="drift" title="点击查看 2D/3D 与偏航漂移详情">
+        <span class="bbar-lbl">漂移</span>
+        <span class="bbar-val tabular">
+          <span id="bbDrift2" class="num-4">0.0</span><span class="sep">/</span><span id="bbDrift3" class="num-4">0.0</span><span class="unit">cm</span>
+        </span>
+      </button>
+      <button type="button" class="bbar-cell" data-detail="clear" title="点击查看最近柱与高台/桥边表面净空详情">
+        <span class="bbar-lbl">柱/边</span>
+        <span class="bbar-val tabular">
+          <span id="bbPole" class="num-clear">—</span><span class="sep">/</span><span id="bbCliff" class="num-clear">平地</span>
+        </span>
+      </button>
+    </footer>
+  </div>
+
+  <!-- 屏幕阅读器状态变化播报（仅状态切换触发） -->
+  <div id="srAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- 独立浮层：Toast（固定离底 48px，最多一条，不参与文档流） -->
+  <div id="toast" class="toast is-hidden" role="status" aria-live="polite">
+    <div class="toast-main">
+      <span id="toastText" class="toast-text"></span>
+      <div id="toastActions" class="toast-actions"></div>
+    </div>
+    <div id="toastDetail" class="toast-detail is-hidden"></div>
+  </div>
+
+  <!-- 独立浮层：紧凑 TP 下拉浮层 (416px 宽，靠右锚定 TP 按钮下方) -->
+  <div id="tpPopover" class="popover tp-popover is-hidden" role="dialog" aria-label="传送到点位">
+    <div class="tp-pop-head">
+      <div class="tp-pop-title-row">
+        <span class="pop-title">TP 到点位</span>
+        <span class="tp-cur-origin">当前起点 <b id="tpCurrentLabel">启动区 1</b></span>
+      </div>
+      <input id="tpSearch" type="search" class="tp-search" placeholder="搜索障碍、方向、点位 ID..." autocomplete="off" />
+      <div class="tp-switches">
+        <label class="chk-item"><input type="checkbox" id="chkRandomPerturb" /><span>随机扰动 ±10 cm / ±10°</span></label>
+        <label class="chk-item"><input type="checkbox" id="chkAutoMode" /><span>自动切单关</span></label>
+      </div>
+      <div id="tpErrorBox" class="tp-error is-hidden">
+        <span id="tpErrorText"></span>
+        <button id="btnTpRetry" type="button" class="ui-btn ui-btn-sm">重试</button>
+      </div>
+    </div>
+    <div id="tpResults" class="tp-results" role="listbox" aria-label="点位列表"></div>
+    <div id="tpHoverInfo" class="tp-hover-info tabular">悬停或用 ↑↓ 选择点位，Enter 或单击执行</div>
+  </div>
+
+  <!-- 独立浮层：告警与诊断详情 -->
+  <div id="alertPopover" class="popover detail-popover is-hidden" role="dialog" aria-label="告警与诊断详情">
+    <div class="pop-head">
+      <span class="pop-title">告警与系统状态</span>
+      <button type="button" class="pop-close" data-close-pop="alertPopover" aria-label="关闭">×</button>
+    </div>
+    <div id="alertDetailBody" class="pop-body"></div>
+    <div class="pop-foot">
+      <button id="btnAlertOpenDiag" type="button" class="ui-btn ui-btn-sm">打开诊断面板</button>
+      <button id="btnAlertClearFaults" type="button" class="ui-btn ui-btn-sm">清除故障注入</button>
+    </div>
+  </div>
+
+  <!-- 独立浮层：单关技能菜单 -->
+  <div id="skillPopover" class="popover menu-popover is-hidden" role="menu" aria-label="选择单关自主技能">
+    <button type="button" class="menu-item" role="menuitem" data-mode="skill_bridge">独木桥 <span class="menu-sub">skill_bridge</span></button>
+    <button type="button" class="menu-item" role="menuitem" data-mode="skill_slalom">L 形绕桩 <span class="menu-sub">skill_slalom</span></button>
+    <button type="button" class="menu-item" role="menuitem" data-mode="skill_stairs">上楼梯 <span class="menu-sub">skill_stairs</span></button>
+    <button type="button" class="menu-item" role="menuitem" data-mode="skill_ramp">下斜坡 <span class="menu-sub">skill_ramp</span></button>
+    <button type="button" class="menu-item" role="menuitem" data-mode="skill_rough_pit">砖木坑 <span class="menu-sub">skill_rough_pit</span></button>
+  </div>
+
+  <!-- 独立浮层：紧凑模式菜单 (960-1279px) -->
+  <div id="compactModePopover" class="popover menu-popover is-hidden" role="menu" aria-label="选择控制模式">
+    <button type="button" class="menu-item" role="menuitem" data-mode="manual">手动遥控</button>
+    <div class="menu-sep"></div>
+    <button type="button" class="menu-item" role="menuitem" data-mode="skill_bridge">单关 · 独木桥</button>
+    <button type="button" class="menu-item" role="menuitem" data-mode="skill_slalom">单关 · L 形绕桩</button>
+    <button type="button" class="menu-item" role="menuitem" data-mode="skill_stairs">单关 · 上楼梯</button>
+    <button type="button" class="menu-item" role="menuitem" data-mode="skill_ramp">单关 · 下斜坡</button>
+    <button type="button" class="menu-item" role="menuitem" data-mode="skill_rough_pit">单关 · 砖木坑</button>
+    <div class="menu-sep"></div>
+    <button type="button" class="menu-item" role="menuitem" data-mode="full_course">全赛道顺序串跑</button>
+  </div>
+
+  <!-- 独立浮层：仿真倍速菜单 -->
+  <div id="speedPopover" class="popover menu-popover is-hidden" role="menu" aria-label="仿真倍速">
+    <button type="button" class="menu-item tabular" role="menuitem" data-scale="0.25">0.25× 慢放</button>
+    <button type="button" class="menu-item tabular" role="menuitem" data-scale="0.5">0.5× 半速</button>
+    <button type="button" class="menu-item tabular" role="menuitem" data-scale="1">1.0× 实时</button>
+  </div>
+
+  <!-- 独立浮层：双画布全局布局菜单 -->
+  <div id="layoutPopover" class="popover menu-popover is-hidden" role="menu" aria-label="双画布分栏比例">
+    <button type="button" class="menu-item" role="menuitem" data-split="0.65">视角为主 <span class="menu-sub tabular">65∶35</span></button>
+    <button type="button" class="menu-item" role="menuitem" data-split="0.58">默认比例 <span class="menu-sub tabular">58∶42</span></button>
+    <button type="button" class="menu-item" role="menuitem" data-split="0.50">并排均分 <span class="menu-sub tabular">50∶50</span></button>
+    <button type="button" class="menu-item" role="menuitem" data-split="0.35">地图为主 <span class="menu-sub tabular">35∶65</span></button>
+  </div>
+
+  <!-- 独立浮层：视频区画面模式菜单 -->
+  <div id="videoLayoutPopover" class="popover menu-popover is-hidden" role="menu" aria-label="视频画面组合">
+    <button type="button" class="menu-item" role="menuitem" data-vmode="single">单画面 <span class="menu-sub">释放副流</span></button>
+    <button type="button" class="menu-item" role="menuitem" data-vmode="pip">画中画 <span class="menu-sub">默认深度</span></button>
+    <button type="button" class="menu-item" role="menuitem" data-vmode="dual">双视角 <span class="menu-sub">智能排布</span></button>
+  </div>
+
+  <!-- 独立浮层：地图图层与完整图例 -->
+  <div id="layersPopover" class="popover detail-popover is-hidden" role="dialog" aria-label="地图图层与完整图例">
+    <div class="pop-head">
+      <span class="pop-title">地图图层与图例</span>
+      <button type="button" class="pop-close" data-close-pop="layersPopover" aria-label="关闭">×</button>
+    </div>
+    <div class="pop-body">
+      <label class="chk-item"><input type="checkbox" id="chkShowTraj" checked /><span>显示真值与 odom 轨迹</span></label>
+      <label class="chk-item mt-8"><input type="checkbox" id="chkShowFov" checked /><span>显示 D435i 视野扇形 (88.8°)</span></label>
+      <label class="chk-item mt-8"><input type="checkbox" id="chkShowVisionMap" checked /><span>显示视觉点云与检测锁定几何</span></label>
+      <div class="legend-full mt-12">
+        <div><i class="leg-line leg-gt"></i>青色实线：真值机身轮廓 + 朝向 + 四足(绿) + 后弯小腿(黄)</div>
+        <div><i class="leg-line leg-odom"></i>琥珀虚线：leg_odom 估计位姿 + 漂移连线</div>
+        <div><i class="leg-line leg-plan"></i>草绿点线：当前规划路径</div>
+        <div><i class="leg-dot-obs"></i>橙点 / 绿点：真实深度反投影障碍与地面点云（按 odom 位姿）</div>
+        <div><i class="leg-line leg-vdet"></i>亮青虚框：C++ 检测器实时锁定的障碍几何</div>
+        <div><i class="leg-wedge"></i>半透明扇形：D435i 视锥（盲区/丢帧时显示斜纹与文字）</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 独立浮层：运行/FSM/遥测通用详情 -->
+  <div id="infoPopover" class="popover detail-popover is-hidden" role="dialog" aria-label="详细信息">
+    <div class="pop-head">
+      <span id="infoPopTitle" class="pop-title">详情</span>
+      <button type="button" class="pop-close" data-close-pop="infoPopover" aria-label="关闭">×</button>
+    </div>
+    <div id="infoPopBody" class="pop-body tabular"></div>
+  </div>
+
+  <!-- 独立模态框：YAML 导出预览 (z-index 80) -->
+  <div id="yamlModal" class="modal is-hidden" role="dialog" aria-modal="true" aria-label="导出 YAML 配置">
+    <div class="modal-card">
+      <div class="pop-head">
+        <span class="pop-title">导出当前调参配置 (YAML)</span>
+        <button type="button" class="pop-close" data-close-modal="yamlModal" aria-label="关闭">×</button>
+      </div>
+      <pre id="yamlPreview" class="code-box code-tall"></pre>
+      <div class="pop-foot">
+        <button id="btnCopyYaml" type="button" class="ui-btn ui-btn-accent">复制 YAML</button>
+        <a href="/api/params/yaml" download="robocon_workbench_params.yaml" class="ui-btn">下载 .yaml</a>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
