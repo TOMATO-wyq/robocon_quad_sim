@@ -275,6 +275,7 @@ void MissionManager::reset() noexcept {
     bridge_evidence_ = {};
     pole_det_.reset();
     pole_fsm_.reset();
+    last_pole_fsm_out_ = PoleSlalomFsmOutput{};
     ramp_stairs_det_.reset();
     ramp_stairs_fsm_.reset();
     rough_pit_det_.reset();
@@ -513,6 +514,7 @@ void MissionManager::activate_current_stage(double sim_time_s, const LegOdomStat
     bridge_fsm_.reset();
     pole_det_.reset();
     pole_fsm_.reset();
+    last_pole_fsm_out_ = PoleSlalomFsmOutput{};
     ramp_stairs_det_.reset();
     ramp_stairs_fsm_.reset();
     rough_pit_det_.reset();
@@ -1031,6 +1033,7 @@ Status MissionManager::step(
         }
         PoleSlalomFsmOutput pout{};
         pole_fsm_.step(sim_time_s, rel_odom, odom_age_s, q_joints, pdet_ptr, pout);
+        last_pole_fsm_out_ = pout;
         active_skill_state_ = pout.state;
         hold_reason_ = pout.hold_reason;
         out.vx_cmd = pout.vx_cmd;

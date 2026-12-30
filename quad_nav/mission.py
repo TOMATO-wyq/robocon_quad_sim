@@ -49,6 +49,24 @@ from .path import Path2D, PathPoint2D, _c_buffer_to_path2d
 from .types import DepthFrame, ImuSample, LegOdomState, SensorPacket, VelocityCmd
 
 
+class PoleSlalomCurveMode(IntEnum):
+    LEGACY_WIDE = 0
+    TIGHT_TANGENT = 1
+
+    @classmethod
+    def from_value(cls, v: Any) -> "PoleSlalomCurveMode":
+        if isinstance(v, cls):
+            return v
+        if isinstance(v, str):
+            key = v.strip().lower()
+            if key in ("legacy", "legacy_wide", "wide", "0"):
+                return cls.LEGACY_WIDE
+            if key in ("tight", "tight_tangent", "tangent", "1"):
+                return cls.TIGHT_TANGENT
+            raise ValueError(f"未知绕桩曲线模式: {v}")
+        return cls(int(v))
+
+
 class ObstacleType(IntEnum):
     UNKNOWN = 0
     NARROW_BRIDGE = 1
@@ -762,7 +780,10 @@ class CppMissionManager:
                 return
             for k, v in d.items():
                 if hasattr(sub, k):
-                    setattr(sub, k, int(v) if isinstance(v, bool) else v)
+                    if k == "curve_mode":
+                        setattr(sub, k, int(PoleSlalomCurveMode.from_value(v)))
+                    else:
+                        setattr(sub, k, int(v) if isinstance(v, bool) else v)
 
         _apply(c_cfg.bridge_detector, bridge_detector_overrides)
         _apply(c_cfg.bridge_fsm, bridge_fsm_overrides)
@@ -904,6 +925,7 @@ class CppMissionManager:
             max_tilt_stop_rad=float(data.get("max_tilt_stop_rad", 0.68)),
             transition_turn_speed_rad_s=float(data.get("transition_turn_speed_rad_s", 0.65)),
             pole_detector_overrides=pole_ov,
+            pole_fsm_overrides=pole_ov,
             ramp_stairs_detector_overrides=rs_ov,
             rough_pit_detector_overrides=pit_ov,
             ext_detector_overrides=ext_ov,
@@ -1074,6 +1096,35 @@ class CppMissionManager:
         if n == 0:
             return None
         return _c_buffer_to_path2d(buf, n, float(out_len.value))
+
+    def get_pole_slalom_output(self) -> dict[str, Any]:
+        c_out = _QncPoleSlalomFsmOutput()
+        c_out.struct_size = ctypes.sizeof(_QncPoleSlalomFsmOutput)
+        rc = self._lib.qnc_mission_manager_get_pole_slalom_output(self._handle, ctypes.byref(c_out))
+        _check_status(self._lib, rc, "MissionManager.get_pole_slalom_output")
+        return {
+            "state": BridgeFsmState(int(c_out.state)),
+            "hold_reason": BridgeHoldReason(int(c_out.hold_reason)),
+            "confirmed_pole_count": int(c_out.confirmed_pole_count),
+            "corner_observed": bool(c_out.corner_observed),
+            "circle_a_reached": bool(c_out.circle_a_reached),
+            "circle_c_reached": bool(c_out.circle_c_reached),
+            "circle_b_reached": bool(c_out.circle_b_reached),
+            "skill_completed": bool(c_out.skill_completed),
+            "plan_version": int(c_out.plan_version),
+            "next_pole": int(c_out.next_pole),
+            "approaching_a": bool(c_out.approaching_a),
+            "turn_sign_confirmed": bool(c_out.turn_sign_confirmed),
+            "turn_sign_confirmed_time_s": float(c_out.turn_sign_confirmed_time_s),
+            "turn_sign_confirmed_next_pole": int(c_out.turn_sign_confirmed_next_pole),
+            "last_short_arm_obs_time_s": float(c_out.last_short_arm_obs_time_s),
+            "last_short_arm_obs_dist_to_b_m": float(c_out.last_short_arm_obs_dist_to_b_m),
+            "entry_a_heading_err_deg": float(c_out.entry_a_heading_err_deg),
+            "tracker_saturated": bool(c_out.tracker_out.saturated),
+            "tracker_ref_speed_m_s": float(c_out.tracker_out.ref_speed_m_s),
+            "tracker_heading_error_rad": float(c_out.tracker_out.heading_error_rad),
+            "tracker_cross_track_error_m": float(c_out.tracker_out.cross_track_error_m),
+        }
 
     def close(self) -> None:
         if getattr(self, "_handle", None):

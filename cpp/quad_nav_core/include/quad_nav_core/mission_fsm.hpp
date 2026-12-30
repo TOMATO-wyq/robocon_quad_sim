@@ -194,6 +194,7 @@ public:
     bool has_active_path() const noexcept;
     const BridgeFsmOutput& bridge_evidence() const noexcept { return bridge_evidence_; }
     const MissionStageLog& stage_log(int32_t index) const noexcept;
+    const PoleSlalomFsmOutput& last_pole_slalom_output() const noexcept { return last_pole_fsm_out_; }
     const ActionRequest& active_action_request() const noexcept { return action_request_; }
     void set_action_feedback(const ActionFeedback& fb) noexcept;
 
@@ -273,6 +274,7 @@ private:
 
     PoleSlalomDetector pole_det_{};
     PoleSlalomSkillFSM pole_fsm_{};
+    PoleSlalomFsmOutput last_pole_fsm_out_{};
 
     RampStairsDetector ramp_stairs_det_{};
     RampStairsSkillFSM ramp_stairs_fsm_{};

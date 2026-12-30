@@ -80,13 +80,15 @@ def _yaw_quat(yaw: float) -> tuple[float, float, float, float]:
     return (math.cos(0.5 * yaw), 0.0, 0.0, math.sin(0.5 * yaw))
 
 
-def test_stage6_abi_v9_sizes_and_non_default_yaml_passthrough() -> None:
-    """校验 ABI v9 版本、全部新增结构体尺寸与默认写出尺寸保护，以及 YAML -> Python -> C ABI -> C++ 非默认参数不丢参。"""
-    from quad_nav.core_bindings import _QncBridgeFsmConfig, _QncPathTrackerConfig
+def test_stage6_abi_v10_sizes_and_non_default_yaml_passthrough() -> None:
+    """校验 ABI v10 版本、全部新增结构体尺寸与默认写出尺寸保护，以及 YAML -> Python -> C ABI -> C++ 非默认参数不丢参。"""
+    from quad_nav.core_bindings import _QncBridgeFsmConfig, _QncPathTrackerConfig, _QncPoleSlalomFsmOutput
 
     lib = get_core_lib()
     verify_core_abi(lib)
-    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 9
+    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 10
+    assert int(lib.quad_nav_pole_slalom_fsm_config_size()) == ctypes.sizeof(_QncPoleSlalomFsmConfig)
+    assert int(lib.quad_nav_pole_slalom_fsm_output_size()) == ctypes.sizeof(_QncPoleSlalomFsmOutput)
     assert int(lib.quad_nav_action_request_size()) == ctypes.sizeof(_QncActionRequest)
     assert int(lib.quad_nav_action_feedback_size()) == ctypes.sizeof(_QncActionFeedback)
 

@@ -181,6 +181,12 @@ uint64_t PathTracker::compute_path_signature(const Path2D& path) noexcept {
             h = hash_double_mix(h, p->heading_yaw);
         }
     }
+    if (!path.speed_profile_m_s.empty()) {
+        h ^= static_cast<uint64_t>(path.speed_profile_m_s.size()) * 0x9e3779b97f4a7c15ULL;
+        h = hash_double_mix(h, path.speed_profile_m_s.front());
+        h = hash_double_mix(h, path.speed_profile_m_s[path.speed_profile_m_s.size() / 2]);
+        h = hash_double_mix(h, path.speed_profile_m_s.back());
+    }
     return h;
 }
 
@@ -436,7 +442,8 @@ Status PathTracker::track(
     const double s_rem = std::max(0.0, path.total_length - s_proj);
 
     PathPoint2D pt_proj{};
-    sample_path2d_at_s(path, s_proj, pt_proj);
+    double v_prof_proj = -1.0;
+    sample_path2d_at_s(path, s_proj, pt_proj, nullptr, &v_prof_proj);
 
     const double ct_dx = px - pt_proj.x;
     const double ct_dy = py - pt_proj.y;
@@ -500,9 +507,13 @@ Status PathTracker::track(
 
     PathPoint2D pt_look{};
     double dheading_ds = 0.0;
-    sample_path2d_at_s(path, s_look, pt_look, &dheading_ds);
+    double v_prof_look = -1.0;
+    sample_path2d_at_s(path, s_look, pt_look, &dheading_ds, &v_prof_look);
 
     double v_ref = cfg_.cruise_speed_m_s * tilt_scale;
+    if (v_prof_proj >= 0.0 && v_prof_look >= 0.0) {
+        v_ref = std::min(v_ref, std::min(v_prof_proj, v_prof_look) * tilt_scale);
+    }
 
     // Limit speed in curves for lateral acceleration & lateral velocity capability
     const double max_kappa = std::max(std::abs(pt_proj.curvature), std::abs(pt_look.curvature));

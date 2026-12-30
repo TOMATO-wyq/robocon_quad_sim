@@ -27,7 +27,7 @@ from .types import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB_PATH = REPO_ROOT / "cpp" / "quad_nav_core" / "build" / "libquad_nav_core_c.so"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_cpp_core.sh"
-EXPECTED_ABI_VERSION = 9
+EXPECTED_ABI_VERSION = 10
 
 
 class _QncPointCloudConfig(ctypes.Structure):
@@ -621,6 +621,29 @@ class _QncPoleSlalomFsmConfig(ctypes.Structure):
         ("verify_max_speed_m_s", ctypes.c_double),
         ("verify_settle_ticks", ctypes.c_int32),
         ("tracker", _QncPathTrackerConfig),
+        ("curve_mode", ctypes.c_int32),
+        ("tight_pole_radius_m", ctypes.c_double),
+        ("tight_corner_radius_m", ctypes.c_double),
+        ("tight_xy_smooth_sigma_m", ctypes.c_double),
+        ("tight_yaw_smooth_sigma_m", ctypes.c_double),
+        ("tight_heading_gain", ctypes.c_double),
+        ("tight_heading_max_dev_deg", ctypes.c_double),
+        ("tight_yaw_lookahead_m", ctypes.c_double),
+        ("tight_cruise_speed_m_s", ctypes.c_double),
+        ("tight_max_vx_fwd_m_s", ctypes.c_double),
+        ("tight_max_vy_ff_m_s", ctypes.c_double),
+        ("tight_max_vy_m_s", ctypes.c_double),
+        ("tight_max_wz_ff_rad_s", ctypes.c_double),
+        ("tight_max_wz_rad_s", ctypes.c_double),
+        ("tight_max_lat_accel_m_s2", ctypes.c_double),
+        ("tight_max_ax_m_s2", ctypes.c_double),
+        ("tight_decel_m_s2", ctypes.c_double),
+        ("tight_max_awz_plan_rad_s2", ctypes.c_double),
+        ("tight_max_awz_rad_s2", ctypes.c_double),
+        ("tight_entry_preturn_dist_m", ctypes.c_double),
+        ("tight_entry_align_tol_deg", ctypes.c_double),
+        ("tight_exit_clear_p5_dist_m", ctypes.c_double),
+        ("tight_exit_realign_enabled", ctypes.c_int32),
     ]
 
 
@@ -644,6 +667,14 @@ class _QncPoleSlalomFsmOutput(ctypes.Structure):
         ("circle_b_odom", ctypes.c_double * 2),
         ("estimated_poles_odom", ctypes.c_double * 12),
         ("tracker_out", _QncTrackerOutput),
+        ("next_pole", ctypes.c_int32),
+        ("approaching_a", ctypes.c_int32),
+        ("turn_sign_confirmed", ctypes.c_int32),
+        ("turn_sign_confirmed_time_s", ctypes.c_double),
+        ("turn_sign_confirmed_next_pole", ctypes.c_int32),
+        ("last_short_arm_obs_time_s", ctypes.c_double),
+        ("last_short_arm_obs_dist_to_b_m", ctypes.c_double),
+        ("entry_a_heading_err_deg", ctypes.c_double),
     ]
 
 
@@ -1628,6 +1659,10 @@ def get_core_lib() -> ctypes.CDLL:
         ctypes.c_void_p, ctypes.POINTER(_QncActionFeedback),
     ]
     lib.qnc_mission_manager_set_action_feedback.restype = ctypes.c_int32
+    lib.qnc_mission_manager_get_pole_slalom_output.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(_QncPoleSlalomFsmOutput),
+    ]
+    lib.qnc_mission_manager_get_pole_slalom_output.restype = ctypes.c_int32
 
     _LIB_CACHE = lib
     return lib

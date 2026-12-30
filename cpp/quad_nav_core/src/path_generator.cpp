@@ -123,6 +123,16 @@ Status validate_path2d(const Path2D& path) noexcept {
     if (std::abs(path.points.back().s - path.total_length) > 1e-4) {
         return Status::kInvalidArgument;
     }
+    if (!path.speed_profile_m_s.empty()) {
+        if (path.speed_profile_m_s.size() != path.points.size()) {
+            return Status::kInvalidArgument;
+        }
+        for (double v : path.speed_profile_m_s) {
+            if (!is_finite_scalar(v) || v < 0.0) {
+                return Status::kInvalidArgument;
+            }
+        }
+    }
     return Status::kOk;
 }
 
@@ -130,7 +140,8 @@ Status sample_path2d_at_s(
     const Path2D& path,
     double s_query,
     PathPoint2D& out_point,
-    double* out_dheading_ds) noexcept {
+    double* out_dheading_ds,
+    double* out_speed_limit_m_s) noexcept {
     const Status st = validate_path2d(path);
     if (st != Status::kOk) {
         return st;
@@ -141,12 +152,16 @@ Status sample_path2d_at_s(
 
     const double s_clamped = std::clamp(s_query, 0.0, path.total_length);
     const auto& pts = path.points;
+    const bool has_speed_prof = (path.speed_profile_m_s.size() == pts.size());
 
     if (s_clamped <= pts.front().s) {
         out_point = pts.front();
         if (out_dheading_ds != nullptr) {
             const double ds = pts[1].s - pts[0].s;
             *out_dheading_ds = (ds > 1e-9) ? (wrap_angle_rad(pts[1].heading_yaw - pts[0].heading_yaw) / ds) : 0.0;
+        }
+        if (out_speed_limit_m_s != nullptr) {
+            *out_speed_limit_m_s = has_speed_prof ? path.speed_profile_m_s.front() : -1.0;
         }
         return Status::kOk;
     }
@@ -156,6 +171,9 @@ Status sample_path2d_at_s(
             const std::size_t n = pts.size();
             const double ds = pts[n - 1].s - pts[n - 2].s;
             *out_dheading_ds = (ds > 1e-9) ? (wrap_angle_rad(pts[n - 1].heading_yaw - pts[n - 2].heading_yaw) / ds) : 0.0;
+        }
+        if (out_speed_limit_m_s != nullptr) {
+            *out_speed_limit_m_s = has_speed_prof ? path.speed_profile_m_s.back() : -1.0;
         }
         return Status::kOk;
     }
@@ -186,6 +204,14 @@ Status sample_path2d_at_s(
 
     if (out_dheading_ds != nullptr) {
         *out_dheading_ds = (ds > 1e-9) ? (wrap_angle_rad(p1.heading_yaw - p0.heading_yaw) / ds) : 0.0;
+    }
+    if (out_speed_limit_m_s != nullptr) {
+        if (has_speed_prof) {
+            *out_speed_limit_m_s = path.speed_profile_m_s[lo] +
+                alpha * (path.speed_profile_m_s[hi] - path.speed_profile_m_s[lo]);
+        } else {
+            *out_speed_limit_m_s = -1.0;
+        }
     }
     return Status::kOk;
 }

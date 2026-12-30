@@ -38,6 +38,33 @@ l_piles_slalom:
   required_circle_radius_m: 0.15
   long_arm_pole_count: 4
   short_arm_pole_count: 3
+  # 可切换绕桩曲线模式：
+  #   - legacy_wide (默认): 严格保留 25089d2 现行宽弧 Catmull-Rom 100/100 零碰基线
+  #   - tight_tangent: Codex + Neon 共识收窄内公切线 + 圆弧 + 高斯平滑切向绕桩曲线
+  curve_mode: legacy_wide
+  # tight_tangent 共识起步参数（仅在 curve_mode: tight_tangent 时生效）
+  tight_pole_radius_m: 0.36
+  tight_corner_radius_m: 0.39
+  tight_xy_smooth_sigma_m: 0.08
+  tight_yaw_smooth_sigma_m: 0.10
+  tight_heading_gain: 1.0
+  tight_heading_max_dev_deg: 60.0
+  tight_yaw_lookahead_m: 0.0
+  tight_cruise_speed_m_s: 0.50
+  tight_max_vx_fwd_m_s: 0.56
+  tight_max_vy_ff_m_s: 0.12
+  tight_max_vy_m_s: 0.30
+  tight_max_wz_ff_rad_s: 0.78
+  tight_max_wz_rad_s: 0.85
+  tight_max_lat_accel_m_s2: 0.40
+  tight_max_ax_m_s2: 1.50
+  tight_decel_m_s2: 0.90
+  tight_max_awz_plan_rad_s2: 2.10
+  tight_max_awz_rad_s2: 2.40
+  tight_entry_preturn_dist_m: 0.70
+  tight_entry_align_tol_deg: 5.0
+  tight_exit_clear_p5_dist_m: 0.62
+  tight_exit_realign_enabled: true
 
 ramp_stairs:
   # Robocon2027.xml: ramp_10 (20 deg, W=0.80m, L=0.989m, H=0.36m)
