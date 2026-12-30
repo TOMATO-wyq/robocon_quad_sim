@@ -130,6 +130,8 @@ class VisionDebugProcessor:
         self._latest_K: np.ndarray | None = None
         self._latest_T_BC: np.ndarray | None = None
         self._latest_R_bg_b: np.ndarray | None = None
+        self._last_raw_det_kind: str = "none"
+        self._last_raw_det: Any = None
 
     def close(self) -> None:
         for attr in ("_bridge_det", "_pole_det", "_rs_det", "_pit_det", "_ext_det"):
@@ -148,6 +150,11 @@ class VisionDebugProcessor:
         self._latest_state = self._make_idle_state()
         self._latest_masks = None
         self._latest_cam_geoms = []
+        self._last_raw_det_kind = "none"
+        self._last_raw_det = None
+
+    def get_last_raw_detection(self) -> tuple[str, Any]:
+        return self._last_raw_det_kind, self._last_raw_det
 
     def _make_idle_state(self) -> dict[str, Any]:
         return {
@@ -194,6 +201,7 @@ class VisionDebugProcessor:
         mode: str,
         preset_id: str,
         active_obstacle_type: ObstacleType | None,
+        odom_map_pose: tuple[float, float, float] | None = None,
     ) -> tuple[str, ObstacleType]:
         if mode == "skill_bridge":
             return "bridge", ObstacleType.NARROW_BRIDGE
@@ -244,6 +252,28 @@ class VisionDebugProcessor:
             return "ext", ObstacleType.TIRE_ARRAY
         if "stepping" in pid:
             return "ext", ObstacleType.STEPPING_STONES
+        # Fallback for manual roaming from start_zone/custom: pick nearest static blueprint landmark
+        # using ONLY estimated odom_map_pose (zero GT!).
+        if odom_map_pose is not None:
+            rx, ry, ryaw = odom_map_pose
+            # Static blueprint centroids: (x, y, kind, otype)
+            static_zones = (
+                (-2.00, 2.00, "bridge", ObstacleType.NARROW_BRIDGE),
+                (-4.32, -2.00, "ramp_stairs", ObstacleType.STAIRS),
+                (-6.20, -1.10, "ramp_stairs", ObstacleType.RAMP),
+                (1.20, 2.00, "ext", ObstacleType.HIGH_WALL),
+                (1.00, -2.02, "ext", ObstacleType.LIMIT_FRAME),
+                (4.65, -1.70, "pole_slalom", ObstacleType.POLE_SLALOM),
+                (-5.70, 1.50, "rough_pit", ObstacleType.ROUGH_PIT),
+            )
+            best_d = 3.2
+            best_pair = ("bridge", ObstacleType.NARROW_BRIDGE)
+            for zx, zy, dk, ot in static_zones:
+                d = math.hypot(rx - zx, ry - zy)
+                if d < best_d:
+                    best_d = d
+                    best_pair = (dk, ot)
+            return best_pair
         return "bridge", ObstacleType.NARROW_BRIDGE
 
     # ------------------------------------------------------------------
@@ -273,6 +303,7 @@ class VisionDebugProcessor:
             mode=mode,
             preset_id=preset_id,
             active_obstacle_type=active_obstacle_type,
+            odom_map_pose=odom_map_pose,
         )
         det_name_map = {
             "bridge": "CppBridgeDetector",
@@ -288,6 +319,8 @@ class VisionDebugProcessor:
             dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             self._latest_masks = None
             self._latest_cam_geoms = []
+            self._last_raw_det_kind = "none"
+            self._last_raw_det = None
             self._latest_state = {
                 "config": self.config.to_dict(),
                 "detector_name": detector_name,
@@ -338,6 +371,8 @@ class VisionDebugProcessor:
         nan_ratio = 1.0 - valid_ratio
 
         # Run detector (only if not completely empty, or run anyway to get authentic C++ reject_reason!)
+        self._last_raw_det_kind = "none"
+        self._last_raw_det = None
         if det_kind == "bridge":
             bdet: BridgeDetectionResult | None = bridge_det_live
             if bdet is None and self._bridge_det is not None:
@@ -347,6 +382,8 @@ class VisionDebugProcessor:
                     bdet = None
 
             if bdet is not None:
+                self._last_raw_det_kind = "bridge"
+                self._last_raw_det = bdet
                 R_bg_b = np.asarray(bdet.R_bg_b, dtype=np.float64)
                 if bdet.has_ground_plane and math.isfinite(bdet.ground_z_bg):
                     ground_z_bg = float(bdet.ground_z_bg)
@@ -457,6 +494,8 @@ class VisionDebugProcessor:
 
         elif det_kind == "pole_slalom" and self._pole_det is not None:
             pdet: PoleSlalomDetection = self._pole_det.detect(depth_frame, imu)
+            self._last_raw_det_kind = "pole_slalom"
+            self._last_raw_det = pdet
             R_bg_b = np.asarray(pdet.R_bg_b, dtype=np.float64)
             if pdet.has_ground_plane and math.isfinite(pdet.ground_z_bg):
                 ground_z_bg = float(pdet.ground_z_bg)
@@ -529,6 +568,8 @@ class VisionDebugProcessor:
 
         elif det_kind == "ramp_stairs" and self._rs_det is not None:
             rdet: RampStairsDetection = self._rs_det.detect(depth_frame, imu)
+            self._last_raw_det_kind = "ramp_stairs"
+            self._last_raw_det = rdet
             R_bg_b = np.asarray(rdet.R_bg_b, dtype=np.float64)
             if rdet.has_ground_plane and math.isfinite(rdet.ground_z_bg):
                 ground_z_bg = float(rdet.ground_z_bg)
@@ -630,6 +671,8 @@ class VisionDebugProcessor:
 
         elif det_kind == "ext" and self._ext_det is not None:
             edet: ExtObstacleDetection = self._ext_det.detect(target_otype, depth_frame, imu)
+            self._last_raw_det_kind = "ext"
+            self._last_raw_det = edet
             R_bg_b = np.asarray(edet.R_bg_b, dtype=np.float64)
             if edet.has_ground_plane and math.isfinite(edet.ground_z_bg):
                 ground_z_bg = float(edet.ground_z_bg)
@@ -676,6 +719,8 @@ class VisionDebugProcessor:
             reject_reason = "all_nan_blind_zone"
             cam_geoms = []
             map_geoms = []
+            self._last_raw_det_kind = "none"
+            self._last_raw_det = None
 
         # 2. Vectorized NumPy back-projection from real DepthFrame to B_g (gravity-aligned body frame)
         xn, yn = self._ensure_ray_grid(W, H, depth_frame.K)

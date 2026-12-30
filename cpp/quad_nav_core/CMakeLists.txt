@@ -26,6 +26,7 @@ add_library(quad_nav_core STATIC
     src/rough_pit_fsm.cpp
     src/obstacle_detectors_ext.cpp
     src/mission_fsm.cpp
+    src/obstacle_reloc.cpp
     src/relay_geometry.cpp
     src/relay.cpp
 )

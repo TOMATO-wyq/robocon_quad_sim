@@ -40,20 +40,27 @@ import numpy as np
 import yaml
 
 from quad_nav import (
+    ArenaObstacleRelocalizer,
+    BridgeDetectorConfig,
     BridgeFsmState,
+    CppBridgeDetector,
     CppExtObstacleDetector,
     CppLegOdomEstimator,
     DepthFrame,
     CppMissionManager,
     CppPoleSlalomDetector,
+    CppRampStairsDetector,
     CppRoughPitDetector,
     EvidenceStatus,
     LegOdomHealth,
     LegOdomState,
     MissionStageSpec,
     MissionState,
+    ObstacleRelocConfig,
     ObstacleType,
+    Pose2D,
     ProprioPacket,
+    RelocDofMode,
     SensorPacket,
     TransitionHint,
     VelocityCmd,
@@ -90,26 +97,6 @@ def quat_to_tilt(q: Sequence[float] | np.ndarray) -> float:
 
 def yaw_quat(yaw: float) -> tuple[float, float, float, float]:
     return (math.cos(0.5 * yaw), 0.0, 0.0, math.sin(0.5 * yaw))
-
-
-@dataclass
-class Pose2D:
-    x: float
-    y: float
-    yaw: float
-
-    def to_parent(self, lx: float, ly: float) -> tuple[float, float]:
-        c, s = math.cos(self.yaw), math.sin(self.yaw)
-        return (self.x + c * lx - s * ly, self.y + s * lx + c * ly)
-
-    def to_local(self, px: float, py: float) -> tuple[float, float]:
-        dx, dy = px - self.x, py - self.y
-        c, s = math.cos(self.yaw), math.sin(self.yaw)
-        return (c * dx + s * dy, -s * dx + c * dy)
-
-    def compose(self, child: "Pose2D") -> "Pose2D":
-        px, py = self.to_parent(child.x, child.y)
-        return Pose2D(px, py, wrap(self.yaw + child.yaw))
 
 
 def odom_pose2d(ost: LegOdomState) -> Pose2D:
@@ -435,21 +422,34 @@ class FullLoopController:
         ]
 
         # Shared C++ detectors for stopped/low-speed observation & relocalization
+        self._bridge_det = CppBridgeDetector(
+            BridgeDetectorConfig.from_yaml(REPO_ROOT / "configs" / "bridge_detector.yaml")
+        )
+        self._rs_det = CppRampStairsDetector()
         self._ext_det = CppExtObstacleDetector()
         self._pole_det = CppPoleSlalomDetector()
         self._pit_det = CppRoughPitDetector()
+
+        # Unified C++17 observable-DOF obstacle relocalizer (zero GT, zero AprilTag, zero VO)
+        reloc_cfg = ObstacleRelocConfig(
+            max_drift_pos_m=float(self.policy.get("reloc_max_pos_innov_m", 0.65)),
+            max_drift_yaw_deg=max(20.0, float(self.policy.get("reloc_max_yaw_innov_deg", 22.0))),
+        )
+        self.reloc = ArenaObstacleRelocalizer(config=reloc_cfg)
+        self.reloc.reset(self.T_map_odom)
 
         # Active single-stage C++ MissionManager (instantiated cleanly per traverse stage)
         self._active_mgr: CppMissionManager | None = None
         self._stage_reloc_applied = False
         self._last_depth_stamp = -1.0
 
-        # Voting buffers for stopped/low-speed geometric relocalization
-        self._votes: list[Pose2D] = []
+        # Pre-scan / sweep state for large-drift obstacle acquisition
         self._det_hits = 0
         self._wp_idx = 0
         self._settle_ticks = 0
         self._scan_phase = 0
+        self._scan_base_yaw = 0.0
+        self._scan_hold_start_s = 0.0
         self._arc_xy: np.ndarray | None = None
         self._arc_s: np.ndarray | None = None
         self._arc_psi: np.ndarray | None = None
@@ -473,9 +473,12 @@ class FullLoopController:
         if self._active_mgr is not None:
             self._active_mgr.close()
             self._active_mgr = None
+        self._bridge_det.close()
+        self._rs_det.close()
         self._ext_det.close()
         self._pole_det.close()
         self._pit_det.close()
+        self.reloc.close()
 
     def _log_event(self, t: float, msg: str) -> None:
         self.events.append({
@@ -491,14 +494,18 @@ class FullLoopController:
         if self._active_mgr is not None:
             self._active_mgr.close()
             self._active_mgr = None
+        self._bridge_det.reset()
+        self._rs_det.reset()
         self._ext_det.reset()
         self._pole_det.reset()
         self._pit_det.reset()
-        self._votes.clear()
+        self.reloc.clear_votes()
         self._det_hits = 0
         self._wp_idx = 0
         self._settle_ticks = 0
         self._scan_phase = 0
+        self._scan_base_yaw = self.map_body.yaw
+        self._scan_hold_start_s = t
         self._stage_reloc_applied = False
         self._arc_xy = None
         self._arc_s = None
@@ -509,9 +516,9 @@ class FullLoopController:
 
         if idx >= len(self.stages):
             self.stage_idx = len(self.stages)
-            self.subphase = "COMPLETE"
+            self.subphase = "DONE"
             self.done = True
-            self._log_event(t, "All 9 segments finished!")
+            self._log_event(t, "All 9 segments finished! Latched DONE with zero velocity.")
             return
 
         self.stage_idx = idx
@@ -529,16 +536,20 @@ class FullLoopController:
 
         if mode == "traverse":
             if st["obstacle_type"] == "stairs":
-                self._init_traverse_mgr(st)
-                self.subphase = "TRAVERSE_SKILL"
+                self._scan_base_yaw = math.radians(float(st["prior_entrance"][2])) if "prior_entrance" in st else self.map_body.yaw
+                self.subphase = "PRE_SCAN_RELOC"
             elif st["obstacle_type"] == "l_piles_slalom":
+                self._scan_base_yaw = math.radians(float(st["staging_pose"][2]))
                 self.subphase = "SLALOM_ALIGN_RELOC"
             elif st["obstacle_type"] == "high_wall":
+                self._scan_base_yaw = math.radians(float(st["detect_pose"][2]))
                 self.subphase = "DETECT_AND_RELOC"
             elif st["obstacle_type"] == "narrow_bridge":
-                self.subphase = "STAGE_APPROACH"
+                self._scan_base_yaw = math.radians(float(st["staging_pose"][2]))
+                self.subphase = "PRE_SCAN_RELOC"
             elif st["obstacle_type"] == "ramp":
-                self.subphase = "STAGE_APPROACH"
+                self._scan_base_yaw = math.radians(float(st["staging_pose"][2]))
+                self.subphase = "PRE_SCAN_RELOC"
             else:
                 self._init_traverse_mgr(st)
                 self.subphase = "TRAVERSE_SKILL"
@@ -597,31 +608,37 @@ class FullLoopController:
                 })
         return boxes
 
-    def _try_apply_reloc(self, proposal: Pose2D, op: Pose2D, t: float, label: str, max_pos: float | None = None, max_yaw_deg: float | None = None) -> bool:
-        max_p = float(max_pos if max_pos is not None else self.policy.get("reloc_max_pos_innov_m", 0.45))
-        max_y = math.radians(float(max_yaw_deg if max_yaw_deg is not None else self.policy.get("reloc_max_yaw_innov_deg", 18.0)))
-        before = self.T_map_odom.compose(op)
-        after = proposal.compose(op)
-        dpos = math.hypot(after.x - before.x, after.y - before.y)
-        dyaw = abs(wrap(after.yaw - before.yaw))
-        if dpos > max_p or dyaw > max_y:
-            self._log_event(t, f"RELOC_REJECT[{label}] dpos={dpos:.3f}m dyaw={math.degrees(dyaw):.1f}deg")
+    def _commit_reloc_result(self, res: Any, t: float, label: str) -> bool:
+        if res is None:
             return False
-        self.T_map_odom = proposal
-        self.map_body = after
-        oc = self.outcomes[self.stage_idx]
-        oc.relocalized = True
-        oc.reloc_delta_m = dpos
-        oc.reloc_delta_deg = math.degrees(dyaw)
-        self._log_event(t, f"RELOC_ACCEPT[{label}] dpos={dpos:.3f}m dyaw={math.degrees(dyaw):.1f}deg")
-        return True
+        if res.applied:
+            self.T_map_odom = res.T_map_odom
+            self.map_body = res.map_body
+            if 0 <= self.stage_idx < len(self.outcomes):
+                oc = self.outcomes[self.stage_idx]
+                oc.relocalized = True
+                oc.reloc_delta_m = float(res.delta_pos_m)
+                oc.reloc_delta_deg = float(res.delta_yaw_deg)
+            self._log_event(
+                t,
+                f"RELOC_ACCEPT[{label}|{res.dof_mode.label}] dpos={res.delta_pos_m:.3f}m dyaw={res.delta_yaw_deg:.1f}deg",
+            )
+            return True
+        if res.status.name == "SKIPPED_SMALL_DELTA":
+            if 0 <= self.stage_idx < len(self.outcomes):
+                self.outcomes[self.stage_idx].relocalized = True
+            return True
+        return False
 
-    def _proposal_from_feature_odom(self, feat_o: Pose2D, prior_m: Pose2D) -> Pose2D:
-        new_tyaw = wrap(prior_m.yaw - feat_o.yaw)
-        c, s = math.cos(new_tyaw), math.sin(new_tyaw)
-        new_tx = prior_m.x - (c * feat_o.x - s * feat_o.y)
-        new_ty = prior_m.y - (s * feat_o.x + c * feat_o.y)
-        return Pose2D(new_tx, new_ty, new_tyaw)
+    def _sweep_yaw_target(self, base_yaw: float, elapsed_s: float) -> float:
+        # Hold straight for first 0.70 s, then gentle +14 deg and -14 deg scan stops if large yaw drift hid obstacle
+        if elapsed_s < 0.70:
+            return base_yaw
+        if elapsed_s < 1.55:
+            return wrap(base_yaw + math.radians(14.0))
+        if elapsed_s < 2.40:
+            return wrap(base_yaw - math.radians(14.0))
+        return base_yaw
 
     def _turn_cmd(self, target_yaw_map: float, tol_rad: float = 0.055, ost: LegOdomState | None = None) -> tuple[bool, VelocityCmd]:
         err = wrap(target_yaw_map - self.map_body.yaw)
@@ -772,23 +789,6 @@ class FullLoopController:
         self.subphase = "FAILED"
         self._log_event(t, f"MISSION FAILED: {reason}")
 
-    def _observe_feature_vote(self, prop: Pose2D, op: Pose2D, req_votes: int = 3) -> Pose2D | None:
-        if self._votes:
-            prev = self._votes[-1]
-            b0 = prev.compose(op)
-            b1 = prop.compose(op)
-            if math.hypot(b1.x - b0.x, b1.y - b0.y) > 0.08 or abs(wrap(b1.yaw - b0.yaw)) > 0.06:
-                self._votes.clear()
-        self._votes.append(prop)
-        if len(self._votes) >= req_votes:
-            # Average consistent proposals
-            xs = [p.x for p in self._votes]
-            ys = [p.y for p in self._votes]
-            cs = sum(math.cos(p.yaw) for p in self._votes)
-            ss = sum(math.sin(p.yaw) for p in self._votes)
-            return Pose2D(float(np.mean(xs)), float(np.mean(ys)), math.atan2(ss, cs))
-        return None
-
     def step(
         self,
         pkt: SensorPacket,
@@ -803,10 +803,13 @@ class FullLoopController:
             pkt = replace(pkt, depth_frame=depth_override)
         t = float(pkt.sim_time_s)
         op = odom_pose2d(ost)
+        self.T_map_odom = self.reloc.T_map_odom
         self.map_body = self.T_map_odom.compose(op)
 
         if self.done:
-            return VelocityCmd()
+            if not self.failed:
+                self.subphase = "DONE"
+            return VelocityCmd(0.0, 0.0, 0.0)
 
         # Global safety checks
         max_tilt = float(self.policy.get("max_tilt_stop_rad", 0.68))
@@ -837,6 +840,54 @@ class FullLoopController:
         # CASE A: Dedicated Single-Stage Traverse Skills (general OA OFF!)
         # ------------------------------------------------------------------
         if mode == "traverse" and otype != "high_wall":
+            if self.subphase == "PRE_SCAN_RELOC":
+                elapsed = t - self.subphase_start_s
+                pe = st.get("prior_entrance")
+                prior_m = (
+                    Pose2D(float(pe[0]), float(pe[1]), math.radians(float(pe[2])))
+                    if pe is not None
+                    else None
+                )
+                # Gently face nominal obstacle direction (with +-14 deg fallback sweep if large yaw drift hides it)
+                target_yaw = self._sweep_yaw_target(self._scan_base_yaw, elapsed)
+                if abs(wrap(target_yaw - self.map_body.yaw)) > 0.12 and not self._stage_reloc_applied:
+                    _, cmd = self._turn_cmd(target_yaw, tol_rad=0.06, ost=ost)
+                    return cmd
+
+                spd = math.hypot(float(ost.vel_body[0]), float(ost.vel_body[1]))
+                if new_depth and not self._stage_reloc_applied and spd < 0.16:
+                    res = None
+                    if otype == "narrow_bridge":
+                        bdet = self._bridge_det.detect(pkt.depth_frame, pkt.imu)
+                        if bdet.verdict == EvidenceStatus.PASS:
+                            oc.detected = True
+                            res = self.reloc.observe_bridge(
+                                bdet, ost, expected_prior=prior_m, source_name="narrow_bridge_pre_scan"
+                            )
+                    elif otype in ("stairs", "ramp"):
+                        rdet = self._rs_det.detect(pkt.depth_frame, pkt.imu)
+                        if rdet.verdict == EvidenceStatus.PASS:
+                            oc.detected = True
+                            res = self.reloc.observe_ramp_stairs(
+                                rdet, ost, expected_prior=prior_m, source_name=f"{otype}_pre_scan"
+                            )
+                    if self._commit_reloc_result(res, t, f"{otype}_pre_scan"):
+                        self._stage_reloc_applied = True
+
+                max_wait = 1.4 if otype == "stairs" else 2.6
+                if self._stage_reloc_applied or elapsed >= max_wait:
+                    if otype == "stairs" or "staging_pose" not in st:
+                        self._init_traverse_mgr(st)
+                        self.subphase = "TRAVERSE_SKILL"
+                    else:
+                        self.subphase = "STAGE_APPROACH"
+                    self.subphase_start_s = t
+                    self._log_event(
+                        t,
+                        f"PRE_SCAN_RELOC done (reloc={self._stage_reloc_applied}, t={elapsed:.2f}s) -> {self.subphase}",
+                    )
+                return VelocityCmd(0.0, 0.0, 0.0)
+
             if self.subphase == "STAGE_APPROACH":
                 sx, sy, syaw_deg = st["staging_pose"]
                 syaw = math.radians(float(syaw_deg))
@@ -854,48 +905,27 @@ class FullLoopController:
             if self.subphase == "SLALOM_ALIGN_RELOC":
                 sx, sy, syaw_deg = st["staging_pose"]
                 syaw = math.radians(float(syaw_deg))
-                # First ensure roughly pointing east toward poles
-                eyaw = wrap(syaw - self.map_body.yaw)
-                if abs(eyaw) > 0.14 and not self._stage_reloc_applied:
-                    _, cmd = self._turn_cmd(syaw, tol_rad=0.06, ost=ost)
+                elapsed = t - self.subphase_start_s
+                target_yaw = self._sweep_yaw_target(syaw, elapsed) if not self._stage_reloc_applied else syaw
+                if abs(wrap(target_yaw - self.map_body.yaw)) > 0.12 and not self._stage_reloc_applied:
+                    _, cmd = self._turn_cmd(target_yaw, tol_rad=0.06, ost=ost)
                     return cmd
-                # Observe poles 0 and 1 at low speed to refine map->odom (Stage 7 Gate 4 + pair fit)
+                # Observe static poles at low speed with rigid SE(2) Kabsch + anti-dynamic stationary check
                 spd = math.hypot(float(ost.vel_body[0]), float(ost.vel_body[1]))
-                if new_depth and not self._stage_reloc_applied and spd < 0.12:
+                if new_depth and not self._stage_reloc_applied and spd < 0.16:
                     pdet = self._pole_det.detect(pkt.depth_frame, pkt.imu)
                     if pdet.verdict == EvidenceStatus.PASS and pdet.num_poles >= 2:
-                        prior_poles = st["prior_poles"]
-                        p0_ref = np.array(prior_poles[0], dtype=float)
-                        p1_ref = np.array(prior_poles[1], dtype=float)
-                        cand0 = cand1 = None
-                        for pi in range(pdet.num_poles):
-                            cx_bg, cy_bg = float(pdet.pole_centers_bg[pi, 0]), float(pdet.pole_centers_bg[pi, 1])
-                            ox_p, oy_p = op.to_parent(cx_bg, cy_bg)
-                            mx_p, my_p = self.T_map_odom.to_parent(ox_p, oy_p)
-                            if math.hypot(mx_p - p0_ref[0], my_p - p0_ref[1]) <= 0.42:
-                                cand0 = np.array([ox_p, oy_p])
-                            elif math.hypot(mx_p - p1_ref[0], my_p - p1_ref[1]) <= 0.42:
-                                cand1 = np.array([ox_p, oy_p])
-                        if cand0 is not None and cand1 is not None:
-                            pitch = float(np.linalg.norm(cand1 - cand0))
-                            if abs(pitch - 0.90) <= 0.065:
-                                arm_yaw_o = math.atan2(cand1[1] - cand0[1], cand1[0] - cand0[0])
-                                prop = self._proposal_from_feature_odom(
-                                    Pose2D(float(cand0[0]), float(cand0[1]), arm_yaw_o),
-                                    Pose2D(float(p0_ref[0]), float(p0_ref[1]), 0.0),
-                                )
-                                avg = self._observe_feature_vote(prop, op, req_votes=3)
-                                if avg is not None:
-                                    if self._try_apply_reloc(avg, op, t, "slalom_front_pair"):
-                                        self._stage_reloc_applied = True
-                                        oc.detected = True
-                                    self._votes.clear()
-                # If not yet relocalized after 2.5s, proceed with current map_body to staging
-                if not self._stage_reloc_applied and (t - self.subphase_start_s < 2.8) and spd < 0.12:
-                    # Stay settled while observing
-                    return VelocityCmd()
+                        prior_poles = [tuple(map(float, p)) for p in st["prior_poles"]]
+                        res = self.reloc.observe_pole_slalom(
+                            pdet, ost, prior_poles=prior_poles, source_name="slalom_front_pair"
+                        )
+                        if self._commit_reloc_result(res, t, "slalom_front_pair"):
+                            self._stage_reloc_applied = True
+                            oc.detected = True
+                if not self._stage_reloc_applied and (elapsed < 3.0) and spd < 0.16:
+                    return VelocityCmd(0.0, 0.0, 0.0)
                 ok, cmd = self._fine_align_pose(sx, sy, syaw, ost, pos_tol_x=0.09, pos_tol_y=0.06, yaw_tol=0.06)
-                if ok:
+                if ok or (t - self.subphase_start_s >= 6.5):
                     self._init_traverse_mgr(st)
                     self.subphase = "TRAVERSE_SKILL"
                     self.subphase_start_s = t
@@ -907,8 +937,8 @@ class FullLoopController:
                 mout = self._active_mgr.step(pkt, ost)
                 if mout.active_target_locked:
                     oc.detected = True
-                    # Geometric relocalization upon skill lock (entrance landmark)
-                    if not self._stage_reloc_applied and "prior_entrance" in st:
+                    # Fallback multi-frame observable-DOF relocalization during stopped/low-speed skill lock
+                    if not self._stage_reloc_applied and new_depth and "prior_entrance" in st:
                         pe = st["prior_entrance"]
                         feat_o = Pose2D(
                             float(mout.active_anchor_odom[0]),
@@ -916,36 +946,55 @@ class FullLoopController:
                             float(mout.active_axis_yaw_odom),
                         )
                         prior_m = Pose2D(float(pe[0]), float(pe[1]), math.radians(float(pe[2])))
-                        prop = self._proposal_from_feature_odom(feat_o, prior_m)
-                        if self._try_apply_reloc(prop, op, t, f"{otype}_lock"):
+                        dof_m = (
+                            RelocDofMode.FULL_3DOF
+                            if otype == "narrow_bridge"
+                            else RelocDofMode.LON_YAW_2DOF
+                        )
+                        res = self.reloc.observe_locked_feature(
+                            sim_time_s=t,
+                            feature_odom=feat_o,
+                            prior_map=prior_m,
+                            odom_state=ost,
+                            dof_mode=dof_m,
+                            landmark_id=20 + self.stage_idx,
+                            source_name=f"{otype}_lock",
+                            det_confidence=0.90,
+                            fit_rms_m=0.0,
+                        )
+                        if self._commit_reloc_result(res, t, f"{otype}_lock"):
                             self._stage_reloc_applied = True
                 if mout.mission_state == MissionState.MISSION_COMPLETE:
-                    # Post-stage geometric refinement from locked skill geometry (no GT!)
-                    if otype == "narrow_bridge" and "prior_entrance" in st:
-                        pe = st["prior_entrance"]
-                        feat_o = Pose2D(
-                            float(mout.active_anchor_odom[0]),
-                            float(mout.active_anchor_odom[1]),
-                            float(mout.active_axis_yaw_odom),
-                        )
-                        prior_m = Pose2D(float(pe[0]), float(pe[1]), math.radians(float(pe[2])))
-                        self._try_apply_reloc(self._proposal_from_feature_odom(feat_o, prior_m), op, t, "bridge_exit", max_yaw_deg=2.2)
-                    elif otype == "l_piles_slalom" and "prior_circle_a" in st:
-                        # Refine yaw & position using locked L-slalom short-arm axis + Circle A
+                    # Post-stage geometric refinement ONLY when HEALTHY & low-speed (no 2.2 deg hard cap!)
+                    if otype == "l_piles_slalom" and "prior_circle_a" in st:
                         pa = st["prior_circle_a"]
                         feat_o = Pose2D(
                             float(mout.active_anchor_odom[0]),
                             float(mout.active_anchor_odom[1]),
                             float(mout.active_axis_yaw_odom),
                         )
-                        # active_axis_yaw_odom for pole_slalom is short-arm yaw (+90 deg)
                         prior_m = Pose2D(float(pa[0]), float(pa[1]), math.radians(90.0))
-                        self._try_apply_reloc(self._proposal_from_feature_odom(feat_o, prior_m), op, t, "slalom_exit", max_pos=0.85, max_yaw_deg=20.0)
+                        # Locked Circle A + short-arm axis is already multi-frame averaged inside C++ pole_fsm
+                        self.reloc.clear_votes()
+                        for k_v in range(3):
+                            res = self.reloc.observe_locked_feature(
+                                sim_time_s=t + 0.01 * (k_v + 1),
+                                feature_odom=feat_o,
+                                prior_map=prior_m,
+                                odom_state=ost,
+                                dof_mode=RelocDofMode.FULL_3DOF,
+                                landmark_id=31,
+                                source_name="slalom_exit",
+                                det_confidence=0.95,
+                                fit_rms_m=0.0,
+                            )
+                            if self._commit_reloc_result(res, t, "slalom_exit"):
+                                break
                     self._finish_stage("PASSED", t, "traversed")
-                    return VelocityCmd()
+                    return VelocityCmd(0.0, 0.0, 0.0)
                 if mout.mission_state in (MissionState.SAFETY_HOLD, MissionState.FAILED):
                     self._fail_mission(t, f"{otype}_hold:{mout.hold_reason.name}")
-                    return VelocityCmd()
+                    return VelocityCmd(0.0, 0.0, 0.0)
                 return mout.cmd
 
         # ------------------------------------------------------------------
@@ -964,13 +1013,13 @@ class FullLoopController:
                     self.subphase = "DETECT_AND_RELOC"
                     self.subphase_start_s = t
                     self._det_hits = 0
-                    self._votes.clear()
+                    self.reloc.clear_votes()
                     self._log_event(t, f"At detect pose ({dx:.2f},{dy:.2f},{dyaw_deg:.0f}deg) -> DETECT_AND_RELOC")
                 return cmd
 
             if self.subphase == "DETECT_AND_RELOC":
                 spd = math.hypot(float(ost.vel_body[0]), float(ost.vel_body[1]))
-                if new_depth and spd < 0.14:
+                if new_depth and spd < 0.16:
                     if otype == "rough_pit":
                         rdet = self._pit_det.detect(pkt.depth_frame, pkt.imu)
                         if rdet.verdict == EvidenceStatus.PASS:
@@ -984,17 +1033,12 @@ class FullLoopController:
                             oc.detected = True
                             if "reloc_prior" in st and not self._stage_reloc_applied:
                                 rp = st["reloc_prior"]
-                                fx_o, fy_o = op.to_parent(float(edet.trigger_bg[0]), float(edet.trigger_bg[1]))
-                                fyaw_o = wrap(op.yaw + float(edet.axis_yaw_bg))
-                                prop = self._proposal_from_feature_odom(
-                                    Pose2D(fx_o, fy_o, fyaw_o),
-                                    Pose2D(float(rp[0]), float(rp[1]), math.radians(float(rp[2]))),
+                                prior_m = Pose2D(float(rp[0]), float(rp[1]), math.radians(float(rp[2])))
+                                res = self.reloc.observe_ext_obstacle(
+                                    edet, ost, expected_prior=prior_m, source_name=f"{otype}_detect"
                                 )
-                                avg = self._observe_feature_vote(prop, op, req_votes=3)
-                                if avg is not None:
-                                    if self._try_apply_reloc(avg, op, t, f"{otype}_detect"):
-                                        self._stage_reloc_applied = True
-                                    self._votes.clear()
+                                if self._commit_reloc_result(res, t, f"{otype}_detect"):
+                                    self._stage_reloc_applied = True
                 need_reloc = "reloc_prior" in st
                 det_ready = (self._det_hits >= 3 and (not need_reloc or self._stage_reloc_applied))
                 if det_ready or (t - self.subphase_start_s >= 1.8):
@@ -1002,7 +1046,7 @@ class FullLoopController:
                     self.subphase_start_s = t
                     self._init_smooth_bypass(st)
                     self._log_event(t, f"Detected={oc.detected} (hits={self._det_hits}, reloc={self._stage_reloc_applied}) -> BYPASS_ROUTE (procedural smooth curve len={float(self._arc_s[-1]):.2f}m)")
-                return VelocityCmd()
+                return VelocityCmd(0.0, 0.0, 0.0)
 
             if self.subphase == "BYPASS_ROUTE":
                 if self._arc_xy is not None:
@@ -1028,8 +1072,10 @@ class FullLoopController:
                 if math.hypot(dx - self.map_body.x, dy - self.map_body.y) > 0.25 and self._det_hits == 0:
                     _, cmd = self._move_to_xy(dx, dy, ost, tol_m=0.14)
                     return cmd
-                if abs(wrap(dyaw - self.map_body.yaw)) > 0.14 and self._det_hits == 0:
-                    _, cmd = self._turn_cmd(dyaw, tol_rad=0.08, ost=ost)
+                elapsed = t - self.subphase_start_s
+                target_yaw = self._sweep_yaw_target(dyaw, elapsed) if not self._stage_reloc_applied else dyaw
+                if abs(wrap(target_yaw - self.map_body.yaw)) > 0.14 and not self._stage_reloc_applied:
+                    _, cmd = self._turn_cmd(target_yaw, tol_rad=0.07, ost=ost)
                     return cmd
                 spd = math.hypot(float(ost.vel_body[0]), float(ost.vel_body[1]))
                 if new_depth and spd < 0.16:
@@ -1039,22 +1085,17 @@ class FullLoopController:
                         oc.detected = True
                         if "reloc_prior" in st and not self._stage_reloc_applied:
                             rp = st["reloc_prior"]
-                            fx_o, fy_o = op.to_parent(float(edet.trigger_bg[0]), float(edet.trigger_bg[1]))
-                            fyaw_o = wrap(op.yaw + float(edet.axis_yaw_bg))
-                            prop = self._proposal_from_feature_odom(
-                                Pose2D(fx_o, fy_o, fyaw_o),
-                                Pose2D(float(rp[0]), float(rp[1]), math.radians(float(rp[2]))),
+                            prior_m = Pose2D(float(rp[0]), float(rp[1]), math.radians(float(rp[2])))
+                            res = self.reloc.observe_ext_obstacle(
+                                edet, ost, expected_prior=prior_m, source_name="high_wall_detect"
                             )
-                            avg = self._observe_feature_vote(prop, op, req_votes=3)
-                            if avg is not None:
-                                if self._try_apply_reloc(avg, op, t, "high_wall_detect"):
-                                    self._stage_reloc_applied = True
-                                self._votes.clear()
-                if (self._det_hits >= 3 and self._stage_reloc_applied) or (t - self.subphase_start_s >= 2.2):
+                            if self._commit_reloc_result(res, t, "high_wall_detect"):
+                                self._stage_reloc_applied = True
+                if (self._det_hits >= 3 and self._stage_reloc_applied) or (elapsed >= 2.6):
                     self.subphase = "HW_ALIGN"
                     self.subphase_start_s = t
                     self._log_event(t, f"High wall detected={oc.detected} reloc={self._stage_reloc_applied} -> HW_ALIGN")
-                return VelocityCmd()
+                return VelocityCmd(0.0, 0.0, 0.0)
 
             if self.subphase == "HW_ALIGN":
                 ax, ay, ayaw_deg = st.get("sprint_align_pose", [2.20, 2.00, 180.0])

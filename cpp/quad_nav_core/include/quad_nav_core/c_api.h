@@ -1438,6 +1438,74 @@ int32_t qnc_mission_manager_get_pole_slalom_output(
     const qnc_mission_manager_t* mgr,
     qnc_pole_slalom_fsm_output_t* out_fsm);
 
+/* =========================================================================
+ * Unified Observable-DOF Obstacle Relocalizer (map -> odom) C API (additive)
+ * ========================================================================= */
+typedef struct qnc_obstacle_relocalizer_t qnc_obstacle_relocalizer_t;
+
+typedef struct qnc_obstacle_reloc_config_t {
+    uint32_t struct_size;
+    double min_odom_confidence;
+    int32_t min_stance_legs;
+    double max_lin_speed_m_s;
+    double max_ang_speed_rad_s;
+    double max_tilt_rad;
+    double min_det_confidence;
+    double max_fit_rms_m;
+    int32_t min_consistent_votes;
+    double max_vote_span_s;
+    double frame_consist_pos_m;
+    double frame_consist_yaw_deg;
+    double max_drift_pos_m;
+    double max_drift_yaw_deg;
+    double min_commit_pos_m;
+    double min_commit_yaw_deg;
+} qnc_obstacle_reloc_config_t;
+
+typedef struct qnc_obstacle_reloc_obs_t {
+    uint32_t struct_size;
+    double sim_time_s;
+    int32_t landmark_id;
+    int32_t dof_mode;  /* 0 = Full 3-DOF (x,y,yaw), 1 = Observable 2-DOF (lon, yaw) */
+    double feature_odom[3];  /* x, y, yaw */
+    double prior_map[3];     /* x, y, yaw */
+    double det_confidence;
+    double fit_rms_m;
+} qnc_obstacle_reloc_obs_t;
+
+typedef struct qnc_obstacle_reloc_result_t {
+    uint32_t struct_size;
+    int32_t status;
+    int32_t applied;
+    int32_t dof_mode;
+    int32_t landmark_id;
+    int32_t pending_votes;
+    int32_t required_votes;
+    double T_map_odom[3];  /* x, y, yaw */
+    double map_body[3];    /* x, y, yaw */
+    double delta_pos_m;
+    double delta_yaw_rad;
+    double delta_x_m;
+    double delta_y_m;
+} qnc_obstacle_reloc_result_t;
+
+uint32_t quad_nav_obstacle_reloc_config_size(void);
+uint32_t quad_nav_obstacle_reloc_obs_size(void);
+uint32_t quad_nav_obstacle_reloc_result_size(void);
+
+void qnc_default_obstacle_reloc_config(qnc_obstacle_reloc_config_t* out_cfg);
+qnc_obstacle_relocalizer_t* qnc_obstacle_relocalizer_create(const qnc_obstacle_reloc_config_t* cfg);
+void qnc_obstacle_relocalizer_destroy(qnc_obstacle_relocalizer_t* reloc);
+void qnc_obstacle_relocalizer_reset(qnc_obstacle_relocalizer_t* reloc, double tx, double ty, double tyaw);
+void qnc_obstacle_relocalizer_set_map_odom(qnc_obstacle_relocalizer_t* reloc, double tx, double ty, double tyaw);
+void qnc_obstacle_relocalizer_clear_votes(qnc_obstacle_relocalizer_t* reloc);
+int32_t qnc_obstacle_relocalizer_get_map_odom(const qnc_obstacle_relocalizer_t* reloc, double out_pose[3]);
+int32_t qnc_obstacle_relocalizer_observe(
+    qnc_obstacle_relocalizer_t* reloc,
+    const qnc_obstacle_reloc_obs_t* obs,
+    const qnc_leg_odom_state_t* odom_state,
+    qnc_obstacle_reloc_result_t* out_res);
+
 #ifdef __cplusplus
 }
 #endif

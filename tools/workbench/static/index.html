@@ -172,8 +172,8 @@
           <div class="pane-corner corner-bl map-legend" aria-hidden="true">
             <span class="leg-item"><i class="leg-line leg-gt"></i>实线 真值</span>
             <span class="leg-item"><i class="leg-line leg-odom"></i>虚线 odom</span>
+            <span class="leg-item"><i class="leg-line leg-map"></i>绿框 map</span>
             <span class="leg-item"><i class="leg-line leg-plan"></i>点线 规划</span>
-            <span class="leg-item"><i class="leg-wedge"></i>扇形 视野</span>
           </div>
 
           <!-- 右下悬浮：当前相关净空与鼠标坐标 -->
@@ -408,6 +408,7 @@
                   <label class="chk-item"><input type="checkbox" id="chkVdbgHud" checked /><span>诊断 HUD</span></label>
                 </div>
                 <div id="visionDbgMetrics" class="vdbg-metrics tabular mt-8">等待深度帧...</div>
+                <div id="relocMetrics" class="vdbg-metrics tabular mt-8">Reloc: NONE | map→odom Δ=(+0.0cm, +0.0cm, +0.0°)</div>
               </div>
             </details>
 
@@ -615,9 +616,10 @@
       <label class="chk-item mt-8"><input type="checkbox" id="chkShowVisionMap" checked /><span>显示视觉点云与检测锁定几何</span></label>
       <div class="legend-full mt-12">
         <div><i class="leg-line leg-gt"></i>青色实线：真值机身轮廓 + 朝向 + 四足(绿) + 后弯小腿(黄)</div>
-        <div><i class="leg-line leg-odom"></i>琥珀虚线：leg_odom 估计位姿 + 漂移连线</div>
+        <div><i class="leg-line leg-odom"></i>琥珀虚线：未校正原始 odom 位姿 + 漂移连线</div>
+        <div><i class="leg-line leg-map"></i>亮绿实框：障碍物扫描校正后的 map 估计位姿</div>
         <div><i class="leg-line leg-plan"></i>草绿点线：当前规划路径</div>
-        <div><i class="leg-dot-obs"></i>橙点 / 绿点：真实深度反投影障碍与地面点云（按 odom 位姿）</div>
+        <div><i class="leg-dot-obs"></i>橙点 / 绿点：真实深度反投影障碍与地面点云（按 map 位姿）</div>
         <div><i class="leg-line leg-vdet"></i>亮青虚框：C++ 检测器实时锁定的障碍几何</div>
         <div><i class="leg-wedge"></i>半透明扇形：D435i 视锥（盲区/丢帧时显示斜纹与文字）</div>
       </div>
