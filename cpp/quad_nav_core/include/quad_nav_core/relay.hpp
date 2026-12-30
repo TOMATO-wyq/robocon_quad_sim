@@ -117,6 +117,7 @@ private:
     void settle_bridge(const LegOdomState& odom, const std::array<double,12>& joints);
     bool aligned() const;
     void clear_observations();
+    void rollback_unmoved_approach(const char* why);
     std::string config_;
     Route route_;
     int mode_;

@@ -2470,6 +2470,224 @@ void test_stage7_relay_and_anticrowd() {
             j_bridge_app.insert(pos + 12, R"({"type":"tire_array","rect":[-0.50,-0.25,-0.15,0.25],"reason":"app"},)");
             expect_route_throw(j_bridge_app, "F2v Route::parse rejects non-active box intruding on bridge approach corridor");
         }
+
+        // F1v-C (Codex 4f75229): single-tick DEGRADED / AIRBORNE during unmoved Phase::Approach
+        // must immediately roll back the unverified lock to Phase::Observe (restoring pre-lock
+        // map->odom and applied_=false), blocking vanished/moving decoys from ever translating
+        // while allowing genuine full static L-poles to cleanly re-lock and translate.
+        {
+            const auto intr = make_d435i_default_intrinsics(424, 240, 58.0);
+            std::array<double, 16> T_bc{};
+            check(extrinsics_to_T_body_optical(make_d435i_default_extrinsics(), T_bc) == Status::kOk,
+                  "Stage7 F1v-C T_bc");
+            const std::array<double, 4> q_id = {1.0, 0.0, 0.0, 0.0};
+            const std::array<double, 12> stand_q = {
+                0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44};
+            const double z_ground = -0.303;
+            std::vector<float> flat_depth, dyn_depth;
+            std::vector<uint8_t> flat_mask, dyn_mask;
+            render_synthetic_scene(intr, T_bc, z_ground, {}, false, false, flat_depth, flat_mask);
+
+            auto mk_odom = [&](double t, double x, double y, double yaw,
+                               double vx, double vy, double wz,
+                               LegOdomHealth health, int stance, double conf) {
+                LegOdomState o{};
+                o.sim_time_s = t;
+                o.initialized = true;
+                o.health = health;
+                o.confidence = conf;
+                o.active_stance_legs = stance;
+                o.pos_odom = {x, y, 0.303};
+                o.quat_odom_body_wxyz = euler_zyx_to_quat_wxyz(0.0, 0.0, yaw);
+                o.vel_body = {vx, vy, 0.0};
+                o.ang_vel_body = {0.0, 0.0, wz};
+                const double sp = stance > 0 ? 0.95 : 0.0;
+                o.stance_prob = {sp, sp, sp, sp};
+                return o;
+            };
+            auto mk_df = [&](double t, int idx, const std::vector<float>& d, const std::vector<uint8_t>& m) {
+                DepthFrameView dv{};
+                dv.sim_time_s = t;
+                dv.step_index = idx;
+                dv.depth_m = d.data();
+                dv.valid_mask = m.data();
+                dv.intrinsics = intr;
+                dv.T_body_optical = T_bc;
+                return dv;
+            };
+
+            // Compact valid 2.0 m bridge -> close observation station [2.60, 0.0] -> L-entry [1.80, -1.60, 0]
+            // so C++ CTest exercises the full Relay state machine quickly even under Debug -O0 UBSan.
+            const std::string compact_route = R"({
+                "frame":"bridge_entrance_x_forward_y_left",
+                "start":[-0.8,0,0],
+                "layout_error_m":0.06,
+                "bounds":[-2.0,-4.0,7.0,2.0],
+                "steps":[
+                    {"id":"deck","type":"narrow_bridge","next":"weave","direction":1,
+                     "entry":[0,0,0],"exit":[2.0,0,0],"width":0.4,"height":0.1},
+                    {"id":"weave","type":"l_piles_slalom","next":null,"direction":1,
+                     "entry":[2.50,-2.00,0],"exit":[5.65,0.25,90],"pitch":0.9,"diameter":0.1,"height":0.1}
+                ],
+                "observation_route":[[2.65,0.0],[2.95,-0.55]],
+                "staging_distance_m":0.59,
+                "occupied":[],
+                "no_turn":[[-0.1,-0.3,2.04,0.3]],
+                "budget":{"timeout_s":180,"search_s":12,"scan_deg":225,"retries":2,"relocations":3}
+            })";
+            rr::Manager base_mgr(compact_route, 2);
+            double t_obs = 0.0, x_obs = 0.0, y_obs = 0.0, yaw_obs = 0.0;
+            {
+                double vx = 0.0, vy = 0.0, wz = 0.0;
+                MissionOutput out{};
+                double prev_bx = -1e9;
+                for (int k = 1; k <= 800; ++k) {
+                    t_obs = 0.02 * k;
+                    const double bx = -0.80 + x_obs;
+                    const bool on_deck = (bx >= 0.02 && bx <= 1.98);
+                    const double z_low = on_deck ? -0.403 : -0.303;
+                    const double z_deck = on_deck ? -0.303 : -0.203;
+                    DepthFrameView dv{};
+                    const DepthFrameView* df = nullptr;
+                    if (k % 4 == 0) {
+                        if (std::abs(bx - prev_bx) > 1e-5) {
+                            const SynthBox deck{1.00 - bx, -y_obs, z_deck, 1.00, 0.20, 0.0};
+                            render_synthetic_scene(intr, T_bc, z_low, {deck}, false, false, dyn_depth, dyn_mask);
+                            prev_bx = bx;
+                        }
+                        dv = mk_df(t_obs, k, dyn_depth, dyn_mask);
+                        df = &dv;
+                    }
+                    auto od = mk_odom(t_obs, x_obs, y_obs, yaw_obs, vx, vy, wz, LegOdomHealth::kHealthy, 4, 0.92);
+                    od.pos_odom[2] = on_deck ? 0.403 : 0.303;
+                    check(base_mgr.step(t_obs, od, 0.0, stand_q, df, &q_id, out) == Status::kOk, "F1v-C bridge step");
+                    vx = out.vx_cmd; vy = out.vy_cmd; wz = out.wz_cmd;
+                    if (base_mgr.report().find(R"("phase":"TRANSIT")") != std::string::npos) break;
+                    x_obs += 0.02 * vx;
+                }
+                check(base_mgr.report().find(R"("phase":"TRANSIT")") != std::string::npos, "F1v-C reached TRANSIT");
+                for (int k = 1; k <= 600; ++k) {
+                    t_obs += 0.02;
+                    DepthFrameView dv = mk_df(t_obs, 2000 + k, flat_depth, flat_mask);
+                    const DepthFrameView* df = (k % 4 == 0) ? &dv : nullptr;
+                    const auto od = mk_odom(t_obs, x_obs, y_obs, yaw_obs, vx, vy, wz, LegOdomHealth::kHealthy, 4, 0.92);
+                    check(base_mgr.step(t_obs, od, 0.0, stand_q, df, &q_id, out) == Status::kOk, "F1v-C transit step");
+                    vx = out.vx_cmd; vy = out.vy_cmd; wz = out.wz_cmd;
+                    if (base_mgr.report().find(R"("phase":"OBSERVE")") != std::string::npos) break;
+                    const double cy = std::cos(yaw_obs), sy = std::sin(yaw_obs);
+                    x_obs += 0.02 * (cy * vx - sy * vy);
+                    y_obs += 0.02 * (sy * vx + cy * vy);
+                    yaw_obs = rr::wrap(yaw_obs + 0.02 * wz);
+                }
+                check(base_mgr.report().find(R"("phase":"OBSERVE")") != std::string::npos, "F1v-C reached OBSERVE");
+                const rr::Pose pre_map = base_mgr.transform();
+                const rr::Pose body_now{pre_map.to_parent({x_obs, y_obs}), rr::wrap(pre_map.yaw + yaw_obs)};
+                const double turn = rr::wrap(std::atan2(-1.60 - body_now.xy.y(), 4.75 - body_now.xy.x()) - body_now.yaw);
+                const int turn_steps = std::max(1, static_cast<int>(std::abs(turn) / 0.012) + 1);
+                for (int i = 0; i < turn_steps + 5; ++i) {
+                    t_obs += 0.02;
+                    const double step_wz = (i < turn_steps) ? (turn / (0.02 * turn_steps)) : 0.0;
+                    if (i < turn_steps) yaw_obs = rr::wrap(yaw_obs + turn / turn_steps);
+                    DepthFrameView dv = mk_df(t_obs, 6700 + i, flat_depth, flat_mask);
+                    const DepthFrameView* df = (i % 4 == 0) ? &dv : nullptr;
+                    const auto od = mk_odom(t_obs, x_obs, y_obs, yaw_obs, 0.0, 0.0, step_wz, LegOdomHealth::kHealthy, 4, 0.92);
+                    check(base_mgr.step(t_obs, od, 0.0, stand_q, df, &q_id, out) == Status::kOk, "F1v-C face corner");
+                }
+            }
+            const rr::Pose pre_map = base_mgr.transform();
+
+            auto run_pause_case = [&](int mode, LegOdomHealth fault_h) {
+                // mode: 0 = decoy vanishes after fault, 1 = decoy runs 0.50 m/s after fault, 2 = genuine static full L
+                rr::Manager mgr = base_mgr;
+                double t = t_obs, x = x_obs, y = y_obs, yaw = yaw_obs;
+                double vx = 0.0, vy = 0.0, wz = 0.0;
+                MissionOutput out{};
+                const double x0 = x, y0 = y;
+                bool saw_lock = false, rolled_back_on_fault = false, saw_translation = false;
+                int lock_i = -1;
+                std::vector<SynthBox> prev_boxes;
+                bool has_prev_render = false;
+                const int max_i = (mode == 2) ? 280 : 120;
+                for (int i = 1; i <= max_i; ++i) {
+                    t += 0.02;
+                    const rr::XY cur_b = pre_map.to_parent({x, y});
+                    const double cur_a = rr::wrap(pre_map.yaw + yaw);
+                    const double ca = std::cos(cur_a), sa = std::sin(cur_a);
+                    DepthFrameView dv{};
+                    const DepthFrameView* df = nullptr;
+                    if (i % 2 == 0) {
+                        const int j = i / 2 - 1;
+                        std::vector<rr::XY> posts = {{2.95, -2.00}, {3.85, -2.00}, {4.75, -2.00}, {5.65, -2.00}};
+                        if (mode == 2) {
+                            posts.push_back({5.65, -1.10});
+                            posts.push_back({5.65, -0.20});
+                        } else if (mode == 0) {
+                            if (j < 17) posts.push_back({5.65, -1.10});
+                        } else {
+                            posts.push_back({5.65, -1.10 + 0.50 * 0.04 * std::max(0, j - 17)});
+                        }
+                        std::vector<SynthBox> boxes;
+                        for (const auto& p : posts) {
+                            const double lx = ca * (p.x() - cur_b.x()) + sa * (p.y() - cur_b.y());
+                            const double ly = -sa * (p.x() - cur_b.x()) + ca * (p.y() - cur_b.y());
+                            if (lx > 0.25) boxes.push_back({lx, ly, z_ground + 0.10, 0.045, 0.045, 0.0});
+                        }
+                        bool same_scene = has_prev_render && boxes.size() == prev_boxes.size();
+                        for (std::size_t bi = 0; same_scene && bi < boxes.size(); ++bi) {
+                            if (std::abs(boxes[bi].cx - prev_boxes[bi].cx) > 1e-6 ||
+                                std::abs(boxes[bi].cy - prev_boxes[bi].cy) > 1e-6) {
+                                same_scene = false;
+                            }
+                        }
+                        if (!same_scene) {
+                            render_synthetic_scene(intr, T_bc, z_ground, boxes, false, false, dyn_depth, dyn_mask);
+                            prev_boxes = boxes;
+                            has_prev_render = true;
+                        }
+                        dv = mk_df(t, 9000 + i, dyn_depth, dyn_mask);
+                        df = &dv;
+                    }
+                    const bool inject = (lock_i > 0 && i == lock_i + 14);
+                    const LegOdomHealth h_use = inject ? fault_h : LegOdomHealth::kHealthy;
+                    const int st_use = inject ? (fault_h == LegOdomHealth::kAirborne ? 0 : 1) : 4;
+                    const double cf_use = inject ? 0.30 : 0.92;
+                    const auto od = mk_odom(t, x, y, yaw, vx, vy, wz, h_use, st_use, cf_use);
+                    check(mgr.step(t, od, 0.0, stand_q, df, &q_id, out) == Status::kOk, "F1v-C observe/approach step");
+                    vx = out.vx_cmd; vy = out.vy_cmd; wz = out.wz_cmd;
+                    const std::string rep = mgr.report();
+                    if (!saw_lock && rep.find(R"("phase":"APPROACH")") != std::string::npos) {
+                        saw_lock = true;
+                        lock_i = i;
+                    }
+                    if (inject) {
+                        const bool back_obs = rep.find(R"("phase":"OBSERVE")") != std::string::npos;
+                        const bool tf_restored = (mgr.transform().xy - pre_map.xy).norm() < 1e-9 &&
+                                                 std::abs(rr::wrap(mgr.transform().yaw - pre_map.yaw)) < 1e-9;
+                        rolled_back_on_fault = back_obs && tf_restored;
+                    }
+                    if (std::abs(vx) > 1e-9 || std::abs(vy) > 1e-9) saw_translation = true;
+                    const double cy = std::cos(yaw), sy = std::sin(yaw);
+                    x += 0.02 * (cy * vx - sy * vy);
+                    y += 0.02 * (sy * vx + cy * vy);
+                    yaw = rr::wrap(yaw + 0.02 * wz);
+                    if (mode == 2 && rolled_back_on_fault && saw_translation && std::hypot(x - x0, y - y0) > 0.20) {
+                        break;
+                    }
+                }
+                const double net_d = std::hypot(x - x0, y - y0);
+                check(saw_lock, "F1v-C entered APPROACH before fault");
+                check(rolled_back_on_fault, "F1v-C single-tick fault in unmoved APPROACH rolled back to OBSERVE & pre_lock_map");
+                if (mode == 2) {
+                    check(saw_translation && net_d > 0.20, "F1v-C genuine static L re-locks & translates after single-tick fault");
+                } else {
+                    check(!saw_translation && net_d < 1e-9, "F1v-C vanished/moving decoy after single-tick fault emits 0 translation");
+                }
+            };
+            run_pause_case(0, LegOdomHealth::kDegraded);
+            run_pause_case(0, LegOdomHealth::kAirborne);
+            run_pause_case(1, LegOdomHealth::kDegraded);
+            run_pause_case(2, LegOdomHealth::kDegraded);
+        }
     }
 
     // Stage 6 Codex final-acceptance regressions:

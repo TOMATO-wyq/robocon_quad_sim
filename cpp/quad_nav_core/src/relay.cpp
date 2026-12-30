@@ -75,8 +75,26 @@ void Manager::clear_observations() {
     bridge_votes_.clear();
     rear_seen_={{-1.,-1.}};
 }
+void Manager::rollback_unmoved_approach(const char* why) {
+    if (phase_!=Phase::Approach || approach_moved_) return;
+    map_=pre_lock_map_;
+    body_=compose(map_,pose_);
+    applied_=false;
+    approach_short_odom_.clear();
+    approach_abort_=false;
+    rejected_=why;
+    change(Phase::Observe);
+    if (scan_start_>=0.) since_=scan_start_;
+    scan_started_=false;
+    target_yaw_=wrap(body_.yaw+bearing(body_,route_.entry.xy));
+}
 void Manager::recover(const char* why) {
     if (phase_==Phase::Done || phase_==Phase::Hold || phase_==Phase::Recover) return;
+    if (phase_==Phase::Approach && !approach_moved_) {
+        map_=pre_lock_map_;
+        body_=compose(map_,pose_);
+        applied_=false;
+    }
     if (mode_<2 || attempt_>=route_.retries || phase_==Phase::Weave ||
         (phase_==Phase::Bridge && ever_moved_)) {
         stop(why);
@@ -108,6 +126,11 @@ void Manager::interrupt(double stamp) {
 void Manager::invalidate(double stamp) {
     if (stamp<=barrier_) return;
     barrier_=std::max(stamp,now_);
+    if (phase_==Phase::Approach && !approach_moved_) {
+        map_=pre_lock_map_;
+        body_=compose(map_,pose_);
+        applied_=false;
+    }
     clear_observations();
     // One degraded stance sample stops the current tick. Keep an already
     // committed skill and require a new healthy depth epoch before resuming.
@@ -123,7 +146,7 @@ void Manager::observe_poles(double stamp, const Pose& at) {
     while (!views_.empty() && stamp-views_.front().first>1.5) views_.pop_front();
     // Prune stale odom-frame pole tracks before 1-to-1 nearest-neighbor association.
     // Non-dynamic tracks expire after <= 0.16 s (4 depth frames) so a blinking decoy can never
-    // stitch across a 0.28-0.32 s gap; dynamic tracks retain their tag slightly longer (0.35 s).
+    // stitch across a 0.28-0.32 s gap; dynamic tracks retain their tag slightly longer (0.45 s).
     pole_tracks_.erase(
         std::remove_if(pole_tracks_.begin(), pole_tracks_.end(),
             [&](const PoleTrack& tr) {
@@ -316,9 +339,9 @@ void Manager::observe_poles(double stamp, const Pose& at) {
             // Anti-crowd Gate 3 (odom-frame dynamic stripping + Static-before-Vote):
             // 1) Dynamic tracks are immediately stripped and retracted from views_.
             // 2) Before Phase::Weave, a pole candidate MUST pass multi-frame stationary dwell
-            //    (>= 6 hits, >= 0.195 s span, <= 0.060 m max spread) before entering views_,
-            //    match_corner(), or front_votes_, blocking single-frame flashes and movers
-            //    (0.5/0.8/1.5 m/s) from ever locking a fake corner before stripping triggers.
+            //    (>= 7 hits, >= 0.235 s span, <= 0.036 m max spread and <= 0.036 m anchor drift)
+            //    before entering views_, match_corner(), or front_votes_, blocking single-frame
+            //    flashes and movers (0.25-1.5 m/s) from ever locking a fake corner.
             if (tr.dynamic) {
                 ++dynamic_rejected_;
                 continue;
@@ -721,6 +744,14 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
                     approach_short_odom_.push_back(tr.pts.back().second);
                 }
             }
+            if (approach_short_odom_.empty()) {
+                map_=pre_lock_map_;
+                body_=compose(map_,pose_);
+                applied_=false;
+                stable_lock_=false;
+                matches_=0;
+                return;
+            }
             change(Phase::Approach);
             return;
         }
@@ -754,6 +785,12 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
             approach_short_odom_.clear();
             approach_abort_=false;
             recover("approach_target_lost_or_dynamic");
+            return;
+        }
+        // Hard invariant guard: never allow planar translation or latch approach_moved_
+        // if an unmoved Approach lost its live short-arm verification evidence or lock.
+        if (!approach_moved_ && (!applied_ || approach_short_odom_.empty())) {
+            rollback_unmoved_approach("approach_missing_short_arm_evidence");
             return;
         }
         // Hold stationary briefly right after lock so observe_poles() confirms locked short-arm
@@ -869,7 +906,12 @@ Status Manager::step(double now,const LegOdomState& od,double age,
                     ++degraded_streak_;
                     if (++unsupported_>=8) stop("lost_support");
                     else if (degraded_streak_>=4) invalidate(od.sim_time_s);
-                    else { barrier_=std::max(od.sim_time_s,now_); clear_observations(); }
+                    else {
+                        barrier_=std::max(od.sim_time_s,now_);
+                        const bool unmoved_approach=(phase_==Phase::Approach && !approach_moved_);
+                        clear_observations();
+                        if (unmoved_approach) rollback_unmoved_approach("approach_evidence_cleared");
+                    }
                 }
             } else if (age<0. || age>.15 || now-od.sim_time_s>.15 || od.sim_time_s>now+.001) {
                 ++degraded_streak_;
@@ -891,7 +933,9 @@ Status Manager::step(double now,const LegOdomState& od,double age,
                     invalidate(od.sim_time_s);
                 } else {
                     barrier_=std::max(od.sim_time_s,now_);
+                    const bool unmoved_approach=(phase_==Phase::Approach && !approach_moved_);
                     clear_observations();
+                    if (unmoved_approach) rollback_unmoved_approach("approach_evidence_cleared");
                 }
             } else if (od.sim_time_s>previous_ && od.sim_time_s>barrier_) {
                 previous_=od.sim_time_s;

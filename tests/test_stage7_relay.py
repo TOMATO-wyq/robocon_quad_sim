@@ -1465,3 +1465,118 @@ def test_stage7_f1v_a_b_blink_stitching_and_approach_pretranslation_guard() -> N
         assert not translated and dist < 1e-9, (
             f"F1v-B {label} translated after fake lock: translated={translated} dist={dist:.4f} rep={rep}"
         )
+
+
+def test_stage7_f1v_unmoved_approach_single_fault_rollback() -> None:
+    """
+    Permanent regression for Codex 4f75229 Item 1 (F1v-C):
+    A single DEGRADED or AIRBORNE tick during unmoved Phase::Approach MUST immediately roll back
+    the unverified lock to Phase::Observe (restoring pre_lock_map_ and applied_=false) instead of
+    clearing approach_short_odom_ while leaving Approach active.
+    - Vanished or 0.50 m/s fleeing short-arm decoy after that fault -> 0 translation, exact rollback.
+    - Genuine static ±12 mm full L-poles after that fault -> rolls back, re-locks cleanly, translates.
+    """
+    flat_d = _render_cylinders_depth([], w=424, h=240)
+
+    def _run_pause_case(scene_fn, fault_health: LegOdomHealth, *, steps: int = 310):
+        mgr = Relay(mode="search")
+        try:
+            t, x, y = _drive_relay_across_bridge_to_transit(mgr)
+            yaw = 0.0
+            for step_k in range(1, 3500):
+                t += 0.02
+                out = mgr.step(
+                    _mk_packet(t, 2000 + step_k, flat_d if step_k % 2 == 0 else None),
+                    _mk_odom(t, x, y, yaw),
+                )
+                if mgr.report()["phase"] == "OBSERVE":
+                    break
+                c, s = math.cos(yaw), math.sin(yaw)
+                x += 0.02 * (c * out.cmd.vx - s * out.cmd.vy)
+                y += 0.02 * (s * out.cmd.vx + c * out.cmd.vy)
+                yaw += 0.02 * out.cmd.wz
+            assert mgr.report()["phase"] == "OBSERVE"
+            bx, by, ba = mgr.report()["map_body"]
+            goal = math.atan2(-3.60 - by, 8.60 - bx)
+            turn = math.atan2(math.sin(goal - ba), math.cos(goal - ba))
+            n = max(1, int(abs(turn) / 0.012) + 1)
+            for i in range(n + 5):
+                t += 0.02
+                yaw += turn / n if i < n else 0.0
+                mgr.step(
+                    _mk_packet(t, 6700 + i, flat_d if i % 2 == 0 else None),
+                    _mk_odom(t, x, y, yaw, wz=turn / (0.02 * n) if i < n else 0.0),
+                )
+            pre_map = list(mgr.report()["map_odom"])
+            mx, my, ma = pre_map
+            cm, sm = math.cos(ma), math.sin(ma)
+            x0, y0 = x, y
+            vx = vy = wz = 0.0
+            lock_i = None
+            rolled_back = False
+            translated = False
+            for i in range(1, steps + 1):
+                t += 0.02
+                a = yaw + ma
+                c, s_a = math.cos(a), math.sin(a)
+                bx = mx + cm * x - sm * y
+                by = my + sm * x + cm * y
+                df = None
+                if i % 2 == 0:
+                    j = i // 2 - 1
+                    scene = scene_fn(j)
+                    bg = [
+                        (c * (px - bx) + s_a * (py - by), -s_a * (px - bx) + c * (py - by), 0.05, 0.10)
+                        for px, py in scene
+                    ]
+                    df = _render_cylinders_depth([p for p in bg if p[0] > 0.1], w=424, h=240)
+                inject = (i == 33)
+                h_use = fault_health if inject else LegOdomHealth.HEALTHY
+                st_use = (0 if fault_health == LegOdomHealth.AIRBORNE else 1) if inject else 4
+                cf_use = 0.30 if inject else 0.92
+                out = mgr.step(
+                    _mk_packet(t, 9000 + i, df),
+                    _mk_odom(t, x, y, yaw, vx=vx, vy=vy, wz=wz, health=h_use, stance=st_use, conf=cf_use),
+                )
+                rep = mgr.report()
+                vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+                if lock_i is None and rep["phase"] == "APPROACH":
+                    lock_i = i
+                if inject:
+                    rolled_back = (rep["phase"] == "OBSERVE" and rep["map_odom"] == pre_map)
+                if abs(vx) > 1e-9 or abs(vy) > 1e-9:
+                    translated = True
+                cy, sy = math.cos(yaw), math.sin(yaw)
+                x += 0.02 * (cy * vx - sy * vy)
+                y += 0.02 * (sy * vx + cy * vy)
+                yaw += 0.02 * wz
+            return lock_i, rolled_back, translated, math.hypot(x - x0, y - y0), mgr.report()
+        finally:
+            mgr.close()
+
+    long_arm = [(6.80 + 0.90 * k, -4.0) for k in range(4)]
+    all_posts = long_arm + [(9.50, -3.10), (9.50, -2.20)]
+    gone_17 = lambda j: all_posts[:5] if j < 17 else long_arm
+    run_17 = lambda j: long_arm + [(9.50, -3.10 + 0.50 * 0.04 * max(0, j - 17))]
+    jitter_12 = lambda j: [
+        (u + 0.012 * math.cos(j * 2.3 + k), v + 0.012 * math.sin(j * 2.3 + k))
+        for k, (u, v) in enumerate(all_posts)
+    ]
+
+    for tag, fn, fh in [
+        ("pause_gone_DEGRADED", gone_17, LegOdomHealth.DEGRADED),
+        ("pause_gone_AIRBORNE", gone_17, LegOdomHealth.AIRBORNE),
+        ("pause_run_DEGRADED", run_17, LegOdomHealth.DEGRADED),
+        ("pause_run_AIRBORNE", run_17, LegOdomHealth.AIRBORNE),
+    ]:
+        lock_i, rolled_back, translated, dist, rep = _run_pause_case(fn, fh, steps=310)
+        assert lock_i is not None and lock_i < 33, f"{tag} did not lock before fault: {lock_i}"
+        assert rolled_back, f"{tag} failed to roll back to OBSERVE + pre_lock_map on tick 33"
+        assert not translated and dist < 1e-9, f"{tag} emitted false translation: dist={dist:.4f} rep={rep}"
+        assert rep["phase"] != "DONE", f"{tag} falsely reported DONE"
+
+    lock_j, rolled_j, trans_j, dist_j, rep_j = _run_pause_case(jitter_12, LegOdomHealth.DEGRADED, steps=310)
+    assert lock_j is not None and rolled_j, f"pause_jitter did not lock & roll back cleanly: {lock_j} {rolled_j}"
+    assert trans_j and dist_j > 0.50 and rep_j["dynamic_rejected"] == 0, (
+        f"pause_jitter failed to re-lock and translate after single DEGRADED tick: dist={dist_j:.4f} rep={rep_j}"
+    )
