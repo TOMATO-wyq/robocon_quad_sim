@@ -28,6 +28,8 @@ struct PolePoint {
     double x;
     double y;
     double h;
+    int32_t u;
+    int32_t v;
 };
 
 // Fit a 2D circle (cx, cy, r) via Kasa algebraic fit + Huber IRLS Gauss-Newton refinement.
@@ -128,26 +130,28 @@ bool fit_circle_2d_robust(
     return std::isfinite(cx_out) && std::isfinite(cy_out) && std::isfinite(r_out) && std::isfinite(rms_out);
 }
 
-// Fixed-radius 2-DoF Huber circle-center fit (prevents 3-DoF radius collapse on far poles <10px).
+// Fixed-radius 2-DoF Huber circle-center fit with leading-edge initialization and
+// behind-center downweighting (resists background-mixed flying pixels dragged behind the pole).
 bool fit_circle_center_fixed_radius_huber(
     const std::vector<Eigen::Vector2d>& pts,
     double fixed_r,
     const Eigen::Vector2d& view_dir,
+    double s_front,
+    double lat_center,
     double& cx_out,
     double& cy_out,
     double& rms_out) noexcept {
     if (pts.size() < 4 || !(fixed_r > 0.005)) {
         return false;
     }
-    Eigen::Vector2d mean = Eigen::Vector2d::Zero();
-    for (const auto& p : pts) mean += p;
-    mean /= static_cast<double>(pts.size());
-    // Initialize center behind the front-facing surface along view_dir by fixed_r
-    double cx = mean.x() + fixed_r * view_dir.x();
-    double cy = mean.y() + fixed_r * view_dir.y();
+    const Eigen::Vector2d perp_dir(-view_dir.y(), view_dir.x());
+    // Initialize center at leading-edge front apex + fixed_r along view_dir (unbiased even under trailing outliers)
+    Eigen::Vector2d init_c = (s_front + fixed_r) * view_dir + lat_center * perp_dir;
+    double cx = init_c.x();
+    double cy = init_c.y();
 
     constexpr double kHuber = 0.008;
-    for (int iter = 0; iter < 6; ++iter) {
+    for (int iter = 0; iter < 8; ++iter) {
         Eigen::Matrix2d H = Eigen::Matrix2d::Zero();
         Eigen::Vector2d g = Eigen::Vector2d::Zero();
         for (const auto& p : pts) {
@@ -156,7 +160,13 @@ bool fit_circle_center_fixed_radius_huber(
             const double dist = std::hypot(dx, dy);
             if (dist < 1e-6) continue;
             const double res = dist - fixed_r;
-            const double w = (std::abs(res) <= kHuber) ? 1.0 : (kHuber / std::abs(res));
+            double w = (std::abs(res) <= kHuber) ? 1.0 : (kHuber / std::abs(res));
+            // Real visible cylinder wall pixels always lie in front of the cylinder center;
+            // strongly downweight trailing pixels behind the center along view_dir.
+            const double behind = dx * view_dir.x() + dy * view_dir.y();
+            if (behind > 0.005) {
+                w *= 0.15;
+            }
             Eigen::Vector2d J(-dx / dist, -dy / dist);
             H += w * (J * J.transpose());
             g += w * J * res;
@@ -172,13 +182,19 @@ bool fit_circle_center_fixed_radius_huber(
         if (sn < 1e-5) break;
     }
     double sq_sum = 0.0;
+    double w_sum = 0.0;
     for (const auto& p : pts) {
-        const double err = std::hypot(p.x() - cx, p.y() - cy) - fixed_r;
-        sq_sum += err * err;
+        const double dx = p.x() - cx;
+        const double dy = p.y() - cy;
+        const double err = std::hypot(dx, dy) - fixed_r;
+        const double behind = dx * view_dir.x() + dy * view_dir.y();
+        const double wt = (behind > 0.005) ? 0.25 : 1.0;
+        sq_sum += wt * err * err;
+        w_sum += wt;
     }
     cx_out = cx;
     cy_out = cy;
-    rms_out = std::sqrt(sq_sum / static_cast<double>(pts.size()));
+    rms_out = std::sqrt(sq_sum / std::max(1e-6, w_sum));
     return std::isfinite(cx_out) && std::isfinite(cy_out) && std::isfinite(rms_out);
 }
 
@@ -343,37 +359,120 @@ Status PoleSlalomDetector::detect_from_grid(
     std::vector<PolePoint> elev_pts;
     elev_pts.reserve(4096);
 
-    const std::size_t n_pix = static_cast<std::size_t>(grid.width) *
-                              static_cast<std::size_t>(grid.height);
+    const int32_t gw = grid.width;
+    const int32_t gh = grid.height;
+    const auto* g_valid = grid.valid.data();
+    const auto* g_depth = grid.depth_m.data();
     const double h_hi_cap = cfg_.height_max_m + 0.08;
     const double h_overhead_min = cfg_.height_max_m + 0.06;
-    for (std::size_t i = 0; i < n_pix; ++i) {
-        if (grid.valid[i] == 0U) {
-            continue;
-        }
-        const double x = static_cast<double>(grid.px[i]);
-        const double y = static_cast<double>(grid.py[i]);
-        const double h = static_cast<double>(grid.h_rel[i]);
-        if (x < x_min || x > x_max || y < y_min || y > y_max) {
-            continue;
-        }
-        const int32_t ix = static_cast<int32_t>((x - x_min) / kCellM);
-        const int32_t iy = static_cast<int32_t>((y - y_min) / kCellM);
-        if (ix < 0 || ix >= nx || iy < 0 || iy >= ny) {
-            continue;
-        }
-        if (h > h_overhead_min && h <= 1.80) {
-            auto& oc = overhead_cell_cnt[static_cast<std::size_t>(iy * nx + ix)];
-            if (oc < 65000U) {
-                ++oc;
+
+    // Edge-jump flying-pixel detector (never fills NaN or smooths across edges; purely skips
+    // foreground-background mixed transition pixels and isolated mid-air spikes).
+    auto is_edge_flying_pixel = [&](int32_t u, int32_t v, std::size_t idx) noexcept -> bool {
+        const float dc = g_depth[idx];
+        const float edge_tol = std::max(0.016f, 0.008f * dc);
+        const float jump_th = std::max(0.055f, 0.025f * dc);
+        const float far_jump = std::max(0.070f, 0.030f * dc);
+        const float pull_tol = 0.030f + 0.010f * dc;
+
+        // 1) Monotonic mid-air bridge pixel strictly between near foreground and far background
+        if (u > 0 && u + 1 < gw) {
+            const std::size_t il = idx - 1;
+            const std::size_t ir = idx + 1;
+            if (g_valid[il] != 0U && g_valid[ir] != 0U) {
+                const float dl = g_depth[il];
+                const float dr = g_depth[ir];
+                if (std::abs(dl - dr) > jump_th &&
+                    ((dl < dc - edge_tol && dc < dr - edge_tol) ||
+                     (dr < dc - edge_tol && dc < dl - edge_tol))) {
+                    return true;
+                }
             }
         }
-        if (h < cfg_.slice_h_min_m || h > h_hi_cap) {
-            continue;
+        if (v > 0 && v + 1 < gh) {
+            const std::size_t iu = idx - static_cast<std::size_t>(gw);
+            const std::size_t id = idx + static_cast<std::size_t>(gw);
+            if (g_valid[iu] != 0U && g_valid[id] != 0U) {
+                const float du = g_depth[iu];
+                const float dd = g_depth[id];
+                if (std::abs(du - dd) > jump_th &&
+                    ((du < dc - edge_tol && dc < dd - edge_tol) ||
+                     (dd < dc - edge_tol && dc < du - edge_tol))) {
+                    return true;
+                }
+            }
         }
-        const int32_t p_idx = static_cast<int32_t>(elev_pts.size());
-        elev_pts.push_back(PolePoint{x, y, h});
-        cell_pts[static_cast<std::size_t>(iy * nx + ix)].push_back(p_idx);
+
+        // 2) Silhouette pixel adjacent to background/occlusion pulled behind its foreground neighbor
+        const bool far_l = (u == 0) || (g_valid[idx - 1] == 0U) || (g_depth[idx - 1] - dc > far_jump);
+        const bool far_r = (u + 1 >= gw) || (g_valid[idx + 1] == 0U) || (g_depth[idx + 1] - dc > far_jump);
+        if (far_r && u > 0 && g_valid[idx - 1] != 0U && (dc - g_depth[idx - 1] > pull_tol)) {
+            return true;
+        }
+        if (far_l && u + 1 < gw && g_valid[idx + 1] != 0U && (dc - g_depth[idx + 1] > pull_tol)) {
+            return true;
+        }
+        const bool far_u = (v == 0) || (g_valid[idx - static_cast<std::size_t>(gw)] == 0U) ||
+                           (g_depth[idx - static_cast<std::size_t>(gw)] - dc > far_jump);
+        if (far_u && v + 1 < gh && g_valid[idx + static_cast<std::size_t>(gw)] != 0U &&
+            (dc - g_depth[idx + static_cast<std::size_t>(gw)] > pull_tol)) {
+            return true;
+        }
+
+        // 3) Isolated mid-air flying pixel (< 2 continuous valid 8-neighbors)
+        const float cont_tol = std::max(0.035f, 0.022f * dc);
+        int32_t cont8 = 0;
+        for (int32_t dv = -1; dv <= 1; ++dv) {
+            const int32_t nv = v + dv;
+            if (nv < 0 || nv >= gh) continue;
+            const std::size_t row = static_cast<std::size_t>(nv) * static_cast<std::size_t>(gw);
+            for (int32_t du = -1; du <= 1; ++du) {
+                if (du == 0 && dv == 0) continue;
+                const int32_t nu = u + du;
+                if (nu < 0 || nu >= gw) continue;
+                const std::size_t nidx = row + static_cast<std::size_t>(nu);
+                if (g_valid[nidx] != 0U && std::abs(g_depth[nidx] - dc) <= cont_tol) {
+                    if (++cont8 >= 2) return false;
+                }
+            }
+        }
+        return cont8 < 2;
+    };
+
+    for (int32_t v = 0; v < gh; ++v) {
+        const std::size_t row_off = static_cast<std::size_t>(v) * static_cast<std::size_t>(gw);
+        for (int32_t u = 0; u < gw; ++u) {
+            const std::size_t i = row_off + static_cast<std::size_t>(u);
+            if (g_valid[i] == 0U) {
+                continue;
+            }
+            const double x = static_cast<double>(grid.px[i]);
+            const double y = static_cast<double>(grid.py[i]);
+            const double h = static_cast<double>(grid.h_rel[i]);
+            if (x < x_min || x > x_max || y < y_min || y > y_max) {
+                continue;
+            }
+            const int32_t ix = static_cast<int32_t>((x - x_min) / kCellM);
+            const int32_t iy = static_cast<int32_t>((y - y_min) / kCellM);
+            if (ix < 0 || ix >= nx || iy < 0 || iy >= ny) {
+                continue;
+            }
+            if (h > h_overhead_min && h <= 1.80) {
+                auto& oc = overhead_cell_cnt[static_cast<std::size_t>(iy * nx + ix)];
+                if (oc < 65000U) {
+                    ++oc;
+                }
+            }
+            if (h < cfg_.slice_h_min_m || h > h_hi_cap) {
+                continue;
+            }
+            if (is_edge_flying_pixel(u, v, i)) {
+                continue;
+            }
+            const int32_t p_idx = static_cast<int32_t>(elev_pts.size());
+            elev_pts.push_back(PolePoint{x, y, h, u, v});
+            cell_pts[static_cast<std::size_t>(iy * nx + ix)].push_back(p_idx);
+        }
     }
 
     if (static_cast<int32_t>(elev_pts.size()) < cfg_.min_pole_points_far) {
@@ -421,10 +520,12 @@ Status PoleSlalomDetector::detect_from_grid(
                 continue;
             }
 
-            // Compute height quantiles and XY bounding span
+            // Compute height quantiles and robust XY bounding span
             double min_x = 1e9, max_x = -1e9, min_y = 1e9, max_y = -1e9;
-            std::vector<double> hs;
+            std::vector<double> hs, xs_all, ys_all;
             hs.reserve(comp_pts.size());
+            xs_all.reserve(comp_pts.size());
+            ys_all.reserve(comp_pts.size());
             for (int32_t pid : comp_pts) {
                 const auto& p = elev_pts[static_cast<std::size_t>(pid)];
                 min_x = std::min(min_x, p.x);
@@ -432,13 +533,28 @@ Status PoleSlalomDetector::detect_from_grid(
                 min_y = std::min(min_y, p.y);
                 max_y = std::max(max_y, p.y);
                 hs.push_back(p.h);
+                xs_all.push_back(p.x);
+                ys_all.push_back(p.y);
             }
-            const double span_x = max_x - min_x;
-            const double span_y = max_y - min_y;
-            if (span_x > cfg_.max_cluster_span_m || span_y > cfg_.max_cluster_span_m) {
+            std::sort(xs_all.begin(), xs_all.end());
+            std::sort(ys_all.begin(), ys_all.end());
+            const double raw_span_x = max_x - min_x;
+            const double raw_span_y = max_y - min_y;
+            double span_x = raw_span_x;
+            double span_y = raw_span_y;
+            if (comp_pts.size() >= 16) {
+                const std::size_t q02 = static_cast<std::size_t>(0.02 * static_cast<double>(comp_pts.size() - 1));
+                const std::size_t q98 = static_cast<std::size_t>(0.98 * static_cast<double>(comp_pts.size() - 1));
+                span_x = xs_all[q98] - xs_all[q02];
+                span_y = ys_all[q98] - ys_all[q02];
+            }
+            if (span_x > cfg_.max_cluster_span_m || span_y > cfg_.max_cluster_span_m ||
+                raw_span_x > cfg_.max_cluster_span_m + 0.08 ||
+                raw_span_y > cfg_.max_cluster_span_m + 0.08) {
                 continue;
             }
-            const double approx_x = 0.5 * (min_x + max_x);
+            const double approx_x = xs_all[xs_all.size() / 2];
+            const double approx_y = ys_all[ys_all.size() / 2];
             const bool is_far_pole = (approx_x > cfg_.far_pole_dist_m);
             const int32_t req_pts = is_far_pole ? cfg_.min_pole_points_far : cfg_.min_pole_points;
             if (static_cast<int32_t>(comp_pts.size()) < req_pts) {
@@ -448,6 +564,21 @@ Status PoleSlalomDetector::detect_from_grid(
             std::sort(hs.begin(), hs.end());
             const double h_p95 = hs[static_cast<std::size_t>(0.95 * static_cast<double>(hs.size() - 1))];
             if (h_p95 < cfg_.height_min_m || h_p95 > cfg_.height_max_m) {
+                continue;
+            }
+
+            // Reject bottom-FOV-clipped clusters: when the bottom edge of the camera image
+            // cuts off the front wall of a very close pole (<0.70 m), fitting the remaining rear
+            // top-cap produces a +60..90 mm backward bias that corrupts the tracked pole position!
+            bool touches_bottom_fov = false;
+            for (int32_t pid : comp_pts) {
+                const auto& p = elev_pts[static_cast<std::size_t>(pid)];
+                if (p.v >= gh - 2) {
+                    touches_bottom_fov = true;
+                    break;
+                }
+            }
+            if (touches_bottom_fov) {
                 continue;
             }
 
@@ -461,6 +592,11 @@ Status PoleSlalomDetector::detect_from_grid(
                 }
             }
             if (wall_xy.size() < 5) {
+                // On near poles, a cluster with <5 vertical wall points is a pure flat top-cap disk;
+                // fitting a hollow cylinder circle to a filled disk shifts center backward by +50 mm!
+                if (!is_far_pole) {
+                    continue;
+                }
                 wall_xy.clear();
                 for (int32_t pid : comp_pts) {
                     const auto& p = elev_pts[static_cast<std::size_t>(pid)];
@@ -468,26 +604,61 @@ Status PoleSlalomDetector::detect_from_grid(
                 }
             }
 
-            Eigen::Vector2d approx_c(0.5 * (min_x + max_x), 0.5 * (min_y + max_y));
+            Eigen::Vector2d approx_c(approx_x, approx_y);
             const double view_norm = approx_c.norm();
             if (view_norm < 1e-4) {
                 continue;
             }
             const Eigen::Vector2d view_dir = approx_c / view_norm;
             const Eigen::Vector2d perp_dir(-view_dir.y(), view_dir.x());
-            double lat_min = 1e9, lat_max = -1e9, front_min = 1e9;
+
+            // Leading-edge front-arc filtering: genuine cylinder front-wall pixels always lie
+            // within [s_front, s_front + R]; reject trailing background-mixed flying pixels!
+            std::vector<double> fwds;
+            fwds.reserve(wall_xy.size());
             for (const auto& pt : wall_xy) {
+                fwds.push_back(pt.dot(view_dir));
+            }
+            std::sort(fwds.begin(), fwds.end());
+            const std::size_t front_q_idx = (fwds.size() >= 10)
+                ? static_cast<std::size_t>(0.08 * static_cast<double>(fwds.size() - 1))
+                : 0U;
+            const double s_front_rob = fwds[front_q_idx];
+            const double front_neg_margin = is_far_pole ? 0.025 : 0.015;
+            const double front_band = is_far_pole
+                ? (cfg_.nominal_radius_m + 0.018 + 0.012 * std::max(0.0, approx_x - cfg_.far_pole_dist_m))
+                : (cfg_.nominal_radius_m + 0.012);
+
+            std::vector<Eigen::Vector2d> front_xy;
+            front_xy.reserve(wall_xy.size());
+            for (const auto& pt : wall_xy) {
+                const double sf = pt.dot(view_dir);
+                if (sf >= s_front_rob - front_neg_margin && sf <= s_front_rob + front_band) {
+                    front_xy.push_back(pt);
+                }
+            }
+            const std::vector<Eigen::Vector2d>& fit_xy =
+                (front_xy.size() >= static_cast<std::size_t>(is_far_pole ? 5 : 8)) ? front_xy : wall_xy;
+
+            std::vector<double> lats;
+            lats.reserve(fit_xy.size());
+            double lat_min = 1e9, lat_max = -1e9;
+            for (const auto& pt : fit_xy) {
                 const double s_lat = pt.dot(perp_dir);
-                const double s_fwd = pt.dot(view_dir);
+                lats.push_back(s_lat);
                 lat_min = std::min(lat_min, s_lat);
                 lat_max = std::max(lat_max, s_lat);
-                front_min = std::min(front_min, s_fwd);
             }
+            std::sort(lats.begin(), lats.end());
+            const double lat_center = 0.5 * (lat_min + lat_max);
             const double chord_w = lat_max - lat_min;
 
             double cx = 0.0, cy = 0.0, r_fit = cfg_.nominal_radius_m, rms = 0.0;
             bool fit_ok = false;
             double arc_deg = 0.0;
+            const double eff_max_rms = is_far_pole
+                ? std::min(0.032, cfg_.max_circle_rms_m + 0.008 * std::max(0.0, approx_x - cfg_.far_pole_dist_m))
+                : cfg_.max_circle_rms_m;
 
             if (is_far_pole) {
                 // Far-pole 2-DoF fixed-radius Huber center fit + chord width gate [0.045, 0.14] m
@@ -495,18 +666,81 @@ Status PoleSlalomDetector::detect_from_grid(
                     continue;
                 }
                 fit_ok = fit_circle_center_fixed_radius_huber(
-                    wall_xy, cfg_.nominal_radius_m, view_dir, cx, cy, rms);
+                    fit_xy, cfg_.nominal_radius_m, view_dir, s_front_rob, lat_center, cx, cy, rms);
                 r_fit = cfg_.nominal_radius_m;
-                arc_deg = fit_ok ? compute_arc_span_deg(wall_xy, cx, cy) : 0.0;
-                if (!fit_ok || rms > cfg_.max_circle_rms_m || arc_deg < cfg_.min_arc_span_far_deg) {
+
+                // At far range (> 1.80 m) under D435i z^2/F radial noise (rms > 6 mm), 2D circle
+                // fitting couples radial noise into large tangential center swings (+/-45 mm!).
+                // Decouple tangential (high-precision angular median) from radial (front-surface
+                // median + 0.85 * R, exact for a uniformly sampled visible cylinder semicircle).
+                if (approx_x > 1.80 && (!fit_ok || rms > 0.006)) {
+                    std::vector<double> fit_fwds;
+                    fit_fwds.reserve(fit_xy.size());
+                    for (const auto& pt : fit_xy) {
+                        fit_fwds.push_back(pt.dot(view_dir));
+                    }
+                    std::sort(fit_fwds.begin(), fit_fwds.end());
+                    const double s_med = fit_fwds[fit_fwds.size() / 2];
+                    const double t_med = lats[lats.size() / 2];
+                    const Eigen::Vector2d c_dec =
+                        (s_med + 0.85 * cfg_.nominal_radius_m) * view_dir + t_med * perp_dir;
+                    double sq_dec = 0.0;
+                    for (const auto& pt : fit_xy) {
+                        const double err = (pt - c_dec).norm() - cfg_.nominal_radius_m;
+                        sq_dec += err * err;
+                    }
+                    const double rms_dec = std::sqrt(sq_dec / static_cast<double>(fit_xy.size()));
+                    if (std::isfinite(rms_dec) && rms_dec <= eff_max_rms * 1.15) {
+                        cx = c_dec.x();
+                        cy = c_dec.y();
+                        rms = std::min(rms, rms_dec);
+                        fit_ok = true;
+                    }
+                }
+                arc_deg = fit_ok ? compute_arc_span_deg(fit_xy, cx, cy) : 0.0;
+                if (!fit_ok || rms > eff_max_rms || arc_deg < cfg_.min_arc_span_far_deg) {
                     continue;
                 }
             } else {
                 if (chord_w < 1.30 * cfg_.radius_min_m || chord_w > 2.60 * cfg_.radius_max_m) {
                     continue;
                 }
-                fit_ok = fit_circle_2d_robust(wall_xy, cx, cy, r_fit, rms);
-                arc_deg = fit_ok ? compute_arc_span_deg(wall_xy, cx, cy) : 0.0;
+                // Validate cylindrical radius via 3-DoF fit (rejects flat walls/oversized boxes),
+                // then anchor final center with leading-edge fixed-radius Huber to eliminate
+                // radius-center coupling bias from residual edge flying pixels!
+                double cx3 = 0.0, cy3 = 0.0, r3 = 0.0, rms3 = 0.0;
+                const bool fit3_ok = fit_circle_2d_robust(fit_xy, cx3, cy3, r3, rms3);
+                const bool r3_valid = fit3_ok && r3 >= cfg_.radius_min_m && r3 <= cfg_.radius_max_m &&
+                                      rms3 <= cfg_.max_circle_rms_m;
+                const bool r3_clean = r3_valid && rms3 <= 0.003 &&
+                                      std::abs(r3 - cfg_.nominal_radius_m) <= 0.004;
+                if (r3_clean) {
+                    cx = cx3;
+                    cy = cy3;
+                    r_fit = r3;
+                    rms = rms3;
+                    fit_ok = true;
+                } else {
+                    double cx2 = 0.0, cy2 = 0.0, rms2 = 0.0;
+                    const bool fit2_ok = fit_circle_center_fixed_radius_huber(
+                        fit_xy, cfg_.nominal_radius_m, view_dir, s_front_rob, lat_center, cx2, cy2, rms2);
+
+                    if (fit2_ok && rms2 <= cfg_.max_circle_rms_m &&
+                        (r3_valid || (fit3_ok && r3 >= cfg_.radius_min_m * 0.85 && r3 <= cfg_.radius_max_m * 1.20))) {
+                        cx = cx2;
+                        cy = cy2;
+                        r_fit = r3_valid ? r3 : cfg_.nominal_radius_m;
+                        rms = rms2;
+                        fit_ok = true;
+                    } else if (r3_valid) {
+                        cx = cx3;
+                        cy = cy3;
+                        r_fit = r3;
+                        rms = rms3;
+                        fit_ok = true;
+                    }
+                }
+                arc_deg = fit_ok ? compute_arc_span_deg(fit_xy, cx, cy) : 0.0;
                 if (!fit_ok ||
                     r_fit < cfg_.radius_min_m || r_fit > cfg_.radius_max_m ||
                     rms > cfg_.max_circle_rms_m ||
@@ -518,8 +752,8 @@ Status PoleSlalomDetector::detect_from_grid(
             // Verify fitted center is consistent with front surface along view ray
             const Eigen::Vector2d c_fit(cx, cy);
             const double c_fwd = c_fit.dot(view_dir);
-            if (c_fwd < front_min + 0.35 * cfg_.radius_min_m ||
-                c_fwd > front_min + 2.2 * cfg_.radius_max_m) {
+            if (c_fwd < s_front_rob + 0.35 * cfg_.radius_min_m ||
+                c_fwd > s_front_rob + 2.2 * cfg_.radius_max_m) {
                 continue;
             }
 

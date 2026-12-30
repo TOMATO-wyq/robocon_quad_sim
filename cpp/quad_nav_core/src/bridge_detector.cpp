@@ -528,7 +528,8 @@ Status BridgeDetector::detect(
                     const double h_nb = static_cast<double>(grid_scratch_.h_rel[nidx]);
                     const double dx_m = static_cast<double>(grid_scratch_.px[nidx]) - x_cur;
                     const double dy_m = static_cast<double>(grid_scratch_.py[nidx]) - y_cur;
-                    if (std::abs(h_nb - h_cur) <= 0.025 && (dx_m * dx_m + dy_m * dy_m) <= 0.09) {
+                    const double bfs_dh_tol = (x_cur > 1.8) ? 0.030 : 0.025;
+                    if (std::abs(h_nb - h_cur) <= bfs_dh_tol && (dx_m * dx_m + dy_m * dy_m) <= 0.09) {
                         pix_label[nidx] = cid;
                         q.push(nidx);
                     }
@@ -640,12 +641,27 @@ Status BridgeDetector::detect(
             continue;
         }
 
-        // Step 5a: Strict top-plane fit + surface quality gate (crushes rough gravel/wood blocks!)
+        // Step 5a: Distance-adaptive top-plane fit + surface quality gate
+        // Accounts for grazing z^2/F stereo noise on far bridge decks (>1.25 m) while still
+        // strictly crushing rough gravel/wood blocks and wide platforms!
+        double comp_dist_sum = 0.0;
+        for (const auto& p : comp_pts) {
+            comp_dist_sum += std::hypot(p.x(), p.y());
+        }
+        const double comp_mean_dist = comp_dist_sum / static_cast<double>(std::max<std::size_t>(1, comp_pts.size()));
+        const double dist_excess = std::max(0.0, comp_mean_dist - 1.25);
+        const double eff_max_rms = std::max(
+            cfg_.max_plane_rms_m,
+            std::min(0.0145, cfg_.max_plane_rms_m + 0.0045 * dist_excess));
+        const double eff_ransac_th = std::max(
+            cfg_.max_plane_rms_m * 1.25,
+            std::min(0.022, eff_max_rms * 1.55));
+
         PlaneModel top_plane{};
         std::vector<uint8_t> inlier_mask;
         fit_plane_ransac_gravity_constrained(
             comp_pts,
-            cfg_.max_plane_rms_m * 1.25,
+            eff_ransac_th,
             cfg_.max_plane_tilt_deg,
             90,
             0xB41D6E01ULL + static_cast<uint64_t>(ci_idx) * 37ULL,
@@ -674,9 +690,15 @@ Status BridgeDetector::detect(
         cand.plane_tilt_deg = top_plane.normal_tilt_deg;
         cand.inlier_point_count = top_plane.inlier_count;
 
-        if (top_plane.rms_m > cfg_.max_plane_rms_m ||
+        const double eff_min_inlier_ratio = (comp_mean_dist >= 1.20 && top_plane.rms_m >= 0.003)
+            ? std::min(cfg_.min_plane_inlier_ratio, 0.76)
+            : ((comp_mean_dist > 1.50)
+                ? std::min(cfg_.min_plane_inlier_ratio, 0.80)
+                : cfg_.min_plane_inlier_ratio);
+
+        if (top_plane.rms_m > eff_max_rms ||
             top_plane.normal_tilt_deg > cfg_.max_plane_tilt_deg ||
-            plane_inlier_ratio < cfg_.min_plane_inlier_ratio) {
+            plane_inlier_ratio < eff_min_inlier_ratio) {
             cand.reject_reason = BridgeRejectReason::kPlaneQualityFailed;
             if (!found_pass && best_score < -70.0) {
                 best_res = cand;
@@ -777,8 +799,8 @@ Status BridgeDetector::detect(
             }
 
             const double max_slope = (pass == 0) ? std::tan(25.0 * kDegToRad) : std::tan(12.0 * kDegToRad);
-            line_left = fit_edge_line_ransac(fit_s, fit_tl, 0.015, max_slope, mask_l);
-            line_right = fit_edge_line_ransac(fit_s, fit_tr, 0.015, max_slope, mask_r);
+            line_left = fit_edge_line_ransac(fit_s, fit_tl, 0.018, max_slope, mask_l);
+            line_right = fit_edge_line_ransac(fit_s, fit_tr, 0.018, max_slope, mask_r);
             if (!line_left.valid || !line_right.valid) {
                 edge_fit_ok = false;
                 break;
@@ -827,8 +849,8 @@ Status BridgeDetector::detect(
                     edge_fit_ok = false;
                     break;
                 }
-                line_left = fit_edge_line_ransac(fit_s, fit_tl, 0.015, std::tan(10.0 * kDegToRad), mask_l);
-                line_right = fit_edge_line_ransac(fit_s, fit_tr, 0.015, std::tan(10.0 * kDegToRad), mask_r);
+                line_left = fit_edge_line_ransac(fit_s, fit_tl, 0.018, std::tan(10.0 * kDegToRad), mask_l);
+                line_right = fit_edge_line_ransac(fit_s, fit_tr, 0.018, std::tan(10.0 * kDegToRad), mask_r);
                 edge_fit_ok = line_left.valid && line_right.valid;
             }
         }
@@ -865,7 +887,7 @@ Status BridgeDetector::detect(
         for (const auto& sl : slices) {
             const double tl_pred = line_left.slope * sl.s + line_left.intercept;
             const double tr_pred = line_right.slope * sl.s + line_right.intercept;
-            if (std::abs(sl.t_left - tl_pred) <= 0.020 && std::abs(sl.t_right - tr_pred) <= 0.020) {
+            if (std::abs(sl.t_left - tl_pred) <= 0.022 && std::abs(sl.t_right - tr_pred) <= 0.022) {
                 if (sl.s < s_cov_min) s_cov_min = sl.s;
                 if (sl.s > s_cov_max) s_cov_max = sl.s;
                 cov_widths.push_back(sl.t_left - sl.t_right);
@@ -886,16 +908,25 @@ Status BridgeDetector::detect(
         std::vector<double> widths_sorted = cov_widths;
         std::sort(widths_sorted.begin(), widths_sorted.end());
         const double width_med = widths_sorted[widths_sorted.size() / 2];
-        const std::size_t idx_p05 = static_cast<std::size_t>(std::floor(0.05 * static_cast<double>(widths_sorted.size() - 1)));
-        const std::size_t idx_p95 = static_cast<std::size_t>(std::ceil(0.95 * static_cast<double>(widths_sorted.size() - 1)));
+        const bool noisy_deck = (top_plane.rms_m > 0.0015 && widths_sorted.size() >= 10);
+        const double q_lo = noisy_deck ? 0.10 : 0.05;
+        const double q_hi = noisy_deck ? 0.90 : 0.95;
+        const std::size_t idx_p05 = static_cast<std::size_t>(std::floor(q_lo * static_cast<double>(widths_sorted.size() - 1)));
+        const std::size_t idx_p95 = static_cast<std::size_t>(std::ceil(q_hi * static_cast<double>(widths_sorted.size() - 1)));
         const double width_fluct = widths_sorted[idx_p95] - widths_sorted[idx_p05];
 
         // Also check observed maximum transverse span across ALL slices (lower bound > width_max rejects wide platforms!)
-        double max_slice_width = 0.0;
+        // Use 95th percentile of slice widths when >=12 slices so 1 noisy edge pixel cannot mimic a wide platform,
+        // while any genuinely wide platform (0.80 m) fails by >35 cm on every slice!
+        std::vector<double> all_slice_widths;
+        all_slice_widths.reserve(slices.size());
         for (const auto& sl : slices) {
-            const double w_sl = sl.t_left - sl.t_right;
-            if (w_sl > max_slice_width) max_slice_width = w_sl;
+            all_slice_widths.push_back(sl.t_left - sl.t_right);
         }
+        std::sort(all_slice_widths.begin(), all_slice_widths.end());
+        const double max_slice_width = (all_slice_widths.size() >= 12)
+            ? all_slice_widths[static_cast<std::size_t>(0.95 * static_cast<double>(all_slice_widths.size() - 1))]
+            : all_slice_widths.back();
 
         cand.width_m = width_med;
         cand.width_fluctuation_m = width_fluct;
@@ -909,7 +940,10 @@ Status BridgeDetector::detect(
             }
             continue;
         }
-        if (width_fluct > cfg_.max_width_fluctuation_m) {
+        const double eff_max_width_fluct = std::max(
+            cfg_.max_width_fluctuation_m,
+            std::min(0.058, cfg_.max_width_fluctuation_m + 4.5 * std::max(0.0, top_plane.rms_m - 0.0015)));
+        if (width_fluct > eff_max_width_fluct) {
             cand.reject_reason = BridgeRejectReason::kWidthFluctuationTooHigh;
             if (!found_pass && best_score < -30.0) {
                 best_res = cand;
@@ -1107,7 +1141,7 @@ Status BridgeDetector::detect(
         for (double sv : entry_s_samples) {
             entry_devs.push_back(std::abs(sv - s_entry));
         }
-        if (median_inplace(entry_devs) > 0.025) {
+        if (median_inplace(entry_devs) > 0.030) {
             cand.reject_reason = BridgeRejectReason::kOrientationAmbiguous;
             continue;
         }

@@ -215,6 +215,16 @@ void Manager::observe_poles(double stamp, const Pose& at) {
         }
     };
 
+    auto median_dbl = [](std::vector<double>& v) -> double {
+        const std::size_t mid = v.size() / 2;
+        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(mid), v.end());
+        if ((v.size() & 1U) == 1U) return v[mid];
+        const double hi = v[mid];
+        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(mid - 1),
+                         v.begin() + static_cast<std::ptrdiff_t>(mid));
+        return 0.5 * (v[mid - 1] + hi);
+    };
+
     for (const auto& c : cands) {
         if (obs_used[c.obs_i] || tr_used[c.tr_i]) continue;
         obs_used[c.obs_i] = true;
@@ -227,34 +237,181 @@ void Manager::observe_poles(double stamp, const Pose& at) {
         }
         tr.last_t = stamp;
         ++tr.hits;
-        if (!tr.dynamic && tr.anchor_n < 3 && (xy - tr.anchor_xy).norm() <= 0.025) {
-            tr.sum_xy += xy;
-            ++tr.anchor_n;
-            tr.anchor_xy = tr.sum_xy / static_cast<double>(tr.anchor_n);
+
+        // Compute robust median center across recent window to suppress z^2 quantization jitter.
+        {
+            std::vector<double> xs, ys;
+            xs.reserve(tr.pts.size());
+            ys.reserve(tr.pts.size());
+            for (const auto& pt : tr.pts) {
+                xs.push_back(pt.second.x());
+                ys.push_back(pt.second.y());
+            }
+            tr.robust_xy = XY(median_dbl(xs), median_dbl(ys));
         }
 
-        double max_disp = 0.0;
-        double best_speed = 0.0;
-        for (const auto& pt : tr.pts) {
-            const double d_xy = (xy - pt.second).norm();
-            if (d_xy > max_disp) max_disp = d_xy;
-            const double dt_p = stamp - pt.first;
-            if (dt_p >= 0.035 && d_xy >= 0.038) {
-                const double spd = d_xy / dt_p;
-                if (spd > best_speed) best_speed = spd;
+        // Decompose displacements into ray-radial (z^2 disparity uncertainty) and
+        // ray-tangential (high angular accuracy) relative to the camera/observer at `at.xy`.
+        const XY ray_vec = tr.robust_xy - at.xy;
+        const double range_m = ray_vec.norm();
+        const XY u_rad = (range_m > 1e-4) ? (ray_vec / range_m) : XY(1.0, 0.0);
+        const XY u_tan(-u_rad.y(), u_rad.x());
+
+        // D435i physical radial uncertainty scales as z^2/F; keep exact legacy 36/38/45 mm
+        // thresholds for near range (<= 1.6 m) and adapt radial-only tolerance smoothly at 2-3.5 m.
+        const double rad_excess = std::max(0.0, 0.0046 * range_m * range_m - 0.012);
+        const double rad_static_tol = 0.036 + 2.4 * rad_excess;
+        const double rad_dyn_disp   = 0.038 + 2.6 * rad_excess;
+        const double rad_anchor_dyn = 0.045 + 2.6 * rad_excess;
+        const double rad_dyn_spd    = std::max(0.18, rad_dyn_disp / 0.16);
+
+        // Initialize anchor robustly over the first 3 stationary hits: guard tangential
+        // displacement strictly against the immutable first point (tr.pts.front()) so a steady
+        // walker can NEVER drag anchor_xy along with it!
+        if (!tr.dynamic && tr.hits <= 3 && tr.anchor_n < 3) {
+            const double dt_from_first = std::abs((xy - tr.pts.front().second).dot(u_tan));
+            const double dr_from_first = std::abs((xy - tr.pts.front().second).dot(u_rad));
+            if (dt_from_first <= 0.025 && dr_from_first <= rad_static_tol) {
+                tr.sum_xy += xy;
+                ++tr.anchor_n;
+                tr.anchor_xy = tr.robust_xy;
             }
         }
-        const double anchor_disp = (xy - tr.anchor_xy).norm();
-        const bool was_dynamic = tr.dynamic;
-        // Aligned static-confirmation and dynamic-revocation thresholds (zero grey zone):
-        // any track moving >= 38 mm at >= 0.18 m/s (catches 0.25 m/s steady movers & post-dwell
-        // startups) or drifting >= 45 mm from its initial stationary anchor latches dynamic,
-        // retracts all historical points from views_, and resets pending corner match votes.
-        if ((tr.hits >= 2 && max_disp >= 0.038 && best_speed >= 0.18) ||
-            (tr.hits >= 3 && anchor_disp >= 0.045)) {
-            tr.dynamic = true;
-            tr.confirmed_static = false;
+
+        double max_disp_t = 0.0;
+        double best_speed_t = 0.0;
+        double max_disp_r = 0.0;
+        double best_speed_r = 0.0;
+        for (const auto& pt : tr.pts) {
+            const XY dvec = xy - pt.second;
+            const double d_t = std::abs(dvec.dot(u_tan));
+            const double d_r = std::abs(dvec.dot(u_rad));
+            if (d_t > max_disp_t) max_disp_t = d_t;
+            if (d_r > max_disp_r) max_disp_r = d_r;
+            const double dt_p = stamp - pt.first;
+            if (dt_p >= 0.035) {
+                if (d_t >= 0.038) {
+                    const double spd_t = d_t / dt_p;
+                    if (spd_t > best_speed_t) best_speed_t = spd_t;
+                }
+                if (d_r >= rad_dyn_disp) {
+                    const double spd_r = d_r / dt_p;
+                    if (spd_r > best_speed_r) best_speed_r = spd_r;
+                }
+            }
         }
+        const XY a_vec = xy - tr.anchor_xy;
+        const double anchor_disp_t = std::abs(a_vec.dot(u_tan));
+        const double anchor_disp_r = std::abs(a_vec.dot(u_rad));
+        const XY rob_a_vec = tr.robust_xy - tr.anchor_xy;
+        const double rob_anchor_t = std::abs(rob_a_vec.dot(u_tan));
+        const double rob_anchor_r = std::abs(rob_a_vec.dot(u_rad));
+
+        // Sustained monotonic radial velocity & split-half median drift test:
+        // prevents pure-radial movers (0.25-1.5 m/s along camera ray) from hiding inside the
+        // distance-adaptive radial quantization envelope, while requiring a >= 0.35 s span
+        // so short-window D435i coarse-AR drift (tau=0.50 s) on static 3 m posts never false-trips.
+        bool radial_sustained_mover = false;
+        bool radial_drift_suspect = false;
+        const double span_t = stamp - tr.pts.front().first;
+        if (tr.pts.size() >= 6 && span_t >= 0.195) {
+            const std::size_t n_pts = tr.pts.size();
+            const std::size_t half_n = n_pts / 2;
+            std::vector<double> r_early, r_late;
+            r_early.reserve(half_n);
+            r_late.reserve(n_pts - half_n);
+            double t_mean = 0.0, r_mean = 0.0;
+            std::vector<double> ts(n_pts), rs(n_pts);
+            const double t0 = tr.pts.front().first;
+            for (std::size_t k = 0; k < n_pts; ++k) {
+                ts[k] = tr.pts[k].first - t0;
+                rs[k] = (tr.pts[k].second - at.xy).dot(u_rad);
+                t_mean += ts[k];
+                r_mean += rs[k];
+                if (k < half_n) r_early.push_back(rs[k]);
+                else r_late.push_back(rs[k]);
+            }
+            t_mean /= static_cast<double>(n_pts);
+            r_mean /= static_cast<double>(n_pts);
+            double s_tt = 0.0, s_tr = 0.0;
+            for (std::size_t k = 0; k < n_pts; ++k) {
+                const double dt_k = ts[k] - t_mean;
+                s_tt += dt_k * dt_k;
+                s_tr += dt_k * (rs[k] - r_mean);
+            }
+            const double v_r = (s_tt > 1e-6) ? (s_tr / s_tt) : 0.0;
+            const double dr_half = std::abs(median_dbl(r_late) - median_dbl(r_early));
+            if (span_t >= 0.35 && std::abs(v_r) >= 0.28 && dr_half >= (0.048 + 1.45 * rad_excess)) {
+                radial_sustained_mover = true;
+            }
+            if (dr_half > (0.045 + 1.80 * rad_excess) ||
+                (span_t >= 0.35 && std::abs(v_r) >= 0.30 && dr_half >= (0.045 + 1.15 * rad_excess))) {
+                radial_drift_suspect = true;
+            }
+        }
+
+        const bool was_dynamic = tr.dynamic;
+        // Aligned static-confirmation and dynamic-revocation thresholds:
+        // At <= 1.8 m, keep exact single-frame strictness.
+        // At > 1.8 m (thin 7 px poles under D435i noise + gait sway), keep tight tangential
+        // bounds (tiny +5 mm slack only at > 2.2 m) and require 2 consecutive departing frames
+        // or a large jump (>= 62 mm at >= 0.35 m/s) before permanently latching tr.dynamic.
+        const double far_tan_slack = std::clamp(0.008 * std::max(0.0, range_m - 2.2), 0.0, 0.008);
+        const double tan_static_tol = 0.036 + far_tan_slack;
+        const double tan_anchor_dyn = 0.045 + far_tan_slack;
+        const bool dyn_tan =
+            (tr.hits >= 2 && max_disp_t >= (0.038 + far_tan_slack) && best_speed_t >= 0.18) ||
+            (tr.hits >= 3 && anchor_disp_t >= tan_anchor_dyn);
+        const bool dyn_rad =
+            (tr.hits >= 2 && max_disp_r >= rad_dyn_disp && best_speed_r >= rad_dyn_spd) ||
+            (tr.hits >= 3 && anchor_disp_r >= rad_anchor_dyn) ||
+            radial_sustained_mover;
+
+        if (range_m <= 1.8) {
+            if (dyn_tan || dyn_rad) {
+                tr.dynamic = true;
+                tr.confirmed_static = false;
+            }
+        } else {
+            const bool cur_departing =
+                (anchor_disp_t >= tan_static_tol) || (anchor_disp_r >= rad_anchor_dyn) ||
+                dyn_tan || dyn_rad;
+            if (cur_departing) {
+                ++tr.dyn_streak;
+            } else {
+                tr.dyn_streak = 0;
+            }
+            const bool huge_jump =
+                (tr.hits >= 2 && ((max_disp_t >= 0.062 && best_speed_t >= 0.35) ||
+                                  anchor_disp_t >= 0.072 ||
+                                  max_disp_r >= rad_dyn_disp * 1.8));
+            if (radial_sustained_mover || huge_jump || tr.dyn_streak >= 2 ||
+                (tr.hits >= 4 && rob_anchor_t >= tan_anchor_dyn)) {
+                tr.dynamic = true;
+                tr.confirmed_static = false;
+            }
+        }
+
+        // Trimmed spread check for far static confirmation (tolerates 1 isolated glitch frame
+        // inside a >= 7-frame window while keeping tight tangential consistency).
+        double eff_spread_t = max_disp_t;
+        double eff_spread_r = max_disp_r;
+        if (range_m > 1.8 && tr.pts.size() >= 7) {
+            std::vector<double> dev_t, dev_r;
+            dev_t.reserve(tr.pts.size());
+            dev_r.reserve(tr.pts.size());
+            for (const auto& pt : tr.pts) {
+                const XY dv = pt.second - tr.robust_xy;
+                dev_t.push_back(std::abs(dv.dot(u_tan)));
+                dev_r.push_back(std::abs(dv.dot(u_rad)));
+            }
+            std::sort(dev_t.begin(), dev_t.end());
+            std::sort(dev_r.begin(), dev_r.end());
+            const std::size_t q_idx = tr.pts.size() - 2;  // drop single worst outlier frame
+            eff_spread_t = dev_t[q_idx];
+            eff_spread_r = dev_r[q_idx];
+        }
+
         if (tr.dynamic) {
             if (!was_dynamic) {
                 matches_ = 0;
@@ -262,10 +419,13 @@ void Manager::observe_poles(double stamp, const Pose& at) {
             }
             retract_track(tr);
         } else if (tr.hits >= 7 && (stamp - tr.first_t) >= 0.235 &&
-                   max_disp <= 0.036 && anchor_disp <= 0.036) {
+                   tr.dyn_streak == 0 &&
+                   eff_spread_t <= tan_static_tol && rob_anchor_t <= tan_static_tol &&
+                   eff_spread_r <= rad_static_tol && rob_anchor_r <= rad_static_tol &&
+                   !radial_drift_suspect) {
             tr.confirmed_static = true;
         } else {
-            // Never coast on a stale confirmed_static flag once spread exceeds 36 mm.
+            // Never coast on a stale confirmed_static flag once spread exceeds tolerance.
             tr.confirmed_static = false;
         }
         raw_obs[c.obs_i].track_idx = static_cast<int>(c.tr_i);
@@ -279,6 +439,7 @@ void Manager::observe_poles(double stamp, const Pose& at) {
         tr.anchor_n = 1;
         tr.sum_xy = raw_obs[oi].xy;
         tr.anchor_xy = raw_obs[oi].xy;
+        tr.robust_xy = raw_obs[oi].xy;
         tr.pts.emplace_back(stamp, raw_obs[oi].xy);
         raw_obs[oi].track_idx = static_cast<int>(pole_tracks_.size());
         pole_tracks_.push_back(std::move(tr));
@@ -352,7 +513,7 @@ void Manager::observe_poles(double stamp, const Pose& at) {
             }
 
             if (tr.confirmed_static) {
-                measurements.push_back(obs);
+                measurements.push_back(tr.robust_xy);
             }
             // At handoff the other posts in this same L are landmarks.
             // Admit only observed, associated posts, never predicted map points.
@@ -361,12 +522,27 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                     [&](const XY& ref){ return (ref-m).norm()<assoc_r; })) {
                 auto& adjusted=current_posts_.poles[current_posts_.num_poles++];
                 adjusted=p;
-                const auto body_now=pose_.to_local(obs);
+                const auto body_now=pose_.to_local(tr.confirmed_static ? tr.robust_xy : obs);
                 adjusted.center_bg={body_now.x(),body_now.y()};
             }
             if (tr.confirmed_static) {
-                if ((m-route_.poles[0]).norm()<.12) { first=true; a=obs; }
-                if ((m-route_.poles[1]).norm()<.12) { second=true; b=obs; }
+                const XY m_rob = map_.to_parent(tr.robust_xy);
+                if ((m_rob-route_.poles[0]).norm()<.12) { first=true; a=tr.robust_xy; }
+                if ((m_rob-route_.poles[1]).norm()<.12) { second=true; b=tr.robust_xy; }
+            }
+        }
+    } else {
+        // Even when the single-frame pitch graph rejects (e.g. a walking distractor momentarily
+        // steps outside [0.78, 1.02] m from the nearest static pole), still record Gate 3 dynamic
+        // rejections for active dynamic tracks inside a nominal route post's prior zone.
+        for (const auto& ro : raw_obs) {
+            const auto& tr = pole_tracks_[static_cast<std::size_t>(ro.track_idx)];
+            if (!tr.dynamic) continue;
+            const XY m = map_.to_parent(ro.xy);
+            const bool near_prior_post = std::any_of(route_.poles.begin(), route_.poles.end(),
+                [&](const XY& ref){ return (ref - m).norm() <= 0.42; });
+            if (near_prior_post) {
+                ++dynamic_rejected_;
             }
         }
     }
@@ -455,16 +631,21 @@ void Manager::observe_poles(double stamp, const Pose& at) {
     views_.emplace_back(stamp,measurements);
     std::vector<XY> all;
     for (const auto& v:views_) all.insert(all.end(),v.second.begin(),v.second.end());
-    const auto match=match_corner(route_,map_,all);
+    const auto match=match_corner(route_,map_,all,at.xy);
     if (!match) { stable_lock_=false; matches_=0; rejected_="ambiguous_or_conflicting_landmark"; return; }
     // Require live current-frame confirmed-static support on BOTH arms (at least one long-arm/
     // corner post P0..P3 AND at least one short-arm post P4..P5) so two collinear long-arm posts
     // can NEVER complete a corner lock using a vanished or departed short-arm history point.
     int agree=0, agree_long=0, agree_short=0;
     for (const auto& pt:measurements) {
-        const XY mp = match->map_odom.to_parent(pt);
+        const XY ray = pt - at.xy;
+        const double dist = ray.norm();
+        const XY ur = (dist > 1e-4) ? (ray / dist) : XY(1.0, 0.0);
+        const XY ut(-ur.y(), ur.x());
+        const double rad_agree_tol = std::min(0.095, 0.055 + 0.025 * std::max(0.0, dist - 1.8));
         for (int idx=0; idx<6; ++idx) {
-            if ((mp - route_.poles[static_cast<std::size_t>(idx)]).norm() < .055) {
+            const XY e_odom = pt - match->map_odom.to_local(route_.poles[static_cast<std::size_t>(idx)]);
+            if (std::abs(e_odom.dot(ut)) < 0.055 && std::abs(e_odom.dot(ur)) < rad_agree_tol) {
                 ++agree;
                 if (idx < 4) ++agree_long;
                 else ++agree_short;
@@ -739,9 +920,9 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
             approach_short_odom_.clear();
             for (const auto& tr : pole_tracks_) {
                 if (tr.dynamic || !tr.confirmed_static || tr.pts.empty()) continue;
-                const XY mp = map_.to_parent(tr.pts.back().second);
+                const XY mp = map_.to_parent(tr.robust_xy);
                 if ((mp - route_.poles[4]).norm() < 0.25 || (mp - route_.poles[5]).norm() < 0.25) {
-                    approach_short_odom_.push_back(tr.pts.back().second);
+                    approach_short_odom_.push_back(tr.robust_xy);
                 }
             }
             if (approach_short_odom_.empty()) {

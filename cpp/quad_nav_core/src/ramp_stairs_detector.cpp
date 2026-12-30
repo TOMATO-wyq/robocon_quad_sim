@@ -293,29 +293,112 @@ Status RampStairsDetector::detect_from_grid(
         : cfg_.support.foot_support_z_bg_m;
     const bool standing_above_floor =
         (!seg.has_ground_plane) || (seg.reference_z_bg < foot_z - 0.14);
-    const double h_ref_z = standing_above_floor ? foot_z : seg.reference_z_bg;
+
+    // Build tilt-compensated local reference plane (n_ref, d_ref):
+    // 1) If standing on a measured ground/landing plane, use its measured normal & offset
+    //    (cancels +/-1.5 deg camera extrinsic pitch & roll bias automatically!).
+    // 2) If standing near the edge of an elevated platform overlooking a descending ramp/stairs,
+    //    borrow the measured horizontal plane normal from seg.plane_layers (e.g. lower floor,
+    //    clamped to <= 4.0 deg tilt) and anchor height to near-field platform pixels (clamped
+    //    safely around foot_z) so negative pitch bias never lifts descending points out of window!
+    Eigen::Vector3d n_ref(0.0, 0.0, 1.0);
+    double d_ref = -foot_z;
+    double h_ref_z = standing_above_floor ? foot_z : seg.reference_z_bg;
+
+    if (!standing_above_floor && seg.has_ground_plane && seg.ground_plane.normal_tilt_deg <= 4.0) {
+        n_ref = seg.ground_plane.normal;
+        if (n_ref.z() < 0.0) n_ref = -n_ref;
+        d_ref = seg.ground_plane.d;
+        h_ref_z = seg.reference_z_bg;
+    } else {
+        // Borrow measured horizontal normal from strongest valid plane layer (if tilt <= 4.0 deg)
+        int32_t best_inliers = 0;
+        for (const auto& pl : seg.plane_layers) {
+            if (!pl.valid || pl.inlier_count < 120 || pl.normal_tilt_deg > 4.0) continue;
+            if (pl.inlier_count > best_inliers) {
+                best_inliers = pl.inlier_count;
+                n_ref = pl.normal;
+                if (n_ref.z() < 0.0) n_ref = -n_ref;
+            }
+        }
+        const double u_prior = n_ref.dot(Eigen::Vector3d(grid.camera_origin_bg.x(), 0.0, foot_z));
+        // Refine reference height using near-field measured upper-platform pixels directly ahead of feet
+        std::vector<double> near_u;
+        near_u.reserve(256);
+        for (int32_t v = 0; v < grid.height; v += 2) {
+            const std::size_t row = static_cast<std::size_t>(v) * static_cast<std::size_t>(grid.width);
+            for (int32_t u = 0; u < grid.width; u += 2) {
+                const std::size_t idx = row + static_cast<std::size_t>(u);
+                if (grid.valid[idx] == 0U) continue;
+                const double x = static_cast<double>(grid.px[idx]);
+                const double y = static_cast<double>(grid.py[idx]);
+                if (x < 0.35 || x > 1.05 || std::abs(y) > 0.45) continue;
+                const double z = static_cast<double>(grid.pz[idx]);
+                const double uv = n_ref.x() * x + n_ref.y() * y + n_ref.z() * z;
+                if (std::abs(uv - u_prior) <= 0.065) {
+                    if (n_valid_scratch_[idx] != 0U) {
+                        const double ndot = std::abs(
+                            static_cast<double>(nx_scratch_[idx]) * n_ref.x() +
+                            static_cast<double>(ny_scratch_[idx]) * n_ref.y() +
+                            static_cast<double>(nz_scratch_[idx]) * n_ref.z());
+                        if (ndot < 0.95) continue;
+                    }
+                    near_u.push_back(uv);
+                }
+            }
+        }
+        if (near_u.size() >= 25) {
+            std::sort(near_u.begin(), near_u.end());
+            const double u_med = near_u[near_u.size() / 2];
+            const double u_clamped = std::clamp(u_med, u_prior - 0.055, u_prior + 0.055);
+            d_ref = -u_clamped;
+            h_ref_z = -(n_ref.x() * 0.6 + d_ref) / std::max(1e-6, n_ref.z());
+        } else {
+            d_ref = -u_prior;
+            h_ref_z = foot_z;
+        }
+    }
     out.ground_z_bg = h_ref_z;
 
-    // Dynamically detect lower floor elevation from seg.plane_layers (NO hardcoded -0.34m!)
+    auto eval_h = [&](std::size_t idx) noexcept -> double {
+        return n_ref.x() * static_cast<double>(grid.px[idx]) +
+               n_ref.y() * static_cast<double>(grid.py[idx]) +
+               n_ref.z() * static_cast<double>(grid.pz[idx]) + d_ref;
+    };
+
+    // Dynamically detect lower floor elevation & plane from seg.plane_layers (NO hardcoded -0.34m!)
     double lower_floor_h = -cfg_.roi_h_abs_max_m;
     bool has_lower_floor = false;
+    PlaneModel lower_floor_plane{};
     for (const auto& pl : seg.plane_layers) {
         if (!pl.valid || pl.inlier_count < 120) continue;
-        const double pl_h = pl.centroid.z() - h_ref_z;
+        const double pl_h = n_ref.dot(pl.centroid) + d_ref;
         if (pl_h < -0.15) {
             if (!has_lower_floor || pl_h < lower_floor_h) {
                 lower_floor_h = pl_h;
+                lower_floor_plane = pl;
                 has_lower_floor = true;
             }
         }
     }
     if (!has_lower_floor && standing_above_floor && seg.has_ground_plane) {
-        lower_floor_h = seg.reference_z_bg - h_ref_z;
-        has_lower_floor = (lower_floor_h < -0.15);
+        lower_floor_h = n_ref.dot(seg.ground_plane.centroid) + d_ref;
+        if (lower_floor_h < -0.15) {
+            lower_floor_plane = seg.ground_plane;
+            has_lower_floor = true;
+        }
     }
-    const double desc_h_floor_cut = has_lower_floor ? (lower_floor_h + 0.025) : -cfg_.roi_h_abs_max_m;
+    // Scale lower-floor exclusion margin by measured lower-floor plane RMS so noisy far-field
+    // floor pixels (under d435i_harsh) never leak into desc_pts and inflate width/holdout RMS,
+    // while keeping ideal behavior (rms ~ 0.5 mm -> 0.026 m) virtually identical!
+    const double lower_floor_margin = has_lower_floor
+        ? std::clamp(0.025 + 3.5 * lower_floor_plane.rms_m, 0.025, 0.068)
+        : 0.025;
+    const double desc_h_floor_cut = has_lower_floor ? (lower_floor_h + lower_floor_margin) : -cfg_.roi_h_abs_max_m;
 
     // Collect non-ground ROI points (both ascending h > +0.03 and descending h < -0.04 above lower floor)
+    // Apply lightweight edge-preserving 3x3 median smoothing on continuous same-surface neighbors
+    // to iron out 1/32 px disparity quantization staircases (NEVER fills NaNs, NEVER blurs risers!).
     std::vector<SamplePt> asc_pts;
     std::vector<SamplePt> desc_pts;
     asc_pts.reserve(4096);
@@ -332,17 +415,58 @@ Status RampStairsDetector::detect_from_grid(
             }
             const double x = static_cast<double>(grid.px[idx]);
             const double y = static_cast<double>(grid.py[idx]);
-            const double h = static_cast<double>(grid.pz[idx]) - h_ref_z;
+            const double h_raw = eval_h(idx);
             if (x < cfg_.roi_x_min_m || x > cfg_.roi_x_max_m ||
-                std::abs(y) > cfg_.roi_y_abs_max_m || std::abs(h) > cfg_.roi_h_abs_max_m) {
+                std::abs(y) > cfg_.roi_y_abs_max_m || std::abs(h_raw) > cfg_.roi_h_abs_max_m) {
                 continue;
             }
+
+            // Edge-preserving 3x3 median over same-surface valid neighbors (truncates >=3 cm height jumps)
+            double h_vals[9];
+            int32_t h_cnt = 0;
+            const float dc = grid.depth_m[idx];
+            for (int32_t dv = -1; dv <= 1; ++dv) {
+                const int32_t nv = v + dv;
+                if (nv < 0 || nv >= H) continue;
+                const std::size_t r_off = static_cast<std::size_t>(nv) * static_cast<std::size_t>(W);
+                for (int32_t du = -1; du <= 1; ++du) {
+                    const int32_t nu = u + du;
+                    if (nu < 0 || nu >= W) continue;
+                    const std::size_t nidx = r_off + static_cast<std::size_t>(nu);
+                    if (grid.valid[nidx] == 0U) continue;
+                    if (std::abs(grid.depth_m[nidx] - dc) > 0.065f) continue;
+                    const double h_nb = eval_h(nidx);
+                    if (std::abs(h_nb - h_raw) <= 0.032) {
+                        h_vals[h_cnt++] = h_nb;
+                    }
+                }
+            }
+            double h = h_raw;
+            if (h_cnt >= 3) {
+                std::sort(h_vals, h_vals + h_cnt);
+                h = h_vals[h_cnt / 2];
+            }
+
             const bool has_n = (n_valid_scratch_[idx] != 0U);
-            const double nz = has_n ? static_cast<double>(nz_scratch_[idx]) : 0.0;
+            const double nz = has_n
+                ? (static_cast<double>(nx_scratch_[idx]) * n_ref.x() +
+                   static_cast<double>(ny_scratch_[idx]) * n_ref.y() +
+                   static_cast<double>(nz_scratch_[idx]) * n_ref.z())
+                : 0.0;
             const bool holdout = (((u / 2) + (v / 2)) % 2 == 1);
             if (h > 0.03) {
                 asc_pts.push_back(SamplePt{x, y, h, nz, has_n, holdout});
             } else if (h < -0.04 && h > desc_h_floor_cut) {
+                if (has_lower_floor && lower_floor_plane.valid) {
+                    const double d_above_floor =
+                        lower_floor_plane.normal.x() * x +
+                        lower_floor_plane.normal.y() * y +
+                        lower_floor_plane.normal.z() * static_cast<double>(grid.pz[idx]) +
+                        lower_floor_plane.d;
+                    if (d_above_floor <= lower_floor_margin) {
+                        continue;
+                    }
+                }
                 desc_pts.push_back(SamplePt{x, y, h, nz, has_n, holdout});
             }
         }
@@ -488,7 +612,9 @@ Status RampStairsDetector::detect_from_grid(
         t_sorted.push_back(p.x * lat_dir2.x() + p.y * lat_dir2.y());
         if (p.has_n) {
             ++total_norm_cnt;
-            if (std::abs(p.nz) >= 0.94) {
+            // cos(12.8 deg) = 0.975 cleanly separates horizontal stair treads (~0-10 deg)
+            // from 20 deg ramps (cos(20 deg) = 0.940) without false triggers under +/-1.5 deg bias.
+            if (std::abs(p.nz) >= 0.975) {
                 ++horiz_tread_cnt;
             }
         }
