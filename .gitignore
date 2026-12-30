@@ -10,6 +10,7 @@ reports/latest_run/
 
 # C++ & ROS 2 build artifacts
 cpp/quad_nav_core/build/
+cpp/quad_nav_core/build*/
 ros2_ws/build/
 ros2_ws/install/
 ros2_ws/log/
@@ -17,6 +18,11 @@ ros2_ws/log/
 *.a
 *.o
 
-# Generated large ROS 2 replay samples
+# Generated large ROS 2 replay samples & local acceptance/workbench temp outputs
 reports/stage1_preview/*.npz
 reports/stage2_preview/*.npz
+reports/acceptance/
+reports/acceptance_recheck/
+reports/keyboard_acceptance/
+reports/stage7/
+tools/workbench/videos/

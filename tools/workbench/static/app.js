@@ -853,6 +853,9 @@
     if (Math.abs(f.odom_offset_dx_m || 0) > 1e-4 || Math.abs(f.odom_offset_dy_m || 0) > 1e-4 || Math.abs(f.odom_offset_dyaw_deg || 0) > 0.05) {
       list.push(`Odom偏移(${f.odom_offset_dx_m}m, ${f.odom_offset_dy_m}m, ${f.odom_offset_dyaw_deg}°)`);
     }
+    if (f.d435i_noise_active && f.d435i_noise_preset && f.d435i_noise_preset !== "ideal") {
+      list.push(`D435i噪声(${f.d435i_noise_preset}, seed=${f.d435i_noise_seed ?? 202705})`);
+    }
     return list;
   }
 
@@ -1239,7 +1242,7 @@
     $("virtualJoystick").classList.toggle("is-disabled", !isManual);
     renderCourseList(st.course_stages || []);
     syncTuningSliders(st.params || {});
-    syncFaultControls(st.faults || {});
+    syncFaultControls(st.faults || {}, st.d435i_noise || null);
     syncVisionDebugControls(st.vision_debug || null);
     updateCameraOverlays();
 
@@ -1251,7 +1254,8 @@
   function renderCourseList(stages) {
     const host = $("courseList");
     const doneCount = stages.filter((s) => s.status === "completed").length;
-    $("courseProgressText").textContent = `${doneCount}/${stages.length}`;
+    const bypassCount = stages.filter((s) => s.status === "bypassed").length;
+    $("courseProgressText").textContent = bypassCount > 0 ? `过 ${doneCount} · 绕 ${bypassCount} / ${stages.length}` : `${doneCount}/${stages.length}`;
     if (host.childElementCount !== stages.length) {
       host.innerHTML = "";
       for (const s of stages) {
@@ -1317,6 +1321,12 @@
     for (const b of $("speedPresetBtns").querySelectorAll("[data-preset]")) {
       b.classList.toggle("active", b.dataset.preset === p.preset_name);
     }
+    if ($("slalomCurveModeBtns") && p.slalom_curve_mode) {
+      if ($("val_slalom_curve_mode")) $("val_slalom_curve_mode").textContent = p.slalom_curve_mode;
+      for (const b of $("slalomCurveModeBtns").querySelectorAll("[data-curve-mode]")) {
+        b.classList.toggle("active", b.dataset.curveMode === p.slalom_curve_mode);
+      }
+    }
     for (const sl of $("slidersBox").querySelectorAll("input[type='range']")) {
       const k = sl.dataset.key;
       if (document.activeElement === sl || dirtyParamKeys.has(k)) continue;
@@ -1327,12 +1337,35 @@
     }
   }
 
-  function syncFaultControls(f) {
+  function syncFaultControls(f, d435iNoise = null) {
     if (!f) return;
     $("btnNanToggle").textContent = `持续 NaN：${f.nan_blind_persistent ? "开" : "关"}`;
     $("btnNanToggle").classList.toggle("ui-btn-danger", Boolean(f.nan_blind_persistent));
     $("btnDropToggle").textContent = `持续丢帧：${f.cam_drop_persistent ? "开" : "关"}`;
     $("btnDropToggle").classList.toggle("ui-btn-danger", Boolean(f.cam_drop_persistent));
+
+    const noisePreset = (d435iNoise && d435iNoise.preset) || f.d435i_noise_preset || "ideal";
+    const noiseSeed = (d435iNoise && d435iNoise.seed != null) ? d435iNoise.seed : (f.d435i_noise_seed ?? 202705);
+    if ($("d435iNoiseBtns")) {
+      for (const b of $("d435iNoiseBtns").querySelectorAll("[data-noise-preset]")) {
+        b.classList.toggle("active", b.dataset.noisePreset === noisePreset);
+      }
+    }
+    if ($("inD435iSeed") && document.activeElement !== $("inD435iSeed")) {
+      $("inD435iSeed").value = String(noiseSeed);
+    }
+    if ($("d435iNoiseDiag")) {
+      const d = d435iNoise && d435iNoise.diagnostics;
+      if (noisePreset === "ideal") {
+        $("d435iNoiseDiag").textContent = "D435i 噪声: ideal (零开销直通)";
+      } else if (d) {
+        $("d435iNoiseDiag").textContent =
+          `${noisePreset} (seed=${noiseSeed}) | 有效 ${(d.valid_ratio_in * 100).toFixed(1)}% → ${(d.valid_ratio_out * 100).toFixed(1)}%\n` +
+          `左盲 ${(d.loss_left_fov_frac * 100).toFixed(1)}% · 遮挡 ${(d.loss_occlusion_frac * 100).toFixed(1)}% · 空洞 ${(d.loss_connected_hole_frac * 100).toFixed(1)}% · 飞点 ${d.flying_hits} · ${d.apply_ms.toFixed(1)}ms`;
+      } else {
+        $("d435iNoiseDiag").textContent = `${noisePreset} (seed=${noiseSeed}) 等待深度曝光...`;
+      }
+    }
 
     const active = collectActiveInjections(f);
     $("faultSummaryCount").textContent = active.length ? `注入 ${active.length}` : "无注入";
@@ -1815,6 +1848,20 @@
         }
       });
     }
+    if ($("slalomCurveModeBtns")) {
+      for (const btn of $("slalomCurveModeBtns").querySelectorAll("[data-curve-mode]")) {
+        btn.addEventListener("click", async () => {
+          const cm = btn.dataset.curveMode;
+          try {
+            const res = await postJson("/api/params", { params: { slalom_curve_mode: cm } });
+            if (res.params) syncTuningSliders(res.params);
+            showToast(`绕桩曲线已切换为：${cm}`);
+          } catch (e) {
+            showToast(`切换绕桩曲线失败：${e.message}`);
+          }
+        });
+      }
+    }
     for (const sl of $("slidersBox").querySelectorAll("input[type='range']")) {
       sl.addEventListener("input", () => {
         const key = sl.dataset.key;
@@ -1943,8 +1990,35 @@
       postJson("/api/faults", { action: "odom_offset", dx, dy, dyaw_deg })
         .then(() => showToast(`已叠加 Odom 偏移 (${dx}m, ${dy}m, ${dyaw_deg}°)`));
     });
+    const applyD435iNoise = async (presetOverride = null) => {
+      const curPreset = (liveState && liveState.d435i_noise && liveState.d435i_noise.preset) || "ideal";
+      const preset = presetOverride || curPreset;
+      const seed = parseInt($("inD435iSeed")?.value || "202705", 10) || 202705;
+      try {
+        const res = await postJson("/api/faults", { action: "d435i_noise", preset, seed });
+        if (res && res.faults) syncFaultControls(res.faults, res.d435i_noise || null);
+        if (snapshotOnly) {
+          loadStreamImage($("imgPrimary"), primaryView, $("primaryStatusOverlay"));
+          if (videoMode !== "single") loadStreamImage($("imgSecondary"), secondaryView, $("secondaryStatusOverlay"));
+        }
+        showToast(`D435i 深度噪声已设为：${preset} (seed=${seed})`);
+      } catch (e) {
+        showToast(`切换 D435i 噪声失败：${e.message}`);
+      }
+    };
+    if ($("d435iNoiseBtns")) {
+      for (const btn of $("d435iNoiseBtns").querySelectorAll("[data-noise-preset]")) {
+        btn.addEventListener("click", () => applyD435iNoise(btn.dataset.noisePreset));
+      }
+    }
+    if ($("btnApplyD435iSeed")) {
+      $("btnApplyD435iSeed").addEventListener("click", () => applyD435iNoise(null));
+    }
     $("btnClearFaults").addEventListener("click", () => {
-      postJson("/api/faults", { action: "clear_all" }).then(() => showToast("已清除全部注入故障"));
+      postJson("/api/faults", { action: "clear_all" }).then((res) => {
+        if (res && res.faults) syncFaultControls(res.faults, res.d435i_noise || null);
+        showToast("已清除全部注入故障与深度噪声");
+      });
     });
 
     $("btnRvizLaunch").addEventListener("click", async () => {
@@ -2326,6 +2400,26 @@
       const gt = liveState.gt_pose;
       const odom = liveState.odom_pose || gt;
       const faults = liveState.faults || {};
+
+      // Static exclusion boxes (9-segment full-loop bypass keep-out zones)
+      const exBoxes = liveState.exclusion_boxes || [];
+      if (exBoxes.length > 0) {
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        ctx.fillStyle = "rgba(244, 63, 94, 0.10)";
+        ctx.strokeStyle = "rgba(244, 63, 94, 0.72)";
+        ctx.lineWidth = 1.4;
+        ctx.font = "10px ui-monospace, monospace";
+        for (const eb of exBoxes) {
+          const r = eb.rect;
+          if (!r || r.length !== 4) continue;
+          const x1 = toX(r[0]), y1 = toY(r[3]);
+          const w = toX(r[2]) - x1, h = toY(r[1]) - y1;
+          ctx.fillRect(x1, y1, w, h);
+          ctx.strokeRect(x1, y1, w, h);
+        }
+        ctx.restore();
+      }
 
       // Planned path (lime dotted)
       const pathPts = liveState.planned_path || [];

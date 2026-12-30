@@ -250,6 +250,16 @@
               </div>
               <div class="slider-item">
                 <div class="slider-row-top">
+                  <label>绕桩曲线模式 <span class="param-key">slalom_curve_mode</span></label>
+                  <span id="val_slalom_curve_mode" class="slider-val tabular">legacy_wide</span>
+                </div>
+                <div class="preset-seg mt-8" id="slalomCurveModeBtns" role="group" aria-label="绕桩曲线模式">
+                  <button type="button" class="preset-btn active" data-curve-mode="legacy_wide">宽弧 legacy_wide</button>
+                  <button type="button" class="preset-btn" data-curve-mode="tight_tangent">紧绕 tight_tangent</button>
+                </div>
+              </div>
+              <div class="slider-item">
+                <div class="slider-row-top">
                   <label for="sl_slalom_cruise_speed">绕桩巡航 <span class="param-key">slalom_cruise_speed</span></label>
                   <span id="val_slalom_cruise_speed" class="slider-val tabular">0.46 m/s</span>
                 </div>
@@ -304,8 +314,8 @@
             </div>
 
             <div class="section-head mt-12">
-              <span>全赛道关卡编排</span>
-              <span id="courseProgressText" class="muted-text tabular">0/6</span>
+              <span>全赛道 9 段编排（含平滑绕行）</span>
+              <span id="courseProgressText" class="muted-text tabular">0/9</span>
             </div>
             <div id="courseList" class="course-list"></div>
 
@@ -420,6 +430,17 @@
                   <label>Δyaw (°)<input id="inOdomDyaw" type="number" step="2" value="8" /></label>
                   <button id="btnInjectOdom" type="button" class="ui-btn ui-btn-danger">叠加偏移</button>
                 </div>
+                <div class="param-group-title mt-12">D435i 物理深度噪声（同步喂入控制器与 Vision Debug）</div>
+                <div class="preset-seg mt-8" id="d435iNoiseBtns" role="group" aria-label="D435i 深度噪声预设">
+                  <button type="button" class="preset-btn active" data-noise-preset="ideal">理想 ideal</button>
+                  <button type="button" class="preset-btn" data-noise-preset="d435i_nominal">标称 nominal</button>
+                  <button type="button" class="preset-btn" data-noise-preset="d435i_harsh">严苛 harsh</button>
+                </div>
+                <div class="odom-inject-grid mt-8">
+                  <label>Seed<input id="inD435iSeed" type="number" step="1" value="202705" /></label>
+                  <button id="btnApplyD435iSeed" type="button" class="ui-btn">应用 Seed</button>
+                </div>
+                <div id="d435iNoiseDiag" class="vdbg-metrics tabular mt-8">D435i 噪声: ideal (零开销直通)</div>
                 <div class="fault-foot mt-8">
                   <span id="faultStatusLine" class="fault-status-text tabular">当前无注入故障</span>
                   <button id="btnClearFaults" type="button" class="ui-btn ui-btn-sm">清除全部</button>

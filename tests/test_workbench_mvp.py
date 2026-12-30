@@ -174,16 +174,30 @@ def test_modes_params_yaml_and_faults(workbench_server: WorkbenchServer) -> None
         for _ in range(5):
             _http_post_json(base + "/api/control", {"action": "step"})
 
-    # 3. Full course with traverse/bypass toggle
+    # 3. Full course (9-segment smooth full-loop with bypass exclusion boxes + tire_array bypass)
     st0 = json.loads(_http_get(base + "/api/state")[1])
+    assert len(st0["course_stages"]) == 9
+    assert any(s["obstacle_type"] == "tire_array" and s["action"] == "bypass" for s in st0["course_stages"])
     stages = [
-        {"index": s["index"], "action": "bypass" if s["obstacle_type"] == "platform_gap" else "traverse"}
+        {"index": s["index"], "action": "bypass" if s["obstacle_type"] in ("tire_array", "limit_frame", "stepping_stones", "rough_pit") else "traverse"}
         for s in st0["course_stages"]
     ]
     r_course = _http_post_json(base + "/api/mode", {"mode": "full_course", "course_stages": stages})
     assert r_course["mode"] == "full_course"
     assert any(s["action"] == "bypass" for s in r_course["course_stages"])
     _http_post_json(base + "/api/control", {"action": "step"})
+    st_fc = json.loads(_http_get(base + "/api/state")[1])
+    assert st_fc["mission_state"] == "RUNNING_FULL_LOOP"
+    assert len(st_fc["exclusion_boxes"]) >= 8
+    assert any(b["name"] == "tire_array" for b in st_fc["exclusion_boxes"])
+
+    # 3b. Switchable slalom curve mode (legacy_wide default -> tight_tangent -> legacy_wide)
+    r_tt = _http_post_json(base + "/api/params", {"params": {"slalom_curve_mode": "tight_tangent"}})
+    assert r_tt["params"]["slalom_curve_mode"] == "tight_tangent"
+    _, yml_tt, _ = _http_get(base + "/api/params/yaml")
+    assert yaml.safe_load(yml_tt.decode("utf-8"))["pole_slalom_fsm"]["curve_mode"] == "tight_tangent"
+    r_lw = _http_post_json(base + "/api/params", {"params": {"slalom_curve_mode": "legacy_wide"}})
+    assert r_lw["params"]["slalom_curve_mode"] == "legacy_wide"
 
     # 4. Speed presets, slider tuning, YAML export & restore default
     for preset in ("conservative", "racing", "standard"):
@@ -341,3 +355,38 @@ def test_vision_debug_overlay_and_fault_response(workbench_server: WorkbenchServ
     st_rec = json.loads(_http_get(base + "/api/state")[1])
     assert st_rec["vision_debug"]["valid_ratio"] > 0.20
     assert len(st_rec["vision_debug"]["map_obs_pts"]) > 5
+
+    # 4. Physical D435i nonlinear depth noise presets (ideal -> d435i_nominal -> d435i_harsh)
+    #    must genuinely degrade the SAME depth frame fed to Vision Debug and d435i_depth preview!
+    _http_post_json(base + "/api/tp", {"preset_id": "bridge_e2w"})
+    _http_post_json(base + "/api/mode", {"mode": "skill_bridge"})
+    _http_post_json(base + "/api/control", {"action": "step"})
+    st_ideal = json.loads(_http_get(base + "/api/state")[1])
+    _, jpg_ideal, _ = _http_get(f"{base}/api/snapshot/d435i_depth.jpg")
+    assert st_ideal["d435i_noise"]["preset"] == "ideal"
+
+    r_nom = _http_post_json(base + "/api/faults", {"action": "d435i_noise", "preset": "d435i_nominal", "seed": 202705})
+    assert r_nom["d435i_noise"]["preset"] == "d435i_nominal"
+    assert r_nom["d435i_noise"]["diagnostics"] is not None
+    assert r_nom["d435i_noise"]["diagnostics"]["valid_ratio_out"] < r_nom["d435i_noise"]["diagnostics"]["valid_ratio_in"]
+    for _ in range(3):
+        _http_post_json(base + "/api/control", {"action": "step"})
+    st_nom = json.loads(_http_get(base + "/api/state")[1])
+    _, jpg_nom, _ = _http_get(f"{base}/api/snapshot/d435i_depth.jpg")
+    assert st_nom["vision_debug"]["valid_ratio"] < st_ideal["vision_debug"]["valid_ratio"]
+    assert jpg_nom != jpg_ideal
+
+    r_harsh = _http_post_json(base + "/api/faults", {"action": "d435i_noise", "preset": "d435i_harsh", "seed": 202705})
+    assert r_harsh["d435i_noise"]["preset"] == "d435i_harsh"
+    for _ in range(3):
+        _http_post_json(base + "/api/control", {"action": "step"})
+    st_harsh = json.loads(_http_get(base + "/api/state")[1])
+    _, jpg_harsh, _ = _http_get(f"{base}/api/snapshot/d435i_depth.jpg")
+    assert st_harsh["vision_debug"]["nan_ratio"] > st_ideal["vision_debug"]["nan_ratio"]
+    assert jpg_harsh != jpg_ideal
+
+    # Clear all restores ideal passthrough cleanly
+    _http_post_json(base + "/api/faults", {"action": "clear_all"})
+    st_clr = json.loads(_http_get(base + "/api/state")[1])
+    assert st_clr["d435i_noise"]["preset"] == "ideal"
+    assert st_clr["faults"]["d435i_noise_active"] is False

@@ -12,11 +12,9 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, replace
-from typing import Sequence
+from typing import Any, Sequence
 
 import numpy as np
-
-from quad_sim.runner import MuJoCoSim2SimRunner
 
 from ..types import DepthFrame, ImuSample, SensorPacket, VelocityCmd, make_readonly_copy
 from .d435i_noise import D435iDebugSink, D435iNoiseConfig, D435iNoiseModel
@@ -242,7 +240,7 @@ class PerturbedSensorAdapter:
 
 
 def make_sensor_adapter(
-    runner: MuJoCoSim2SimRunner,
+    runner: Any,
     noise_cfg: str | D435iNoiseConfig | PerturbationConfig | None = None,
     debug_sink: D435iDebugSink | None = None,
     *,

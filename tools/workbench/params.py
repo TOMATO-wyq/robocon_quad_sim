@@ -11,6 +11,9 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_COURSE_YAML = REPO_ROOT / "configs" / "course.yaml"
+DEFAULT_FULL_LOOP_YAML = REPO_ROOT / "configs" / "course_full_loop_temp.yaml"
+VALID_SLALOM_CURVE_MODES = ("legacy_wide", "tight_tangent")
+VALID_D435I_NOISE_PRESETS = ("ideal", "d435i_nominal", "d435i_harsh")
 
 
 @dataclass
@@ -30,6 +33,7 @@ class TuningParams:
 
     # 单关速度与绕桩几何调参
     bridge_cross_speed: float = 0.66
+    slalom_curve_mode: str = "legacy_wide"  # "legacy_wide" (默认) | "tight_tangent"
     slalom_cruise_speed: float = 0.46
     slalom_lateral_offset: float = 0.38
     slalom_heading_max_dev_deg: float = 35.0
@@ -38,6 +42,9 @@ class TuningParams:
     rough_pit_cross_speed: float = 0.36
 
     def clamped(self) -> "TuningParams":
+        cm = str(self.slalom_curve_mode).strip().lower()
+        if cm not in VALID_SLALOM_CURVE_MODES:
+            cm = "legacy_wide"
         return TuningParams(
             preset_name=str(self.preset_name),
             vx_max=max(0.15, min(0.85, float(self.vx_max))),
@@ -46,6 +53,7 @@ class TuningParams:
             brief_flight_max_ticks=max(0, min(3, int(round(self.brief_flight_max_ticks)))),
             brief_flight_min_speed_m_s=max(0.20, min(0.80, float(self.brief_flight_min_speed_m_s))),
             bridge_cross_speed=max(0.20, min(0.80, float(self.bridge_cross_speed))),
+            slalom_curve_mode=cm,
             slalom_cruise_speed=max(0.20, min(0.70, float(self.slalom_cruise_speed))),
             slalom_lateral_offset=max(0.24, min(0.55, float(self.slalom_lateral_offset))),
             slalom_heading_max_dev_deg=max(10.0, min(60.0, float(self.slalom_heading_max_dev_deg))),
@@ -68,6 +76,11 @@ class TuningParams:
                     changed_numeric = True
                 elif k == "preset_name":
                     merged[k] = str(v)
+                elif k == "slalom_curve_mode":
+                    cm = str(v).strip().lower()
+                    if cm not in VALID_SLALOM_CURVE_MODES:
+                        raise ValueError(f"未知绕桩曲线模式: {v}")
+                    merged[k] = cm
                 else:
                     merged[k] = float(v)
                     changed_numeric = True
@@ -90,6 +103,7 @@ class TuningParams:
                 "cross_speed_m_s": round(self.bridge_cross_speed, 3),
             },
             "pole_slalom_fsm": {
+                "curve_mode": str(self.slalom_curve_mode),
                 "slalom_cruise_speed_m_s": round(self.slalom_cruise_speed, 3),
                 "slalom_lateral_offset_m": round(self.slalom_lateral_offset, 3),
                 "heading_max_dev_deg": round(self.slalom_heading_max_dev_deg, 1),
@@ -164,26 +178,48 @@ def default_params() -> TuningParams:
     return TuningParams(**SPEED_PRESETS["standard"].to_dict())
 
 
-def load_default_course_stages(course_yaml: Path = DEFAULT_COURSE_YAML) -> list[dict[str, Any]]:
-    """读取 configs/course.yaml 并为每关附加前端 traverse / bypass 标记。"""
-    raw = yaml.safe_load(course_yaml.read_text(encoding="utf-8")) or {}
-    labels = {
-        "stairs": "楼梯 (上 platform_08)",
+def load_default_course_stages(course_yaml: Path = DEFAULT_FULL_LOOP_YAML) -> list[dict[str, Any]]:
+    """读取 9 段全场地平滑闭环配置（含绕行轮胎阵/限高框/梅花桩/砖木坑 + 高墙 0.80 m/s 实翻）。"""
+    path = course_yaml if course_yaml.is_file() else DEFAULT_COURSE_YAML
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    labels_cn = {
+        "seg1_stairs_down": "下楼梯 (platform_08)",
+        "seg2_tire_array": "轮胎阵 (北侧平滑绕行)",
+        "seg3_limit_frame": "限高框架 (北侧平滑绕行)",
+        "seg4_l_piles_slalom": "L 形 6 桩绕桩 (A→C→B)",
+        "seg5_stepping_stones": "梅花桩 (南侧平滑绕行)",
+        "seg6_high_wall": "高墙 (0.80 m/s 冲刺实翻)",
+        "seg7_narrow_bridge": "独木桥 (东→西)",
+        "seg8_rough_pit": "L 形砖木坑 (东南平滑绕行)",
+        "seg9_ramp_up": "20° 上斜坡登台 (platform_09)",
+    }
+    fallback_labels = {
+        "stairs": "楼梯",
         "platform_gap": "0.36m 高台断口",
-        "ramp": "20° 下斜坡 (ramp_10)",
+        "ramp": "20° 斜坡 (ramp_10)",
         "rough_pit": "L 形砖木坑",
         "narrow_bridge": "独木桥",
         "l_piles_slalom": "L 形 6 桩绕桩",
+        "tire_array": "轮胎阵",
+        "limit_frame": "限高框架",
+        "stepping_stones": "梅花桩",
+        "high_wall": "高墙",
     }
     stages: list[dict[str, Any]] = []
     for idx, s in enumerate(raw.get("stages", [])):
         otype = str(s["obstacle_type"])
+        seg_id = str(s.get("id", f"seg_{idx + 1}_{otype}"))
+        mode = str(s.get("mode", "traverse"))
+        action = "bypass" if mode == "bypass" else "traverse"
         stages.append({
             "index": idx,
+            "id": seg_id,
             "obstacle_type": otype,
-            "label": labels.get(otype, otype),
-            "action": "traverse",  # "traverse" | "bypass"
-            "capability_enabled": bool(s.get("capability_enabled", True)),
+            "label": labels_cn.get(seg_id, str(s.get("label", fallback_labels.get(otype, otype)))),
+            "action": action,  # "traverse" | "bypass"
+            "default_mode": mode,
+            "has_bypass_corridor": bool(s.get("bypass_corridor")),
+            "capability_enabled": bool(s.get("capability_enabled", mode != "bypass")),
             "expect_descending": bool(s.get("expect_descending", False)),
             "nominal_length_m": float(s.get("nominal_length_m", 3.0)),
             "nominal_width_m": float(s.get("nominal_width_m", 0.40)),

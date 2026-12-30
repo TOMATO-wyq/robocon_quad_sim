@@ -32,7 +32,6 @@ double quat_to_tilt(const std::array<double, 4>& q) noexcept {
     return std::acos(std::clamp(gz, -1.0, 1.0));
 }
 
-<<<<<<< HEAD
 double quat_to_abs_roll(const std::array<double, 4>& q) noexcept {
     const double n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
     if (n < 1e-9) return kPi;
@@ -40,7 +39,8 @@ double quat_to_abs_roll(const std::array<double, 4>& q) noexcept {
     const double sinr_cosp = 2.0 * (w * x + y * z);
     const double cosr_cosp = 1.0 - 2.0 * (x * x + y * y);
     return std::abs(std::atan2(sinr_cosp, cosr_cosp));
-=======
+}
+
 double quat_to_nose_up(const std::array<double, 4>& q) noexcept {
     const double w = q[0], x = q[1], y = q[2], z = q[3];
     const double n = std::sqrt(w * w + x * x + y * y + z * z);
@@ -49,7 +49,6 @@ double quat_to_nose_up(const std::array<double, 4>& q) noexcept {
     // World Z component of body +X axis: positive when pitched nose-up (ascending incline).
     const double bx_z = eq.toRotationMatrix()(2, 0);
     return std::asin(std::clamp(bx_z, -1.0, 1.0));
->>>>>>> TOMATO-wyq/quad-full-loop-integration
 }
 
 }  // namespace
@@ -501,7 +500,7 @@ Status RampStairsSkillFSM::step(
         const bool descending_stairs = locked_type_ == ObstacleType::kStairs && locked_descending_;
         const double landing_tilt = std::min(
             cfg_.verify_max_tilt_rad,
-            std::max(0.14, std::abs(locked_slope_deg_) * kPi / 450.0));
+            std::max(0.120, std::abs(locked_slope_deg_) * kPi / 520.0));
         const double nose_up_rad = quat_to_nose_up(odom_state.quat_odom_body_wxyz);
         const bool still_on_incline = climbing && nose_up_rad > landing_tilt;
         const bool climbed_real_ramp = climbing && climb_incline_ticks_ >= 5;
@@ -515,11 +514,11 @@ Status RampStairsSkillFSM::step(
         }
         const bool on_incline_now = still_on_incline && !crest_leveled_;
         // After cresting a real 20-deg ramp, uphill slip may have inflated leg-odom X,
-        // so require 0.25 m of slip-free flat-ground creep AFTER leveling out on the crest
-        // (centers robot squarely at y~-1.98 on 0.80 m platform_09 without reaching the far cliff).
+        // so require 0.32 m of slip-free flat-ground creep AFTER leveling out on the crest
+        // (guarantees rear feet clear the ramp exit while centering safely on 0.80 m platform_09).
         const double post_crest_dist = crest_leveled_ ? (last_rear_foot_past_exit_ - crest_level_s_) : 0.0;
         const bool need_post_crest_creep =
-            climbed_real_ramp && (!crest_leveled_ || post_crest_dist < 0.25);
+            climbed_real_ramp && (!crest_leveled_ || post_crest_dist < 0.32);
         const double req_margin =
             climbing
                 ? (cfg_.rear_foot_clear_margin_m + (climbed_real_ramp ? 0.16 : 0.10))
@@ -562,7 +561,7 @@ Status RampStairsSkillFSM::step(
         } else {
             straddling_crest = climbing && !on_incline_now && !level_now &&
                                speed <= cfg_.verify_max_speed_m_s &&
-                               (!crest_leveled_ || post_crest_dist < 0.28);
+                               (!crest_leveled_ || post_crest_dist < 0.35);
         }
         if ((on_incline_now || straddling_crest) &&
             last_rear_foot_past_exit_ > cfg_.exit_clear_extra_m + (climbing_stairs ? 0.42 : 1.85)) {
@@ -580,7 +579,7 @@ Status RampStairsSkillFSM::step(
             project_into_h(rx, ry, xh, yh);
             const double yaw_err_signed = wrap_angle(axis_yaw_odom_ - ryaw);
             double vx_adv = on_incline_now
-                                ? 0.58
+                                ? (nose_up_rad > 0.22 ? 0.58 : 0.32)
                                 : (straddling_crest ? (climbing_stairs ? 0.36 : 0.24)
                                                     : (climbing_stairs ? 0.22 : 0.24));
             if (climbing && std::abs(yh) > 0.20) {

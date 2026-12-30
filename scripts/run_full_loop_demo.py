@@ -12,7 +12,7 @@ ROBOCON 2027 全场地 9 段临时闭环串联运行器与多视角高清录像�
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import math
@@ -43,6 +43,7 @@ from quad_nav import (
     BridgeFsmState,
     CppExtObstacleDetector,
     CppLegOdomEstimator,
+    DepthFrame,
     CppMissionManager,
     CppPoleSlalomDetector,
     CppRoughPitDetector,
@@ -393,15 +394,25 @@ class FullLoopController:
         *,
         high_wall_mode_override: str | None = None,
         high_wall_max_pitch_override: float | None = None,
+        start_pose_override: tuple[float, float, float] | None = None,
+        mission_overrides: dict[str, Any] | None = None,
     ) -> None:
         self.cfg = cfg
         self.stages: list[dict[str, Any]] = list(cfg["stages"])
         self.policy = cfg.get("odom_policy", {})
-        sn = cfg["start_nominal"]
-        self.T_map_odom = Pose2D(float(sn[0]), float(sn[1]), math.radians(float(sn[2])))
+        if start_pose_override is not None:
+            self.T_map_odom = Pose2D(
+                float(start_pose_override[0]),
+                float(start_pose_override[1]),
+                float(start_pose_override[2]),
+            )
+        else:
+            sn = cfg["start_nominal"]
+            self.T_map_odom = Pose2D(float(sn[0]), float(sn[1]), math.radians(float(sn[2])))
         self.map_body = Pose2D(self.T_map_odom.x, self.T_map_odom.y, self.T_map_odom.yaw)
         self.high_wall_mode_override = high_wall_mode_override
         self.high_wall_max_pitch_override = high_wall_max_pitch_override
+        self.mission_overrides: dict[str, Any] = dict(mission_overrides or {})
 
         self.stage_idx = 0
         self.subphase = "INIT"
@@ -554,7 +565,37 @@ class FullLoopController:
             timeout_s=float(st.get("timeout_s", 40.0)),
             transition_hint=hint,
         )
-        self._active_mgr = CppMissionManager([spec])
+        self._active_mgr = CppMissionManager([spec], **self.mission_overrides)
+
+    def get_planned_path_map(self) -> list[list[float]]:
+        if self._arc_xy is not None and len(self._arc_xy) >= 2:
+            step_n = max(1, len(self._arc_xy) // 80)
+            pts = [[round(float(p[0]), 4), round(float(p[1]), 4)] for p in self._arc_xy[::step_n]]
+            last = [round(float(self._arc_xy[-1, 0]), 4), round(float(self._arc_xy[-1, 1]), 4)]
+            if pts[-1] != last:
+                pts.append(last)
+            return pts
+        if self._active_mgr is not None:
+            path = self._active_mgr.get_active_path()
+            if path is not None and len(path.points) >= 2:
+                step_n = max(1, len(path.points) // 60)
+                out: list[list[float]] = []
+                for pt in path.points[::step_n]:
+                    mx, my = self.T_map_odom.to_parent(float(pt.x), float(pt.y))
+                    out.append([round(mx, 4), round(my, 4)])
+                return out
+        return []
+
+    def get_exclusion_boxes_map(self) -> list[dict[str, Any]]:
+        boxes: list[dict[str, Any]] = []
+        raw = self.cfg.get("static_exclusion_boxes") or {}
+        for name, rect in raw.items():
+            if isinstance(rect, (list, tuple)) and len(rect) == 4:
+                boxes.append({
+                    "name": str(name),
+                    "rect": [float(v) for v in rect],
+                })
+        return boxes
 
     def _try_apply_reloc(self, proposal: Pose2D, op: Pose2D, t: float, label: str, max_pos: float | None = None, max_yaw_deg: float | None = None) -> bool:
         max_p = float(max_pos if max_pos is not None else self.policy.get("reloc_max_pos_innov_m", 0.45))
@@ -748,7 +789,18 @@ class FullLoopController:
             return Pose2D(float(np.mean(xs)), float(np.mean(ys)), math.atan2(ss, cs))
         return None
 
-    def step(self, pkt: SensorPacket, ost: LegOdomState) -> VelocityCmd:
+    def step(
+        self,
+        pkt: SensorPacket,
+        ost: LegOdomState,
+        *,
+        depth_override: DepthFrame | None = None,
+        force_drop_vision: bool = False,
+    ) -> VelocityCmd:
+        if force_drop_vision and pkt.depth_frame is not None:
+            pkt = replace(pkt, depth_frame=None)
+        elif depth_override is not None:
+            pkt = replace(pkt, depth_frame=depth_override)
         t = float(pkt.sim_time_s)
         op = odom_pose2d(ost)
         self.map_body = self.T_map_odom.compose(op)

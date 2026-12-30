@@ -12,15 +12,19 @@ from __future__ import annotations
 
 import ctypes
 import datetime as _dt
+import importlib.util
 import math
 import os
 import queue
+import sys
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 # Ensure headless EGL & single-threaded numerical kernels before heavy imports
 os.environ.setdefault("MUJOCO_GL", "egl")
@@ -51,7 +55,13 @@ from quad_nav import (
     TransitionHint,
     VelocityCmd,
 )
-from quad_nav.adapters import SimSensorAdapter
+from quad_nav.adapters import (
+    D435iDebugSink,
+    D435iNoiseConfig,
+    PerturbedSensorAdapter,
+    SimSensorAdapter,
+    make_sensor_adapter,
+)
 from quad_nav.core_bindings import _QncMissionCourseConfig, get_core_lib
 from quad_nav.eval import TruthLogger, is_robot_fallen
 from quad_sim.runner import MuJoCoSim2SimRunner
@@ -65,7 +75,10 @@ from .arena_map import (
     parse_robocon_arena_geometry,
 )
 from .params import (
+    DEFAULT_FULL_LOOP_YAML,
     SPEED_PRESETS,
+    VALID_D435I_NOISE_PRESETS,
+    VALID_SLALOM_CURVE_MODES,
     TuningParams,
     default_params,
     load_default_course_stages,
@@ -81,6 +94,23 @@ DEFAULT_BRIDGE_FSM_YAML = REPO_ROOT / "configs" / "bridge_fsm.yaml"
 DEFAULT_TRACKER_YAML = REPO_ROOT / "configs" / "nav_tracker.yaml"
 DEFAULT_BRIDGE_DET_YAML = REPO_ROOT / "configs" / "bridge_detector.yaml"
 DEFAULT_VIDEO_DIR = Path("/home/tomato/robocon_sim_videos/experiments")
+
+_FULL_LOOP_MODULE_CACHE: Any = None
+
+
+def _load_full_loop_module() -> Any:
+    global _FULL_LOOP_MODULE_CACHE
+    if _FULL_LOOP_MODULE_CACHE is None:
+        script_path = REPO_ROOT / "scripts" / "run_full_loop_demo.py"
+        mod_name = "_workbench_full_loop_demo"
+        spec = importlib.util.spec_from_file_location(mod_name, str(script_path))
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"无法加载全场地控制器模块: {script_path}")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod
+        spec.loader.exec_module(mod)
+        _FULL_LOOP_MODULE_CACHE = mod
+    return _FULL_LOOP_MODULE_CACHE
 
 VALID_VIEWS = ("third_person", "top_down", "foot_closeup", "d435i_rgb", "d435i_depth")
 VALID_MODES = (
@@ -199,12 +229,18 @@ class WorkbenchSimEngine:
 
         # Sim thread internal state (only mutated on sim thread)
         self._runner: MuJoCoSim2SimRunner | None = None
-        self._adapter: SimSensorAdapter | None = None
+        self._adapter: SimSensorAdapter | PerturbedSensorAdapter | None = None
+        self._d435i_noise_preset: str = "ideal"
+        self._d435i_noise_seed: int = 202705
+        self._d435i_debug_sink: D435iDebugSink = D435iDebugSink(maxlen=8)
+        self._last_delivered_depth: DepthFrame | None = None
         self._odom: CppLegOdomEstimator | None = None
         self._truth: TruthLogger | None = None
         self._ext_renderer: mujoco.Renderer | None = None
         self._bridge_skill: NarrowBridgeSkill | None = None
         self._mission_mgr: CppMissionManager | None = None
+        self._full_loop_ctrl: Any = None
+        self._exclusion_boxes_map: list[dict[str, Any]] = []
         self._vision_dbg: VisionDebugProcessor | None = None
         self._last_bridge_track: Any = None
         self._last_pkt: SensorPacket | None = None
@@ -311,6 +347,8 @@ class WorkbenchSimEngine:
             "geometry": self.arena_geometry,
             "tp_presets": [p.to_dict() for p in TP_PRESETS],
             "speed_presets": {k: v.to_dict() for k, v in SPEED_PRESETS.items()},
+            "slalom_curve_modes": list(VALID_SLALOM_CURVE_MODES),
+            "d435i_noise_presets": list(VALID_D435I_NOISE_PRESETS),
             "default_params": default_params().to_dict(),
             "views": list(VALID_VIEWS),
             "modes": list(VALID_MODES),
@@ -418,7 +456,7 @@ class WorkbenchSimEngine:
             enable_camera=True,
             enable_gt_evaluation=True,
         )
-        self._adapter = SimSensorAdapter(self._runner, include_rgb_for_vis=True)
+        self._adapter = self._build_sensor_adapter()
         self._odom = CppLegOdomEstimator()
         self._truth = TruthLogger(purpose="evaluation_only")
         self._ext_renderer = mujoco.Renderer(self._runner.model, height=288, width=448)
@@ -451,8 +489,55 @@ class WorkbenchSimEngine:
         # Render all 5 views once on startup so every snapshot/MJPEG endpoint is immediately warm
         self._render_all_views(force_all=True)
 
+    def _build_sensor_adapter(self) -> SimSensorAdapter | PerturbedSensorAdapter:
+        assert self._runner is not None
+        self._d435i_debug_sink.clear()
+        if self._d435i_noise_preset == "ideal":
+            return make_sensor_adapter(
+                self._runner,
+                noise_cfg="ideal",
+                debug_sink=None,
+                include_rgb_for_vis=True,
+            )
+        ncfg = D435iNoiseConfig.from_preset(
+            self._d435i_noise_preset,
+            seed=int(self._d435i_noise_seed),
+        )
+        return make_sensor_adapter(
+            self._runner,
+            noise_cfg=ncfg,
+            debug_sink=self._d435i_debug_sink,
+            include_rgb_for_vis=True,
+        )
+
+    def _d435i_noise_dict(self) -> dict[str, Any]:
+        rec = self._d435i_debug_sink.latest if self._d435i_noise_preset != "ideal" else None
+        diag_d: dict[str, Any] | None = None
+        if rec is not None and rec.diagnostics is not None:
+            d = rec.diagnostics
+            diag_d = {
+                "valid_ratio_in": round(float(d.valid_ratio_in), 4),
+                "valid_ratio_out": round(float(d.valid_ratio_out), 4),
+                "loss_left_fov_frac": round(float(d.loss_left_fov_frac), 4),
+                "loss_occlusion_frac": round(float(d.loss_occlusion_frac), 4),
+                "loss_connected_hole_frac": round(float(d.loss_connected_hole_frac), 4),
+                "flying_hits": int(d.flying_hits),
+                "pitch_err_deg": round(float(d.pitch_err_deg), 3),
+                "scale_bias": round(float(d.scale_bias), 4),
+                "apply_ms": round(float(d.apply_ms), 2),
+            }
+        return {
+            "preset": self._d435i_noise_preset,
+            "seed": int(self._d435i_noise_seed),
+            "active": self._d435i_noise_preset != "ideal",
+            "diagnostics": diag_d,
+        }
+
     def _cleanup_sim_resources(self) -> None:
         self._stop_recording_internal()
+        if self._full_loop_ctrl is not None:
+            self._full_loop_ctrl.close()
+            self._full_loop_ctrl = None
         if self._bridge_skill is not None:
             self._bridge_skill.close()
             self._bridge_skill = None
@@ -604,6 +689,7 @@ class WorkbenchSimEngine:
             mode = str(payload.get("mode", "manual"))
             if mode not in VALID_MODES:
                 raise ValueError(f"未知控制模式: {mode}")
+            prev_mode = self._mode
             if payload.get("course_stages") is not None:
                 self._update_course_stages(payload["course_stages"])
             self._mode = mode
@@ -611,6 +697,20 @@ class WorkbenchSimEngine:
             self._last_bridge_track = None
             self._last_active_obstacle_type = None
             self._last_mission_target_locked = False
+            # Entering 9-segment full_course from elsewhere auto-places robot on platform_08
+            # (start_nominal = [-5.04, -2.00, 0.666, 0°]) so clicking "全赛道" immediately runs
+            # the real smooth 9-segment loop (down stairs -> bypass tire_array -> ... -> ramp up).
+            if mode == "full_course" and prev_mode != "full_course":
+                gx = float(self._runner.data.qpos[0]) if self._runner is not None else 0.0
+                gy = float(self._runner.data.qpos[1]) if self._runner is not None else 0.0
+                gz = float(self._runner.data.qpos[2]) if self._runner is not None else 0.0
+                if math.hypot(gx - (-5.04), gy - (-2.00)) > 0.60 or gz < 0.50:
+                    self._current_preset_id = "stairs_top_down"
+                    self._spawn_pos = (-5.04, -2.00, 0.666)
+                    self._spawn_yaw = 0.0
+                    self._reset_at_current_spawn()
+                    self._render_all_views(force_all=True)
+                    return {"ok": True, "mode": self._mode, "course_stages": self._course_stages}
             self._rebuild_active_controller()
             self._refresh_vision_debug_on_pause()
             self._render_all_views(force_all=True)
@@ -639,6 +739,8 @@ class WorkbenchSimEngine:
         if op == "fault":
             res = self._apply_fault(payload)
             self._refresh_vision_debug_on_pause()
+            self._render_all_views(force_all=True)
+            self._publish_state()
             return res
 
         if op == "vision_debug":
@@ -698,6 +800,21 @@ class WorkbenchSimEngine:
             self._fault_odom_dx = float(payload.get("dx", 0.0))
             self._fault_odom_dy = float(payload.get("dy", 0.0))
             self._fault_odom_dyaw_deg = float(payload.get("dyaw_deg", 0.0))
+        elif act == "d435i_noise":
+            preset = str(payload.get("preset", self._d435i_noise_preset)).strip().lower()
+            if preset not in VALID_D435I_NOISE_PRESETS:
+                raise ValueError(f"未知 D435i 噪声预设: {preset}")
+            seed_val = payload.get("seed")
+            if seed_val is not None:
+                self._d435i_noise_seed = int(seed_val)
+            self._d435i_noise_preset = preset
+            if self._adapter is not None:
+                self._adapter.close()
+            self._adapter = self._build_sensor_adapter()
+            # Re-apply new D435i noise preset to the current camera frame immediately so
+            # both d435i_depth preview and Vision Debug reflect the change even while paused!
+            if self._last_pkt is not None and self._last_pkt.depth_frame is not None:
+                self._refresh_last_delivered_depth_from_noise()
         elif act == "clear_all":
             self._fault_nan_until_step = -1
             self._fault_nan_persistent = False
@@ -706,10 +823,46 @@ class WorkbenchSimEngine:
             self._fault_odom_dx = 0.0
             self._fault_odom_dy = 0.0
             self._fault_odom_dyaw_deg = 0.0
+            if self._d435i_noise_preset != "ideal":
+                self._d435i_noise_preset = "ideal"
+                if self._adapter is not None:
+                    self._adapter.close()
+                self._adapter = self._build_sensor_adapter()
+                self._refresh_last_delivered_depth_from_noise()
         else:
             raise ValueError(f"未知故障注入动作: {act}")
         self._publish_state()
-        return {"ok": True, "faults": self._faults_dict()}
+        return {"ok": True, "faults": self._faults_dict(), "d435i_noise": self._d435i_noise_dict()}
+
+    def _refresh_last_delivered_depth_from_noise(self) -> None:
+        """Apply active D435i noise model directly to the latest clean camera frame (when paused)."""
+        if self._runner is None or self._runner.camera is None:
+            return
+        frame = self._runner._last_camera_frame
+        if frame is None:
+            return
+        clean_df = DepthFrame(
+            sim_time_s=float(frame.sim_time_s),
+            step_index=int(frame.step_index),
+            width=int(frame.intrinsics.width),
+            height=int(frame.intrinsics.height),
+            depth_m=frame.depth_m.copy(),
+            valid_mask=frame.valid_mask.copy(),
+            K=frame.intrinsics.K.copy(),
+            T_BC=frame.T_body_optical.copy(),
+            min_depth_m=float(self._runner.camera_cfg.min_depth_m),
+            max_depth_m=float(self._runner.camera_cfg.max_depth_m),
+            rgb=frame.rgb.copy(),
+        )
+        if self._d435i_noise_preset == "ideal":
+            self._d435i_debug_sink.clear()
+            self._last_delivered_depth = clean_df
+        elif isinstance(self._adapter, PerturbedSensorAdapter) and self._adapter.d435i_model is not None:
+            noisy, diag = self._adapter.d435i_model.apply(clean_df, return_diagnostics=True)
+            self._d435i_debug_sink.cache(clean_df, noisy, diag, episode_id=0)
+            self._last_delivered_depth = noisy
+        if self._last_pkt is not None and self._last_delivered_depth is not None:
+            self._last_pkt = replace(self._last_pkt, depth_frame=self._last_delivered_depth)
 
     def _faults_dict(self) -> dict[str, Any]:
         cur_step = int(self._runner._control_step_count) if self._runner is not None else 0
@@ -725,6 +878,9 @@ class WorkbenchSimEngine:
             "odom_offset_dx_m": round(self._fault_odom_dx, 3),
             "odom_offset_dy_m": round(self._fault_odom_dy, 3),
             "odom_offset_dyaw_deg": round(self._fault_odom_dyaw_deg, 1),
+            "d435i_noise_preset": self._d435i_noise_preset,
+            "d435i_noise_seed": int(self._d435i_noise_seed),
+            "d435i_noise_active": self._d435i_noise_preset != "ideal",
         }
 
     # ------------------------------------------------------------------
@@ -804,6 +960,13 @@ class WorkbenchSimEngine:
 
         # Take 1 settle tick with zero command so odom initializes and camera captures a valid initial frame
         pkt = self._adapter.step(VelocityCmd(0.0, 0.0, 0.0), capture_camera_override=True)
+        if pkt.depth_frame is not None:
+            self._last_delivered_depth = pkt.depth_frame
+        else:
+            self._last_delivered_depth = None
+            self._refresh_last_delivered_depth_from_noise()
+            if self._last_delivered_depth is not None:
+                pkt = replace(pkt, depth_frame=self._last_delivered_depth)
         ost = self._odom.update(ProprioPacket.from_sensor_packet(pkt))
         rec = self._truth.record_from_runner(self._runner)
         self._map_origin_xyz = rec.pos_world_m.copy()
@@ -850,6 +1013,7 @@ class WorkbenchSimEngine:
                 "tracker": _patch_tracker(base.bridge_fsm.tracker),
             },
             "pole_fsm_overrides": {
+                "curve_mode": str(p.slalom_curve_mode),
                 "slalom_cruise_speed_m_s": float(min(p.slalom_cruise_speed, p.vx_max)),
                 "slalom_lateral_offset_m": float(p.slalom_lateral_offset),
                 "heading_max_dev_deg": float(p.slalom_heading_max_dev_deg),
@@ -870,6 +1034,9 @@ class WorkbenchSimEngine:
         }
 
     def _rebuild_active_controller(self) -> None:
+        if self._full_loop_ctrl is not None:
+            self._full_loop_ctrl.close()
+            self._full_loop_ctrl = None
         if self._bridge_skill is not None:
             self._bridge_skill.close()
             self._bridge_skill = None
@@ -878,6 +1045,7 @@ class WorkbenchSimEngine:
             self._mission_mgr = None
 
         self._planned_path_map = []
+        self._exclusion_boxes_map = []
         self._clearance_margin_m = None
         self._blind_mode_active = False
         self._hold_reason_name = "NONE"
@@ -964,43 +1132,41 @@ class WorkbenchSimEngine:
             return
 
         if self._mode == "full_course":
-            specs = []
-            self._active_course_indices = []
-            for s in self._course_stages:
-                if s["action"] == "bypass":
-                    continue
-                th_raw = s.get("transition_hint") or {}
-                th = TransitionHint(
-                    transit_fwd_m=float(th_raw.get("transit_fwd_m", 0.0)),
-                    transit_lat_m=float(th_raw.get("transit_lat_m", 0.0)),
-                    transit_turn_deg=float(th_raw.get("transit_turn_deg", s.get("post_stage_turn_deg", 0.0))),
-                    search_yaw_half_deg=float(th_raw.get("search_yaw_half_deg", 22.0)),
-                    expect_lock_dist_min_m=float(th_raw.get("expect_lock_dist_min_m", 0.45)),
-                    expect_lock_dist_max_m=float(th_raw.get("expect_lock_dist_max_m", 3.20)),
-                    max_safe_advance_m=float(th_raw.get("max_safe_advance_m", 2.00)),
-                )
-                specs.append(
-                    MissionStageSpec(
-                        obstacle_type=ObstacleType.from_name(s["obstacle_type"]),
-                        nominal_length_m=float(s["nominal_length_m"]),
-                        nominal_width_m=float(s["nominal_width_m"]),
-                        arm2_length_m=float(s["arm2_length_m"]),
-                        l_turn_deg=float(s["l_turn_deg"]),
-                        expect_descending=bool(s["expect_descending"]),
-                        capability_enabled=bool(s["capability_enabled"]),
-                        timeout_s=float(s["timeout_s"]),
-                        post_stage_turn_deg=float(s["post_stage_turn_deg"]),
-                        transition_hint=th,
-                    )
-                )
-                self._active_course_indices.append(int(s["index"]))
-            if specs:
-                self._mission_mgr = CppMissionManager(specs, **ov)
-                self._fsm_state_name = "SEARCH"
-                self._mission_state_name = "RUNNING_STAGE"
-            else:
-                self._fsm_state_name = "IDLE"
-                self._mission_state_name = "ALL_BYPASSED"
+            mod = _load_full_loop_module()
+            cfg = yaml.safe_load(DEFAULT_FULL_LOOP_YAML.read_text(encoding="utf-8")) or {}
+            # Apply user per-stage traverse/bypass choices where supported (e.g. high_wall)
+            by_idx = {int(s["index"]): s for s in self._course_stages}
+            for i, st_cfg in enumerate(cfg.get("stages", [])):
+                ui_st = by_idx.get(i)
+                if ui_st is not None and ui_st.get("action") in ("traverse", "bypass"):
+                    want = str(ui_st["action"])
+                    if want == "bypass" and st_cfg.get("bypass_corridor"):
+                        st_cfg["mode"] = "bypass"
+                    elif want == "traverse" and st_cfg.get("obstacle_type") in (
+                        "stairs",
+                        "l_piles_slalom",
+                        "high_wall",
+                        "narrow_bridge",
+                        "ramp",
+                    ):
+                        st_cfg["mode"] = "traverse"
+            # Pass slalom curve_mode (legacy_wide / tight_tangent) cleanly into FullLoopController.
+            # Strictly use YAML start_nominal prior (zero ground truth fed to controller!).
+            fl_overrides: dict[str, Any] = {
+                "pole_fsm_overrides": {"curve_mode": str(self._params.slalom_curve_mode)},
+            }
+            self._full_loop_ctrl = mod.FullLoopController(
+                cfg,
+                mission_overrides=fl_overrides,
+            )
+            self._exclusion_boxes_map = self._full_loop_ctrl.get_exclusion_boxes_map()
+            self._fsm_state_name = str(self._full_loop_ctrl.subphase)
+            self._mission_state_name = "RUNNING_FULL_LOOP"
+            self._active_stage_index = 0
+            self._stage_statuses = [
+                "running" if i == 0 else ("bypassed" if s["action"] == "bypass" else "pending")
+                for i, s in enumerate(self._course_stages)
+            ]
 
     # ------------------------------------------------------------------
     # Single 50 Hz control step & fault injection
@@ -1062,6 +1228,8 @@ class WorkbenchSimEngine:
 
         cmd_to_apply = self._manual_cmd if self._mode == "manual" else self._last_cmd
         pkt = self._adapter.step(cmd_to_apply)
+        if pkt.depth_frame is not None:
+            self._last_delivered_depth = pkt.depth_frame
         ost_raw = self._odom.update(ProprioPacket.from_sensor_packet(pkt))
         ost = self._apply_odom_fault(ost_raw)
         rec = self._truth.record_from_runner(self._runner)
@@ -1108,6 +1276,50 @@ class WorkbenchSimEngine:
                     ]
                 else:
                     self._planned_path_map = []
+        elif self._mode == "full_course" and self._full_loop_ctrl is not None:
+            fl = self._full_loop_ctrl
+            self._last_cmd = fl.step(
+                pkt,
+                ost,
+                depth_override=depth_override,
+                force_drop_vision=drop_active,
+            )
+            # Sync map->odom origin from FullLoopController relocalization (pure sensor-side!)
+            self._map_origin_xyz[0] = float(fl.T_map_odom.x)
+            self._map_origin_xyz[1] = float(fl.T_map_odom.y)
+            self._map_origin_yaw = float(fl.T_map_odom.yaw)
+            self._fsm_state_name = str(fl.subphase)
+            self._mission_state_name = (
+                "MISSION_COMPLETE" if fl.done and not fl.failed
+                else ("SAFETY_HOLD" if fl.failed else "RUNNING_FULL_LOOP")
+            )
+            self._hold_reason_name = str(fl.fail_reason) if fl.failed else "NONE"
+            self._active_stage_index = int(min(fl.stage_idx, len(fl.stages) - 1)) if fl.stages else -1
+            self._completed_stages = sum(1 for oc in fl.outcomes if oc.status == "PASSED")
+            if 0 <= fl.stage_idx < len(fl.stages):
+                st_cur = fl.stages[fl.stage_idx]
+                try:
+                    self._last_active_obstacle_type = ObstacleType.from_name(str(st_cur["obstacle_type"]))
+                except Exception:
+                    self._last_active_obstacle_type = None
+                self._last_mission_target_locked = bool(fl.outcomes[fl.stage_idx].detected)
+                self._action_gate_name = (
+                    "BYPASS_SMOOTH_CURVE" if fl.subphase == "BYPASS_ROUTE"
+                    else ("HIGH_WALL_SPRINT" if fl.subphase == "HW_ATTEMPT" else "PASSABLE_WALK")
+                )
+            else:
+                self._last_active_obstacle_type = None
+                self._last_mission_target_locked = False
+            status_map = {
+                "PENDING": "pending",
+                "ACTIVE": "running",
+                "PASSED": "completed",
+                "BYPASSED": "bypassed",
+                "FAILED": "hold",
+            }
+            self._stage_statuses = [status_map.get(oc.status, "pending") for oc in fl.outcomes]
+            if cur_step % 3 == 0:
+                self._planned_path_map = fl.get_planned_path_map()
         elif self._mission_mgr is not None:
             mout = self._mission_mgr.step(
                 pkt,
@@ -1386,6 +1598,8 @@ class WorkbenchSimEngine:
             }
             base["params"] = self._params.to_dict()
             base["faults"] = self._faults_dict()
+            base["d435i_noise"] = self._d435i_noise_dict()
+            base["exclusion_boxes"] = list(self._exclusion_boxes_map)
             base["course_stages"] = [
                 {**s, "status": self._stage_statuses[i] if i < len(self._stage_statuses) else "pending"}
                 for i, s in enumerate(self._course_stages)
@@ -1491,21 +1705,45 @@ class WorkbenchSimEngine:
             depth_vis = self._runner.camera.colorize_depth(nan_frame)
             cv2.putText(depth_vis, "FAULT: ALL-NaN BLIND ZONE", (22, 125), cv2.FONT_HERSHEY_SIMPLEX, 0.68, (255, 80, 180), 2, cv2.LINE_AA)
         else:
-            depth_vis = self._runner.camera.colorize_depth(frame)
-            # Highlight out-of-range / NaN pixels distinctly (near < min_depth in magenta, far/NaN in deep violet)
-            near_blind = np.isfinite(frame.depth_raw_m) & (frame.depth_raw_m < self._runner.camera_cfg.min_depth_m)
-            far_oor = (~frame.valid_mask) & (~near_blind)
-            depth_vis[near_blind] = np.array([190, 30, 140], dtype=np.uint8)
-            depth_vis[far_oor] = np.array([42, 22, 58], dtype=np.uint8)
+            # CRITICAL: Colorize the EXACT delivered (potentially D435i-noised) DepthFrame that
+            # feeds the controller & VisionDebugProcessor — NEVER preview un-noised raw depth!
+            eff_df = self._last_delivered_depth
+            if eff_df is not None:
+                eff_cam = CameraFrame(
+                    sim_time_s=eff_df.sim_time_s,
+                    step_index=eff_df.step_index,
+                    rgb=frame.rgb,
+                    depth_m=eff_df.depth_m,
+                    depth_raw_m=eff_df.depth_m,
+                    valid_mask=eff_df.valid_mask,
+                    intrinsics=frame.intrinsics,
+                    extrinsics=frame.extrinsics,
+                    T_body_optical=frame.T_body_optical,
+                    depth_64x64_c_scheme=None,
+                )
+                depth_vis = self._runner.camera.colorize_depth(eff_cam)
+                near_blind = np.isfinite(frame.depth_raw_m) & (frame.depth_raw_m < self._runner.camera_cfg.min_depth_m) & (~eff_df.valid_mask)
+                far_oor = (~eff_df.valid_mask) & (~near_blind)
+                depth_vis[near_blind] = np.array([190, 30, 140], dtype=np.uint8)
+                depth_vis[far_oor] = np.array([42, 22, 58], dtype=np.uint8)
+                vis_valid_mask = eff_df.valid_mask
+            else:
+                depth_vis = self._runner.camera.colorize_depth(frame)
+                near_blind = np.isfinite(frame.depth_raw_m) & (frame.depth_raw_m < self._runner.camera_cfg.min_depth_m)
+                far_oor = (~frame.valid_mask) & (~near_blind)
+                depth_vis[near_blind] = np.array([190, 30, 140], dtype=np.uint8)
+                depth_vis[far_oor] = np.array([42, 22, 58], dtype=np.uint8)
+                vis_valid_mask = frame.valid_mask
             if not dbg_hud:
-                nan_pct = float((~frame.valid_mask).mean()) * 100.0
+                nan_pct = float((~vis_valid_mask).mean()) * 100.0
+                noise_lbl = f"  [{self._d435i_noise_preset}]" if self._d435i_noise_preset != "ideal" else ""
                 cv2.rectangle(depth_vis, (0, depth_vis.shape[0] - 20), (depth_vis.shape[1], depth_vis.shape[0]), (14, 18, 26), -1)
                 cv2.putText(
                     depth_vis,
-                    f"NaN/OOR:{nan_pct:4.1f}%  [Violet=Far/NaN  Magenta<0.28m]",
+                    f"NaN/OOR:{nan_pct:4.1f}%{noise_lbl}  [Violet=Hole/NaN  Magenta<0.28m]",
                     (6, depth_vis.shape[0] - 6),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.36,
+                    0.35,
                     (216, 180, 254),
                     1,
                     cv2.LINE_AA,
