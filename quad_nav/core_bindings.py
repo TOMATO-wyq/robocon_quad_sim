@@ -1045,6 +1045,58 @@ class _QncMissionStageLog(ctypes.Structure):
     ]
 
 
+class _QncObstacleRelocConfig(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("min_odom_confidence", ctypes.c_double),
+        ("min_stance_legs", ctypes.c_int32),
+        ("max_lin_speed_m_s", ctypes.c_double),
+        ("max_ang_speed_rad_s", ctypes.c_double),
+        ("max_tilt_rad", ctypes.c_double),
+        ("min_det_confidence", ctypes.c_double),
+        ("max_fit_rms_m", ctypes.c_double),
+        ("min_consistent_votes", ctypes.c_int32),
+        ("max_vote_span_s", ctypes.c_double),
+        ("frame_consist_pos_m", ctypes.c_double),
+        ("frame_consist_yaw_deg", ctypes.c_double),
+        ("max_drift_pos_m", ctypes.c_double),
+        ("max_drift_yaw_deg", ctypes.c_double),
+        ("min_commit_pos_m", ctypes.c_double),
+        ("min_commit_yaw_deg", ctypes.c_double),
+    ]
+
+
+class _QncObstacleRelocObs(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("sim_time_s", ctypes.c_double),
+        ("landmark_id", ctypes.c_int32),
+        ("dof_mode", ctypes.c_int32),
+        ("feature_odom", ctypes.c_double * 3),
+        ("prior_map", ctypes.c_double * 3),
+        ("det_confidence", ctypes.c_double),
+        ("fit_rms_m", ctypes.c_double),
+    ]
+
+
+class _QncObstacleRelocResult(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("status", ctypes.c_int32),
+        ("applied", ctypes.c_int32),
+        ("dof_mode", ctypes.c_int32),
+        ("landmark_id", ctypes.c_int32),
+        ("pending_votes", ctypes.c_int32),
+        ("required_votes", ctypes.c_int32),
+        ("T_map_odom", ctypes.c_double * 3),
+        ("map_body", ctypes.c_double * 3),
+        ("delta_pos_m", ctypes.c_double),
+        ("delta_yaw_rad", ctypes.c_double),
+        ("delta_x_m", ctypes.c_double),
+        ("delta_y_m", ctypes.c_double),
+    ]
+
+
 class _QncMissionOutput(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -1663,6 +1715,35 @@ def get_core_lib() -> ctypes.CDLL:
         ctypes.c_void_p, ctypes.POINTER(_QncPoleSlalomFsmOutput),
     ]
     lib.qnc_mission_manager_get_pole_slalom_output.restype = ctypes.c_int32
+
+    # Unified observable-DOF obstacle relocalizer (map -> odom)
+    lib.quad_nav_obstacle_reloc_config_size.argtypes = []
+    lib.quad_nav_obstacle_reloc_config_size.restype = ctypes.c_uint32
+    lib.quad_nav_obstacle_reloc_obs_size.argtypes = []
+    lib.quad_nav_obstacle_reloc_obs_size.restype = ctypes.c_uint32
+    lib.quad_nav_obstacle_reloc_result_size.argtypes = []
+    lib.quad_nav_obstacle_reloc_result_size.restype = ctypes.c_uint32
+    lib.qnc_default_obstacle_reloc_config.argtypes = [ctypes.POINTER(_QncObstacleRelocConfig)]
+    lib.qnc_default_obstacle_reloc_config.restype = None
+    lib.qnc_obstacle_relocalizer_create.argtypes = [ctypes.POINTER(_QncObstacleRelocConfig)]
+    lib.qnc_obstacle_relocalizer_create.restype = ctypes.c_void_p
+    lib.qnc_obstacle_relocalizer_destroy.argtypes = [ctypes.c_void_p]
+    lib.qnc_obstacle_relocalizer_destroy.restype = None
+    lib.qnc_obstacle_relocalizer_reset.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+    lib.qnc_obstacle_relocalizer_reset.restype = None
+    lib.qnc_obstacle_relocalizer_set_map_odom.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+    lib.qnc_obstacle_relocalizer_set_map_odom.restype = None
+    lib.qnc_obstacle_relocalizer_clear_votes.argtypes = [ctypes.c_void_p]
+    lib.qnc_obstacle_relocalizer_clear_votes.restype = None
+    lib.qnc_obstacle_relocalizer_get_map_odom.argtypes = [ctypes.c_void_p, c_double_p]
+    lib.qnc_obstacle_relocalizer_get_map_odom.restype = ctypes.c_int32
+    lib.qnc_obstacle_relocalizer_observe.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_QncObstacleRelocObs),
+        ctypes.POINTER(_QncLegOdomState),
+        ctypes.POINTER(_QncObstacleRelocResult),
+    ]
+    lib.qnc_obstacle_relocalizer_observe.restype = ctypes.c_int32
 
     _LIB_CACHE = lib
     return lib

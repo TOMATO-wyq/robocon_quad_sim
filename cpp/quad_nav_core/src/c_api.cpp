@@ -14,6 +14,7 @@
 #include "quad_nav_core/leg_odom.hpp"
 #include "quad_nav_core/mission_fsm.hpp"
 #include "quad_nav_core/obstacle_detectors_ext.hpp"
+#include "quad_nav_core/obstacle_reloc.hpp"
 #include "quad_nav_core/obstacle_track.hpp"
 #include "quad_nav_core/path_generator.hpp"
 #include "quad_nav_core/path_tracker.hpp"
@@ -43,6 +44,10 @@ struct qnc_bridge_detector_t {
 
 struct qnc_obstacle_track_bank_t {
     quad_nav_core::ObstacleTrackBank impl;
+};
+
+struct qnc_obstacle_relocalizer_t {
+    quad_nav_core::ObstacleRelocalizer impl;
 };
 
 struct qnc_bridge_fsm_t {
@@ -3674,6 +3679,154 @@ int32_t qnc_mission_manager_get_pole_slalom_output(
     }
     to_c_pole_fsm_output(mgr->impl.last_pole_slalom_output(), *out_fsm);
     return static_cast<int32_t>(quad_nav_core::Status::kOk);
+}
+
+uint32_t quad_nav_obstacle_reloc_config_size(void) {
+    return static_cast<uint32_t>(sizeof(qnc_obstacle_reloc_config_t));
+}
+
+uint32_t quad_nav_obstacle_reloc_obs_size(void) {
+    return static_cast<uint32_t>(sizeof(qnc_obstacle_reloc_obs_t));
+}
+
+uint32_t quad_nav_obstacle_reloc_result_size(void) {
+    return static_cast<uint32_t>(sizeof(qnc_obstacle_reloc_result_t));
+}
+
+void qnc_default_obstacle_reloc_config(qnc_obstacle_reloc_config_t* out_cfg) {
+    if (out_cfg == nullptr) {
+        return;
+    }
+    const quad_nav_core::ObstacleRelocConfig def{};
+    std::memset(out_cfg, 0, sizeof(*out_cfg));
+    out_cfg->struct_size = static_cast<uint32_t>(sizeof(qnc_obstacle_reloc_config_t));
+    out_cfg->min_odom_confidence = def.min_odom_confidence;
+    out_cfg->min_stance_legs = def.min_stance_legs;
+    out_cfg->max_lin_speed_m_s = def.max_lin_speed_m_s;
+    out_cfg->max_ang_speed_rad_s = def.max_ang_speed_rad_s;
+    out_cfg->max_tilt_rad = def.max_tilt_rad;
+    out_cfg->min_det_confidence = def.min_det_confidence;
+    out_cfg->max_fit_rms_m = def.max_fit_rms_m;
+    out_cfg->min_consistent_votes = def.min_consistent_votes;
+    out_cfg->max_vote_span_s = def.max_vote_span_s;
+    out_cfg->frame_consist_pos_m = def.frame_consist_pos_m;
+    out_cfg->frame_consist_yaw_deg = def.frame_consist_yaw_deg;
+    out_cfg->max_drift_pos_m = def.max_drift_pos_m;
+    out_cfg->max_drift_yaw_deg = def.max_drift_yaw_deg;
+    out_cfg->min_commit_pos_m = def.min_commit_pos_m;
+    out_cfg->min_commit_yaw_deg = def.min_commit_yaw_deg;
+}
+
+qnc_obstacle_relocalizer_t* qnc_obstacle_relocalizer_create(const qnc_obstacle_reloc_config_t* cfg) {
+    quad_nav_core::ObstacleRelocConfig cpp_cfg{};
+    if (cfg != nullptr) {
+        if (cfg->struct_size != static_cast<uint32_t>(sizeof(qnc_obstacle_reloc_config_t))) {
+            return nullptr;
+        }
+        cpp_cfg.min_odom_confidence = cfg->min_odom_confidence;
+        cpp_cfg.min_stance_legs = cfg->min_stance_legs;
+        cpp_cfg.max_lin_speed_m_s = cfg->max_lin_speed_m_s;
+        cpp_cfg.max_ang_speed_rad_s = cfg->max_ang_speed_rad_s;
+        cpp_cfg.max_tilt_rad = cfg->max_tilt_rad;
+        cpp_cfg.min_det_confidence = cfg->min_det_confidence;
+        cpp_cfg.max_fit_rms_m = cfg->max_fit_rms_m;
+        cpp_cfg.min_consistent_votes = cfg->min_consistent_votes;
+        cpp_cfg.max_vote_span_s = cfg->max_vote_span_s;
+        cpp_cfg.frame_consist_pos_m = cfg->frame_consist_pos_m;
+        cpp_cfg.frame_consist_yaw_deg = cfg->frame_consist_yaw_deg;
+        cpp_cfg.max_drift_pos_m = cfg->max_drift_pos_m;
+        cpp_cfg.max_drift_yaw_deg = cfg->max_drift_yaw_deg;
+        cpp_cfg.min_commit_pos_m = cfg->min_commit_pos_m;
+        cpp_cfg.min_commit_yaw_deg = cfg->min_commit_yaw_deg;
+        if (quad_nav_core::validate_obstacle_reloc_config(cpp_cfg) != quad_nav_core::Status::kOk) {
+            return nullptr;
+        }
+    }
+    auto handle = std::make_unique<qnc_obstacle_relocalizer_t>();
+    if (handle->impl.configure(cpp_cfg) != quad_nav_core::Status::kOk) {
+        return nullptr;
+    }
+    return handle.release();
+}
+
+void qnc_obstacle_relocalizer_destroy(qnc_obstacle_relocalizer_t* reloc) {
+    delete reloc;
+}
+
+void qnc_obstacle_relocalizer_reset(qnc_obstacle_relocalizer_t* reloc, double tx, double ty, double tyaw) {
+    if (reloc != nullptr) {
+        reloc->impl.reset(quad_nav_core::Pose2D{tx, ty, tyaw});
+    }
+}
+
+void qnc_obstacle_relocalizer_set_map_odom(qnc_obstacle_relocalizer_t* reloc, double tx, double ty, double tyaw) {
+    if (reloc != nullptr) {
+        reloc->impl.set_map_odom(quad_nav_core::Pose2D{tx, ty, tyaw});
+    }
+}
+
+void qnc_obstacle_relocalizer_clear_votes(qnc_obstacle_relocalizer_t* reloc) {
+    if (reloc != nullptr) {
+        reloc->impl.clear_votes();
+    }
+}
+
+int32_t qnc_obstacle_relocalizer_get_map_odom(const qnc_obstacle_relocalizer_t* reloc, double out_pose[3]) {
+    if (reloc == nullptr || out_pose == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    const auto& t = reloc->impl.T_map_odom();
+    out_pose[0] = t.x;
+    out_pose[1] = t.y;
+    out_pose[2] = t.yaw;
+    return static_cast<int32_t>(quad_nav_core::Status::kOk);
+}
+
+int32_t qnc_obstacle_relocalizer_observe(
+    qnc_obstacle_relocalizer_t* reloc,
+    const qnc_obstacle_reloc_obs_t* obs,
+    const qnc_leg_odom_state_t* odom_state,
+    qnc_obstacle_reloc_result_t* out_res) {
+    if (reloc == nullptr || obs == nullptr || odom_state == nullptr || out_res == nullptr) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    if (obs->struct_size != static_cast<uint32_t>(sizeof(qnc_obstacle_reloc_obs_t)) ||
+        odom_state->struct_size != static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t)) ||
+        out_res->struct_size != static_cast<uint32_t>(sizeof(qnc_obstacle_reloc_result_t))) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    quad_nav_core::ObstacleRelocObservation cpp_obs{};
+    cpp_obs.sim_time_s = obs->sim_time_s;
+    cpp_obs.landmark_id = obs->landmark_id;
+    cpp_obs.dof_mode = static_cast<quad_nav_core::RelocDofMode>(obs->dof_mode);
+    cpp_obs.feature_odom = {obs->feature_odom[0], obs->feature_odom[1], obs->feature_odom[2]};
+    cpp_obs.prior_map = {obs->prior_map[0], obs->prior_map[1], obs->prior_map[2]};
+    cpp_obs.det_confidence = obs->det_confidence;
+    cpp_obs.fit_rms_m = obs->fit_rms_m;
+
+    const quad_nav_core::LegOdomState cpp_odom = from_c_leg_odom_state(*odom_state);
+    quad_nav_core::ObstacleRelocResult cpp_res{};
+    const quad_nav_core::Status st = reloc->impl.observe(cpp_obs, cpp_odom, cpp_res);
+
+    std::memset(out_res, 0, sizeof(*out_res));
+    out_res->struct_size = static_cast<uint32_t>(sizeof(qnc_obstacle_reloc_result_t));
+    out_res->status = static_cast<int32_t>(cpp_res.status);
+    out_res->applied = cpp_res.applied ? 1 : 0;
+    out_res->dof_mode = static_cast<int32_t>(cpp_res.dof_mode);
+    out_res->landmark_id = cpp_res.landmark_id;
+    out_res->pending_votes = cpp_res.pending_votes;
+    out_res->required_votes = cpp_res.required_votes;
+    out_res->T_map_odom[0] = cpp_res.T_map_odom.x;
+    out_res->T_map_odom[1] = cpp_res.T_map_odom.y;
+    out_res->T_map_odom[2] = cpp_res.T_map_odom.yaw;
+    out_res->map_body[0] = cpp_res.map_body.x;
+    out_res->map_body[1] = cpp_res.map_body.y;
+    out_res->map_body[2] = cpp_res.map_body.yaw;
+    out_res->delta_pos_m = cpp_res.delta_pos_m;
+    out_res->delta_yaw_rad = cpp_res.delta_yaw_rad;
+    out_res->delta_x_m = cpp_res.delta_x_m;
+    out_res->delta_y_m = cpp_res.delta_y_m;
+    return static_cast<int32_t>(st);
 }
 
 }  // extern "C"

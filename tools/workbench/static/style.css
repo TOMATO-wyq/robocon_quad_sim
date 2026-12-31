@@ -715,6 +715,7 @@ a:focus-visible,
 }
 .leg-gt { border-top: 2px solid #38BDF8; }
 .leg-odom { border-top: 2px dashed #F59E0B; }
+.leg-map { border-top: 2px solid #22C55E; }
 .leg-plan { border-top: 2px dotted #84CC16; }
 .leg-vdet { border-top: 2px dashed #38E8FF; }
 .leg-dot-obs {

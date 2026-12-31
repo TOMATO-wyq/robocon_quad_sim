@@ -10,6 +10,7 @@
 #include "quad_nav_core/mission_fsm.hpp"
 #include "quad_nav_core/relay.hpp"
 #include "quad_nav_core/obstacle_detectors_ext.hpp"
+#include "quad_nav_core/obstacle_reloc.hpp"
 #include "quad_nav_core/pole_slalom_detector.hpp"
 #include "quad_nav_core/pole_slalom_fsm.hpp"
 #include "quad_nav_core/ramp_stairs_detector.hpp"
@@ -2866,10 +2867,202 @@ void test_stage7_relay_and_anticrowd() {
     }
 }
 
+void test_obstacle_relocalizer_observable_dofs_and_gates() {
+    using namespace quad_nav_core;
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+
+    auto make_healthy_odom = [](double ox, double oy, double oyaw, double vx = 0.0, double wz = 0.0,
+                                double pitch = 0.0) {
+        LegOdomState od{};
+        od.sim_time_s = 1.0;
+        od.initialized = true;
+        od.health = LegOdomHealth::kHealthy;
+        od.confidence = 0.95;
+        od.active_stance_legs = 4;
+        od.pos_odom = {ox, oy, 0.306};
+        const double cy = std::cos(0.5 * oyaw), sy = std::sin(0.5 * oyaw);
+        const double cp = std::cos(0.5 * pitch), sp = std::sin(0.5 * pitch);
+        od.quat_odom_body_wxyz = {cy * cp, -sy * sp, cy * sp, sy * cp};
+        od.vel_body = {vx, 0.0, 0.0};
+        od.ang_vel_body = {0.0, 0.0, wz};
+        return od;
+    };
+
+    // 1. Full 3-DOF relocalization pulls back large drift (+25 cm, -18 cm, +16 deg) in 3 consistent frames
+    {
+        ObstacleRelocalizer reloc;
+        reloc.reset(Pose2D{0.55, 2.00, 180.0 * kDeg});
+        const double drift_yaw = 16.0 * kDeg;
+        const LegOdomState od = make_healthy_odom(0.25, -0.18, drift_yaw);
+        const double c = std::cos(drift_yaw), s = std::sin(drift_yaw);
+        const Pose2D feat_o{0.25 + c * 1.05, -0.18 + s * 1.05, drift_yaw};
+        const Pose2D prior_m{-0.50, 2.00, 180.0 * kDeg};
+
+        ObstacleRelocResult res{};
+        for (int k = 0; k < 3; ++k) {
+            ObstacleRelocObservation obs{};
+            obs.sim_time_s = 1.00 + 0.04 * k;
+            obs.landmark_id = 1;
+            obs.dof_mode = RelocDofMode::kFull3Dof;
+            obs.feature_odom = feat_o;
+            obs.prior_map = prior_m;
+            obs.det_confidence = 0.92;
+            obs.fit_rms_m = 0.008;
+            check(reloc.observe(obs, od, res) == Status::kOk, "Reloc 3-DOF observe ok");
+            if (k < 2) {
+                check(!res.applied && res.status == RelocStatus::kVoting,
+                      "Reloc 3-DOF waits for 3 consistent frames before committing");
+            }
+        }
+        check(res.applied && res.status == RelocStatus::kAccepted,
+              "Reloc 3-DOF accepts on 3rd consistent healthy low-speed frame");
+        check(std::hypot(res.map_body.x - 0.55, res.map_body.y - 2.00) < 1e-6,
+              "Reloc 3-DOF recovers exact true robot XY under +25cm/-18cm/+16deg drift");
+        const double yaw_err = std::abs(std::atan2(std::sin(res.map_body.yaw - 180.0 * kDeg),
+                                                   std::cos(res.map_body.yaw - 180.0 * kDeg)));
+        check(yaw_err < 1e-6, "Reloc 3-DOF recovers exact true robot yaw under +16deg drift");
+    }
+
+    // 2. Strict Observable 2-DOF Projection (longitudinal + yaw): unobserved transverse axis MUST NOT move!
+    {
+        ObstacleRelocalizer reloc;
+        reloc.reset(Pose2D{2.35, 2.15, 192.0 * kDeg});
+        const LegOdomState od = make_healthy_odom(0.0, 0.0, 0.0);
+        const Pose2D feat_o{0.96, 0.18, 0.0};
+        const Pose2D prior_m{1.24, 2.00, 180.0 * kDeg};
+
+        ObstacleRelocResult res{};
+        for (int k = 0; k < 3; ++k) {
+            ObstacleRelocObservation obs{};
+            obs.sim_time_s = 2.00 + 0.04 * k;
+            obs.landmark_id = 6;
+            obs.dof_mode = RelocDofMode::kLonAndYaw2Dof;
+            obs.feature_odom = feat_o;
+            obs.prior_map = prior_m;
+            obs.det_confidence = 0.85;
+            check(reloc.observe(obs, od, res) == Status::kOk, "Reloc 2-DOF observe ok");
+        }
+        check(res.applied && res.dof_mode == RelocDofMode::kLonAndYaw2Dof,
+              "Reloc 2-DOF applied cleanly");
+        check(std::abs(res.map_body.x - 2.20) < 1e-6,
+              "Reloc 2-DOF corrects longitudinal normal distance exactly to x=2.20m");
+        check(std::abs(res.map_body.y - 2.15) < 1e-9,
+              "Reloc 2-DOF preserves unobserved transverse coordinate y=2.15m verbatim (zero fabrication!)");
+        const double yaw_err = std::abs(std::atan2(std::sin(res.map_body.yaw - 180.0 * kDeg),
+                                                   std::cos(res.map_body.yaw - 180.0 * kDeg)));
+        check(yaw_err < 1e-6, "Reloc 2-DOF corrects yaw exactly to 180 deg");
+    }
+
+    // 3. Negative safety gates: degraded odom, high speed, high tilt, jittering frames, wrong sector
+    {
+        ObstacleRelocalizer reloc;
+        reloc.reset(Pose2D{0.55, 2.00, 180.0 * kDeg});
+        const Pose2D prior_m{-0.50, 2.00, 180.0 * kDeg};
+        ObstacleRelocObservation obs{};
+        obs.sim_time_s = 3.00;
+        obs.landmark_id = 1;
+        obs.dof_mode = RelocDofMode::kFull3Dof;
+        obs.feature_odom = {1.15, 0.05, 5.0 * kDeg};
+        obs.prior_map = prior_m;
+        obs.det_confidence = 0.90;
+
+        ObstacleRelocResult res{};
+        LegOdomState od_deg = make_healthy_odom(0.0, 0.0, 0.0);
+        od_deg.health = LegOdomHealth::kDegraded;
+        check(reloc.observe(obs, od_deg, res) == Status::kOk &&
+                  res.status == RelocStatus::kRejectedOdomUnhealthy && !res.applied,
+              "Reloc strictly rejects kDegraded odom");
+
+        LegOdomState od_fast = make_healthy_odom(0.0, 0.0, 0.0, 0.45, 0.0);
+        obs.sim_time_s = 3.04;
+        check(reloc.observe(obs, od_fast, res) == Status::kOk &&
+                  res.status == RelocStatus::kRejectedHighSpeed && !res.applied,
+              "Reloc strictly rejects high linear speed");
+
+        LegOdomState od_tilt = make_healthy_odom(0.0, 0.0, 0.0, 0.0, 0.0, 0.35);
+        obs.sim_time_s = 3.08;
+        check(reloc.observe(obs, od_tilt, res) == Status::kOk &&
+                  res.status == RelocStatus::kRejectedHighTilt && !res.applied,
+              "Reloc strictly rejects high body tilt");
+
+        LegOdomState od_ok = make_healthy_odom(0.0, 0.0, 0.0);
+        ObstacleRelocObservation obs_rev = obs;
+        obs_rev.sim_time_s = 3.12;
+        obs_rev.feature_odom = {1.05, 0.0, 35.0 * kDeg};
+        check(reloc.observe(obs_rev, od_ok, res) == Status::kOk &&
+                  res.status == RelocStatus::kRejectedPriorSector && !res.applied,
+              "Reloc strictly rejects >22 deg wrong-sector obstacle");
+
+        for (int k = 0; k < 5; ++k) {
+            ObstacleRelocObservation oj = obs;
+            oj.sim_time_s = 3.20 + 0.04 * k;
+            oj.feature_odom = {1.05 + (k % 2 == 0 ? 0.0 : 0.12), 0.0, 0.0};
+            check(reloc.observe(oj, od_ok, res) == Status::kOk && !res.applied,
+                  "Reloc strictly rejects jittering inconsistent frames");
+        }
+    }
+
+#ifdef QUAD_NAV_CORE_HAS_C_API
+    // 4. C API round-trip & struct_size validation
+    {
+        check(quad_nav_obstacle_reloc_config_size() == sizeof(qnc_obstacle_reloc_config_t),
+              "C API reloc config size");
+        check(quad_nav_obstacle_reloc_obs_size() == sizeof(qnc_obstacle_reloc_obs_t),
+              "C API reloc obs size");
+        check(quad_nav_obstacle_reloc_result_size() == sizeof(qnc_obstacle_reloc_result_t),
+              "C API reloc result size");
+        qnc_obstacle_reloc_config_t cfg{};
+        qnc_default_obstacle_reloc_config(&cfg);
+        qnc_obstacle_relocalizer_t* h = qnc_obstacle_relocalizer_create(&cfg);
+        check(h != nullptr, "C API reloc create ok");
+        qnc_obstacle_relocalizer_reset(h, 0.55, 2.00, 180.0 * kDeg);
+
+        qnc_leg_odom_state_t od{};
+        od.struct_size = static_cast<uint32_t>(sizeof(qnc_leg_odom_state_t));
+        od.sim_time_s = 1.0;
+        od.initialized = 1;
+        od.health = static_cast<int32_t>(LegOdomHealth::kHealthy);
+        od.confidence = 0.95;
+        od.active_stance_legs = 4;
+        od.pos_odom[0] = 0.15;
+        od.pos_odom[1] = -0.10;
+        od.pos_odom[2] = 0.306;
+        const double dy = 12.0 * kDeg;
+        od.quat_odom_body_wxyz[0] = std::cos(0.5 * dy);
+        od.quat_odom_body_wxyz[3] = std::sin(0.5 * dy);
+
+        qnc_obstacle_reloc_obs_t obs{};
+        obs.struct_size = static_cast<uint32_t>(sizeof(qnc_obstacle_reloc_obs_t));
+        obs.landmark_id = 1;
+        obs.dof_mode = 0;
+        obs.feature_odom[0] = 0.15 + std::cos(dy) * 1.05;
+        obs.feature_odom[1] = -0.10 + std::sin(dy) * 1.05;
+        obs.feature_odom[2] = dy;
+        obs.prior_map[0] = -0.50;
+        obs.prior_map[1] = 2.00;
+        obs.prior_map[2] = 180.0 * kDeg;
+        obs.det_confidence = 0.92;
+        obs.fit_rms_m = 0.005;
+
+        qnc_obstacle_reloc_result_t res{};
+        res.struct_size = static_cast<uint32_t>(sizeof(qnc_obstacle_reloc_result_t));
+        for (int k = 0; k < 3; ++k) {
+            obs.sim_time_s = 1.0 + 0.04 * k;
+            check(qnc_obstacle_relocalizer_observe(h, &obs, &od, &res) == static_cast<int32_t>(Status::kOk),
+                  "C API reloc observe ok");
+        }
+        check(res.applied == 1 && std::hypot(res.map_body[0] - 0.55, res.map_body[1] - 2.00) < 1e-6,
+              "C API reloc commits 3-DOF fix cleanly");
+        qnc_obstacle_relocalizer_destroy(h);
+    }
+#endif
+}
+
 }  // namespace
 
 int main() {
     test_stage7_relay_and_anticrowd();
+    test_obstacle_relocalizer_observable_dofs_and_gates();
     test_validation_and_stream_monotonicity();
     test_gravity_alignment_yaw_invariance();
     test_voxel_overflow_and_lower_bound();

@@ -514,19 +514,24 @@ Status RampStairsSkillFSM::step(
         }
         const bool on_incline_now = still_on_incline && !crest_leveled_;
         // After cresting a real 20-deg ramp, uphill slip may have inflated leg-odom X,
-        // so require 0.32 m of slip-free flat-ground creep AFTER leveling out on the crest
-        // (guarantees rear feet clear the ramp exit while centering safely on 0.80 m platform_09).
+        // so require 0.27 m of slip-free flat-ground creep AFTER leveling out on the crest
+        // (guarantees rear feet clear the ramp exit while centering squarely on 0.80 m platform_09
+        // without risking south-cliff overshoot).
         const double post_crest_dist = crest_leveled_ ? (last_rear_foot_past_exit_ - crest_level_s_) : 0.0;
         const bool need_post_crest_creep =
-            climbed_real_ramp && (!crest_leveled_ || post_crest_dist < 0.32);
+            climbed_real_ramp && (!crest_leveled_ || post_crest_dist < 0.27);
         const double req_margin =
             climbing
                 ? (cfg_.rear_foot_clear_margin_m + (climbed_real_ramp ? 0.16 : 0.10))
                 : (climbing_stairs ? (cfg_.rear_foot_clear_margin_m + 0.065)
                                    : cfg_.rear_foot_clear_margin_m);
         // Descending ramps exit onto wide flat floor; ascending ramps/stairs land on elevated decks.
-        const double landing_hw = locked_descending_ ? 0.90 : 0.45;
+        const double landing_hw = locked_descending_ ? 0.90 : 0.48;
         const bool level_now = on_level_landing(odom_state, q_joints, exit_odom_, axis_yaw_odom_, landing_hw);
+        const bool ramp_top_flat_settled =
+            climbing && climbed_real_ramp && crest_leveled_ && post_crest_dist >= 0.26 &&
+            tilt <= 0.10 && abs_roll <= 0.10 &&
+            odom_state.health == LegOdomHealth::kHealthy && odom_state.active_stance_legs >= 3;
         const double speed = std::hypot(odom_state.vel_body[0], odom_state.vel_body[1]);
         if (speed <= 0.08) {
             ++verify_low_speed_ticks_;
@@ -559,18 +564,24 @@ Status RampStairsSkillFSM::step(
             straddling_crest = !level_now && ((odom_state.active_stance_legs >= 3 && speed <= 0.10) ||
                                               verify_low_speed_ticks_ >= 6);
         } else {
-            straddling_crest = climbing && !on_incline_now && !level_now &&
+            straddling_crest = climbing && !on_incline_now && !level_now && !ramp_top_flat_settled &&
                                speed <= cfg_.verify_max_speed_m_s &&
-                               (!crest_leveled_ || post_crest_dist < 0.35);
+                               (!crest_leveled_ || post_crest_dist < 0.30);
         }
         if ((on_incline_now || straddling_crest) &&
             last_rear_foot_past_exit_ > cfg_.exit_clear_extra_m + (climbing_stairs ? 0.42 : 1.85)) {
             enter_hold(BridgeHoldReason::kOdomLowConfidence, out);
             return Status::kOk;
         }
-        const bool ramp_crest_verified = climbing && climbed_real_ramp && crest_leveled_ && level_now && !need_post_crest_creep;
-        if ((!ramp_crest_verified && last_rear_foot_past_exit_ < req_margin) ||
-            on_incline_now || straddling_crest || need_post_crest_creep) {
+        const bool ramp_crest_verified =
+            climbing && climbed_real_ramp && crest_leveled_ &&
+            (level_now || ramp_top_flat_settled) && !need_post_crest_creep;
+        const bool ramp_overshoot_stop =
+            climbing && climbed_real_ramp && crest_leveled_ && post_crest_dist >= 0.34 &&
+            tilt <= cfg_.verify_max_tilt_rad;
+        if (!ramp_overshoot_stop &&
+            ((!ramp_crest_verified && last_rear_foot_past_exit_ < req_margin) ||
+             on_incline_now || straddling_crest || need_post_crest_creep)) {
             // Use firm climbing speed if still pitched nose-up on the 20-deg incline; firm 0.36 m/s
             // step-up burst if genuinely straddling a 12 cm stair riser after settling, else gentle creep.
             // Maintain closed-loop lateral and yaw centerline tracking during VERIFY advance so
@@ -600,7 +611,9 @@ Status RampStairsSkillFSM::step(
             out.vx_cmd = 0.0;
             out.vy_cmd = 0.0;
             out.wz_cmd = 0.0;
-            const bool landing_ok = (locked_descending_ && !descending_stairs) ? true : level_now;
+            const bool landing_ok = (locked_descending_ && !descending_stairs)
+                ? true
+                : (level_now || ramp_top_flat_settled);
             if (tilt <= cfg_.verify_max_tilt_rad && speed <= cfg_.verify_max_speed_m_s && landing_ok) {
                 ++verify_settled_ticks_;
             } else {

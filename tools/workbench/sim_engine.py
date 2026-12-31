@@ -38,6 +38,7 @@ import mujoco
 import numpy as np
 
 from quad_nav import (
+    ArenaObstacleRelocalizer,
     BridgeDetectorConfig,
     BridgeFsmConfig,
     BridgeFsmState,
@@ -50,6 +51,7 @@ from quad_nav import (
     MissionState,
     NarrowBridgeSkill,
     ObstacleType,
+    Pose2D,
     ProprioPacket,
     SensorPacket,
     TransitionHint,
@@ -240,6 +242,7 @@ class WorkbenchSimEngine:
         self._bridge_skill: NarrowBridgeSkill | None = None
         self._mission_mgr: CppMissionManager | None = None
         self._full_loop_ctrl: Any = None
+        self._reloc: ArenaObstacleRelocalizer | None = None
         self._exclusion_boxes_map: list[dict[str, Any]] = []
         self._vision_dbg: VisionDebugProcessor | None = None
         self._last_bridge_track: Any = None
@@ -262,7 +265,11 @@ class WorkbenchSimEngine:
         self._spawn_pos: tuple[float, float, float] = (0.0, 0.0, 0.306)
         self._spawn_yaw: float = 0.0
 
-        # Map <-> Odom alignment captured at reset/TP (evaluation/vis only)
+        # Map <-> Odom alignment:
+        #   _init_map_origin_* stays frozen at reset/TP (shows raw un-corrected odom drift)
+        #   _map_origin_* tracks live obstacle-relocalized T_map_odom
+        self._init_map_origin_xyz = np.array([0.0, 0.0, 0.306], dtype=np.float64)
+        self._init_map_origin_yaw: float = 0.0
         self._map_origin_xyz = np.array([0.0, 0.0, 0.306], dtype=np.float64)
         self._map_origin_yaw: float = 0.0
 
@@ -274,11 +281,13 @@ class WorkbenchSimEngine:
         self._fault_odom_dx: float = 0.0
         self._fault_odom_dy: float = 0.0
         self._fault_odom_dyaw_deg: float = 0.0
+        self._fault_odom_anchor_xy = np.zeros(2, dtype=np.float64)
 
         # Histories for waveforms (10s) and 2D trajectory
         self._wave_hist: deque[dict[str, float]] = deque(maxlen=250)
         self._traj_true: deque[list[float]] = deque(maxlen=600)
         self._traj_odom: deque[list[float]] = deque(maxlen=600)
+        self._traj_raw_odom: deque[list[float]] = deque(maxlen=600)
         self._recent_abnormal: deque[dict[str, Any]] = deque(maxlen=8)
         self._planned_path_map: list[list[float]] = []
 
@@ -461,6 +470,7 @@ class WorkbenchSimEngine:
         self._truth = TruthLogger(purpose="evaluation_only")
         self._ext_renderer = mujoco.Renderer(self._runner.model, height=288, width=448)
         self._vision_dbg = VisionDebugProcessor(DEFAULT_BRIDGE_DET_YAML)
+        self._reloc = ArenaObstacleRelocalizer()
 
         # Index robot & pole geoms once
         m = self._runner.model
@@ -547,6 +557,9 @@ class WorkbenchSimEngine:
         if self._vision_dbg is not None:
             self._vision_dbg.close()
             self._vision_dbg = None
+        if self._reloc is not None:
+            self._reloc.close()
+            self._reloc = None
         if self._ext_renderer is not None:
             self._ext_renderer.close()
             self._ext_renderer = None
@@ -793,13 +806,29 @@ class WorkbenchSimEngine:
             if not self._fault_cam_drop_persistent:
                 self._fault_cam_drop_until_step = -1
         elif act == "odom_offset":
+            if self._last_ost is not None and (
+                abs(self._fault_odom_dx) < 1e-9
+                and abs(self._fault_odom_dy) < 1e-9
+                and abs(self._fault_odom_dyaw_deg) < 1e-9
+            ):
+                self._fault_odom_anchor_xy = self._last_ost.pos_odom[:2].copy()
             self._fault_odom_dx += float(payload.get("dx", 0.0))
             self._fault_odom_dy += float(payload.get("dy", 0.0))
             self._fault_odom_dyaw_deg += float(payload.get("dyaw_deg", 0.0))
+            if self._reloc is not None:
+                self._reloc.clear_votes()
+            if self._full_loop_ctrl is not None and hasattr(self._full_loop_ctrl, "reloc"):
+                self._full_loop_ctrl.reloc.clear_votes()
         elif act == "odom_offset_set":
+            if self._last_ost is not None:
+                self._fault_odom_anchor_xy = self._last_ost.pos_odom[:2].copy()
             self._fault_odom_dx = float(payload.get("dx", 0.0))
             self._fault_odom_dy = float(payload.get("dy", 0.0))
             self._fault_odom_dyaw_deg = float(payload.get("dyaw_deg", 0.0))
+            if self._reloc is not None:
+                self._reloc.clear_votes()
+            if self._full_loop_ctrl is not None and hasattr(self._full_loop_ctrl, "reloc"):
+                self._full_loop_ctrl.reloc.clear_votes()
         elif act == "d435i_noise":
             preset = str(payload.get("preset", self._d435i_noise_preset)).strip().lower()
             if preset not in VALID_D435I_NOISE_PRESETS:
@@ -823,6 +852,20 @@ class WorkbenchSimEngine:
             self._fault_odom_dx = 0.0
             self._fault_odom_dy = 0.0
             self._fault_odom_dyaw_deg = 0.0
+            self._fault_odom_anchor_xy = np.zeros(2, dtype=np.float64)
+            if self._mode != "full_course":
+                self._map_origin_xyz = self._init_map_origin_xyz.copy()
+                self._map_origin_yaw = float(self._init_map_origin_yaw)
+                if self._reloc is not None:
+                    self._reloc.reset(
+                        Pose2D(
+                            float(self._init_map_origin_xyz[0]),
+                            float(self._init_map_origin_xyz[1]),
+                            float(self._init_map_origin_yaw),
+                        )
+                    )
+            elif self._full_loop_ctrl is not None and hasattr(self._full_loop_ctrl, "reloc"):
+                self._full_loop_ctrl.reloc.clear_votes()
             if self._d435i_noise_preset != "ideal":
                 self._d435i_noise_preset = "ideal"
                 if self._adapter is not None:
@@ -952,6 +995,7 @@ class WorkbenchSimEngine:
         self._wave_hist.clear()
         self._traj_true.clear()
         self._traj_odom.clear()
+        self._traj_raw_odom.clear()
         self._recent_abnormal.clear()
         self._planned_path_map = []
         self._fault_nan_until_step = -1
@@ -969,8 +1013,18 @@ class WorkbenchSimEngine:
                 pkt = replace(pkt, depth_frame=self._last_delivered_depth)
         ost = self._odom.update(ProprioPacket.from_sensor_packet(pkt))
         rec = self._truth.record_from_runner(self._runner)
+        self._init_map_origin_xyz = rec.pos_world_m.copy()
+        self._init_map_origin_yaw = float(rec.rpy_rad[2])
         self._map_origin_xyz = rec.pos_world_m.copy()
         self._map_origin_yaw = float(rec.rpy_rad[2])
+        if self._reloc is not None:
+            self._reloc.reset(
+                Pose2D(
+                    float(self._init_map_origin_xyz[0]),
+                    float(self._init_map_origin_xyz[1]),
+                    float(self._init_map_origin_yaw),
+                )
+            )
         self._last_bridge_track = None
         self._last_active_obstacle_type = None
         self._last_mission_target_locked = False
@@ -1159,6 +1213,9 @@ class WorkbenchSimEngine:
                 cfg,
                 mission_overrides=fl_overrides,
             )
+            self._map_origin_xyz[0] = float(self._full_loop_ctrl.T_map_odom.x)
+            self._map_origin_xyz[1] = float(self._full_loop_ctrl.T_map_odom.y)
+            self._map_origin_yaw = float(self._full_loop_ctrl.T_map_odom.yaw)
             self._exclusion_boxes_map = self._full_loop_ctrl.get_exclusion_boxes_map()
             self._fsm_state_name = str(self._full_loop_ctrl.subphase)
             self._mission_state_name = "RUNNING_FULL_LOOP"
@@ -1179,15 +1236,27 @@ class WorkbenchSimEngine:
             and abs(self._fault_odom_dyaw_deg) < 1e-9
         ):
             return ost
-        pos = ost.pos_odom.copy()
-        pos[0] += self._fault_odom_dx
-        pos[1] += self._fault_odom_dy
-        pos.setflags(write=False)
+        # Kinematically consistent SE(2) drift around injection anchor:
+        #   pos' = anchor + R(dyaw)*(pos - anchor) + [dx, dy]
+        #   vel_odom' = R(dyaw)*vel_odom
+        #   quat' = qz(dyaw) * quat
         dyaw = math.radians(self._fault_odom_dyaw_deg)
+        c, s = math.cos(dyaw), math.sin(dyaw)
+        pos = ost.pos_odom.copy()
+        rx = float(pos[0] - self._fault_odom_anchor_xy[0])
+        ry = float(pos[1] - self._fault_odom_anchor_xy[1])
+        pos[0] = float(self._fault_odom_anchor_xy[0]) + c * rx - s * ry + self._fault_odom_dx
+        pos[1] = float(self._fault_odom_anchor_xy[1]) + s * rx + c * ry + self._fault_odom_dy
+        pos.setflags(write=False)
+        vel_o = ost.vel_odom.copy()
+        vx_o, vy_o = float(vel_o[0]), float(vel_o[1])
+        vel_o[0] = c * vx_o - s * vy_o
+        vel_o[1] = s * vx_o + c * vy_o
+        vel_o.setflags(write=False)
         qz = np.array([math.cos(0.5 * dyaw), 0.0, 0.0, math.sin(0.5 * dyaw)], dtype=np.float64)
         quat = _quat_mul_wxyz(qz, ost.quat_odom_body_wxyz)
         quat.setflags(write=False)
-        return replace(ost, pos_odom=pos, quat_odom_body_wxyz=quat)
+        return replace(ost, pos_odom=pos, vel_odom=vel_o, quat_odom_body_wxyz=quat)
 
     def _detect_abnormal_contacts(self) -> list[str]:
         assert self._runner is not None
@@ -1261,8 +1330,8 @@ class WorkbenchSimEngine:
             bridge_det_live = res.detection
             if res.track is not None and res.track.is_locked:
                 self._last_bridge_track = res.track
-            self._last_cmd = fo.cmd
-            self._fsm_state_name = fo.state.name
+            self._last_cmd = VelocityCmd(0.0, 0.0, 0.0) if fo.skill_completed else fo.cmd
+            self._fsm_state_name = "DONE" if fo.skill_completed else fo.state.name
             self._mission_state_name = "COMPLETED" if fo.skill_completed else "RUNNING_BRIDGE"
             self._hold_reason_name = fo.hold_reason.name
             self._clearance_margin_m = round(float(fo.clearance_margin_m), 4)
@@ -1278,22 +1347,33 @@ class WorkbenchSimEngine:
                     self._planned_path_map = []
         elif self._mode == "full_course" and self._full_loop_ctrl is not None:
             fl = self._full_loop_ctrl
-            self._last_cmd = fl.step(
-                pkt,
-                ost,
-                depth_override=depth_override,
-                force_drop_vision=drop_active,
-            )
+            if fl.done and not fl.failed:
+                # Defensive terminal latch: keep zero velocity & DONE forever on platform_09
+                self._last_cmd = VelocityCmd(0.0, 0.0, 0.0)
+                fl.step(pkt, ost, depth_override=depth_override, force_drop_vision=drop_active)
+            else:
+                self._last_cmd = fl.step(
+                    pkt,
+                    ost,
+                    depth_override=depth_override,
+                    force_drop_vision=drop_active,
+                )
             # Sync map->odom origin from FullLoopController relocalization (pure sensor-side!)
             self._map_origin_xyz[0] = float(fl.T_map_odom.x)
             self._map_origin_xyz[1] = float(fl.T_map_odom.y)
             self._map_origin_yaw = float(fl.T_map_odom.yaw)
-            self._fsm_state_name = str(fl.subphase)
-            self._mission_state_name = (
-                "MISSION_COMPLETE" if fl.done and not fl.failed
-                else ("SAFETY_HOLD" if fl.failed else "RUNNING_FULL_LOOP")
-            )
-            self._hold_reason_name = str(fl.fail_reason) if fl.failed else "NONE"
+            if fl.done and not fl.failed:
+                self._last_cmd = VelocityCmd(0.0, 0.0, 0.0)
+                self._fsm_state_name = "DONE"
+                self._mission_state_name = "MISSION_COMPLETE"
+                self._hold_reason_name = "NONE"
+                self._planned_path_map = []
+            else:
+                self._fsm_state_name = str(fl.subphase)
+                self._mission_state_name = (
+                    "SAFETY_HOLD" if fl.failed else "RUNNING_FULL_LOOP"
+                )
+                self._hold_reason_name = str(fl.fail_reason) if fl.failed else "NONE"
             self._active_stage_index = int(min(fl.stage_idx, len(fl.stages) - 1)) if fl.stages else -1
             self._completed_stages = sum(1 for oc in fl.outcomes if oc.status == "PASSED")
             if 0 <= fl.stage_idx < len(fl.stages):
@@ -1318,7 +1398,7 @@ class WorkbenchSimEngine:
                 "FAILED": "hold",
             }
             self._stage_statuses = [status_map.get(oc.status, "pending") for oc in fl.outcomes]
-            if cur_step % 3 == 0:
+            if not fl.done and cur_step % 3 == 0:
                 self._planned_path_map = fl.get_planned_path_map()
         elif self._mission_mgr is not None:
             mout = self._mission_mgr.step(
@@ -1327,8 +1407,12 @@ class WorkbenchSimEngine:
                 depth_override=depth_override,
                 force_drop_vision=drop_active,
             )
-            self._last_cmd = mout.cmd
-            self._fsm_state_name = mout.active_skill_state.name
+            if mout.mission_state == MissionState.MISSION_COMPLETE:
+                self._last_cmd = VelocityCmd(0.0, 0.0, 0.0)
+                self._fsm_state_name = "DONE"
+            else:
+                self._last_cmd = mout.cmd
+                self._fsm_state_name = mout.active_skill_state.name
             self._mission_state_name = mout.mission_state.name
             self._hold_reason_name = mout.hold_reason.name
             self._action_gate_name = mout.action_gate.name
@@ -1393,7 +1477,18 @@ class WorkbenchSimEngine:
                     bridge_det_live=bridge_det_live,
                     bridge_track_live=self._last_bridge_track,
                 )
-                self._publish_state()
+                # Unified obstacle scan -> map->odom relocalization in single-stage & manual modes!
+                if (
+                    self._mode != "full_course"
+                    and pkt.depth_frame is not None
+                    and not drop_active
+                    and not nan_active
+                    and self._try_workbench_obstacle_reloc(ost)
+                ):
+                    # Immediately refresh telemetry so 2D corrected map box & drift snap on the same tick
+                    self._record_step_telemetry(pkt, ost, rec, abnormal_contacts=abnormal)
+                else:
+                    self._publish_state()
 
         if render_views or self._rec_writer is not None:
             # Render at ~16 Hz (every 3 steps @ 50Hz)
@@ -1401,6 +1496,47 @@ class WorkbenchSimEngine:
                 self._render_all_views(force_all=(self._rec_writer is not None))
                 if self._rec_writer is not None:
                     self._write_recording_frame()
+
+    def _try_workbench_obstacle_reloc(self, ost: LegOdomState) -> bool:
+        """Feed live C++17 detector output into ArenaObstacleRelocalizer (zero GT, HEALTHY + low-speed)."""
+        if self._reloc is None or self._vision_dbg is None:
+            return False
+        det_kind, raw_det = self._vision_dbg.get_last_raw_detection()
+        if raw_det is None or det_kind == "none":
+            return False
+        res = None
+        if det_kind == "bridge":
+            res = self._reloc.observe_bridge(raw_det, ost)
+        elif det_kind == "ramp_stairs":
+            res = self._reloc.observe_ramp_stairs(raw_det, ost)
+        elif det_kind == "ext":
+            res = self._reloc.observe_ext_obstacle(raw_det, ost)
+        elif det_kind == "pole_slalom":
+            res = self._reloc.observe_pole_slalom(raw_det, ost)
+        if res is not None and res.applied:
+            self._map_origin_xyz[0] = float(res.T_map_odom.x)
+            self._map_origin_xyz[1] = float(res.T_map_odom.y)
+            self._map_origin_yaw = float(res.T_map_odom.yaw)
+            return True
+        return False
+
+    def _get_reloc_telemetry(self) -> dict[str, Any]:
+        if self._mode == "full_course" and self._full_loop_ctrl is not None and hasattr(self._full_loop_ctrl, "reloc"):
+            return self._full_loop_ctrl.reloc.get_telemetry_dict()
+        if self._reloc is not None:
+            return self._reloc.get_telemetry_dict()
+        return {
+            "applied_count": 0,
+            "last_source": "NONE",
+            "last_dof_mode": "NONE",
+            "last_time_s": None,
+            "last_status": "IDLE",
+            "pending_votes": 0,
+            "required_votes": 3,
+            "T_map_odom": {"x": 0.0, "y": 0.0, "yaw_deg": 0.0},
+            "delta_from_init": {"dx_m": 0.0, "dy_m": 0.0, "dyaw_deg": 0.0},
+            "last_jump": {"pos_cm": 0.0, "dx_cm": 0.0, "dy_cm": 0.0, "yaw_deg": 0.0},
+        }
 
     def _update_vision_debug_step(
         self,
@@ -1495,14 +1631,22 @@ class WorkbenchSimEngine:
             shanks_map[leg] = [round(float(xy[0]), 4), round(float(xy[1]), 4)]
             shank_xy_list.append((float(xy[0]), float(xy[1])))
 
-        # Transform odom estimate into map frame for direct visual drift comparison
+        # 1. Raw uncorrected odom in map frame (frozen initial origin -> shows true IMU/odom drift)
+        ci = math.cos(self._init_map_origin_yaw)
+        si = math.sin(self._init_map_origin_yaw)
+        ox, oy, oz = float(ost.pos_odom[0]), float(ost.pos_odom[1]), float(ost.pos_odom[2])
+        odom_yaw_local = _quat_wxyz_to_yaw(ost.quat_odom_body_wxyz)
+        raw_map_x = float(self._init_map_origin_xyz[0]) + ci * ox - si * oy
+        raw_map_y = float(self._init_map_origin_xyz[1]) + si * ox + ci * oy
+        raw_map_z = float(self._init_map_origin_xyz[2]) + oz
+        raw_map_yaw = _wrap_pi(self._init_map_origin_yaw + odom_yaw_local)
+
+        # 2. Relocalized map estimate (T_map_odom * T_odom_body)
         c0 = math.cos(self._map_origin_yaw)
         s0 = math.sin(self._map_origin_yaw)
-        ox, oy, oz = float(ost.pos_odom[0]), float(ost.pos_odom[1]), float(ost.pos_odom[2])
         odom_map_x = float(self._map_origin_xyz[0]) + c0 * ox - s0 * oy
         odom_map_y = float(self._map_origin_xyz[1]) + s0 * ox + c0 * oy
         odom_map_z = float(self._map_origin_xyz[2]) + oz
-        odom_yaw_local = _quat_wxyz_to_yaw(ost.quat_odom_body_wxyz)
         odom_map_yaw = _wrap_pi(self._map_origin_yaw + odom_yaw_local)
         self._last_odom_map_pose = (odom_map_x, odom_map_y, odom_map_yaw)
 
@@ -1511,6 +1655,8 @@ class WorkbenchSimEngine:
         drift_2d_cm = math.hypot(odom_map_x - gt_x, odom_map_y - gt_y) * 100.0
         drift_3d_cm = math.sqrt((odom_map_x - gt_x) ** 2 + (odom_map_y - gt_y) ** 2 + (odom_map_z - gt_z) ** 2) * 100.0
         drift_yaw_deg = math.degrees(_wrap_pi(odom_map_yaw - gt_yaw))
+        raw_d2_cm = math.hypot(raw_map_x - gt_x, raw_map_y - gt_y) * 100.0
+        raw_dyaw_deg = math.degrees(_wrap_pi(raw_map_yaw - gt_yaw))
 
         clearances = compute_clearances_mm(rec.pos_world_m, foot_xy_list, shank_xy_list)
 
@@ -1532,6 +1678,7 @@ class WorkbenchSimEngine:
         if not self._traj_true or math.hypot(gt_x - self._traj_true[-1][0], gt_y - self._traj_true[-1][1]) >= 0.025:
             self._traj_true.append([round(gt_x, 4), round(gt_y, 4)])
             self._traj_odom.append([round(odom_map_x, 4), round(odom_map_y, 4)])
+            self._traj_raw_odom.append([round(raw_map_x, 4), round(raw_map_y, 4)])
 
         self._publish_state(
             sim_time_s=float(rec.sim_time_s),
@@ -1547,6 +1694,20 @@ class WorkbenchSimEngine:
                 "vx": round(float(rec.lin_vel_body_m_s[0]), 3),
                 "vy": round(float(rec.lin_vel_body_m_s[1]), 3),
                 "wz": round(float(rec.ang_vel_body_rad_s[2]), 3),
+            },
+            raw_odom_pose={
+                "x": round(raw_map_x, 4),
+                "y": round(raw_map_y, 4),
+                "z": round(raw_map_z, 4),
+                "yaw_deg": round(math.degrees(raw_map_yaw), 2),
+                "yaw_rad": round(raw_map_yaw, 5),
+            },
+            map_pose={
+                "x": round(odom_map_x, 4),
+                "y": round(odom_map_y, 4),
+                "z": round(odom_map_z, 4),
+                "yaw_deg": round(math.degrees(odom_map_yaw), 2),
+                "yaw_rad": round(odom_map_yaw, 5),
             },
             odom_pose={
                 "x": round(odom_map_x, 4),
@@ -1567,6 +1728,10 @@ class WorkbenchSimEngine:
                 "d2_cm": round(drift_2d_cm, 2),
                 "d3_cm": round(drift_3d_cm, 2),
                 "dyaw_deg": round(drift_yaw_deg, 2),
+                "raw_d2_cm": round(raw_d2_cm, 2),
+                "raw_dyaw_deg": round(raw_dyaw_deg, 2),
+                "corr_d2_cm": round(drift_2d_cm, 2),
+                "corr_dyaw_deg": round(drift_yaw_deg, 2),
             },
             feet_map=feet_map,
             shanks_map=shanks_map,
@@ -1607,6 +1772,8 @@ class WorkbenchSimEngine:
             base["waveforms"] = list(self._wave_hist)
             base["traj_true"] = list(self._traj_true)
             base["traj_odom"] = list(self._traj_odom)
+            base["traj_raw_odom"] = list(self._traj_raw_odom)
+            base["reloc"] = self._get_reloc_telemetry()
             base["planned_path"] = list(self._planned_path_map)
             base["recent_abnormal"] = list(self._recent_abnormal)
             base["recording"] = {

@@ -33,8 +33,19 @@
     HOLD: "等待 HOLD",
     FAILED: "失败 FAILED",
     COMPLETED: "完成 DONE",
+    COMPLETE: "完成 DONE",
     DONE: "完成 DONE",
     IDLE: "空闲 IDLE",
+    PRE_SCAN_RELOC: "扫描纠偏",
+    STAGE_APPROACH: "对准出发",
+    TRAVERSE_SKILL: "闯关通过",
+    SLALOM_ALIGN_RELOC: "绕桩纠偏",
+    GOTO_DETECT: "接近检测",
+    DETECT_AND_RELOC: "检测纠偏",
+    BYPASS_ROUTE: "平滑绕行",
+    HW_ALIGN: "高墙对准",
+    HW_ATTEMPT: "高墙冲刺",
+    HW_POST_CROSS: "高墙收稳",
   };
 
   const SURFACE_LABELS = {
@@ -1068,12 +1079,18 @@
         ["RL 左后腿", pr[3] != null ? `${(pr[3] * 100).toFixed(0)} %` : "—"],
       ];
     } else if (kind === "drift") {
-      title = "里程计漂移对比 (odom vs map)";
+      const rel = st.reloc || {};
+      const dj = rel.delta_from_init || {};
+      const mp = st.map_pose || odom;
+      const ro = st.raw_odom_pose || odom;
+      title = "里程计漂移与 map→odom 纠偏详情";
       rows = [
-        ["2D 平面漂移", `${formatSigned(drift.d2_cm, 2)} cm`],
-        ["3D 空间漂移", `${formatSigned(drift.d3_cm, 2)} cm`],
-        ["偏航角漂移", `${formatSigned(drift.dyaw_deg, 2)} °`],
-        ["odom 估计位姿", `(${formatSigned(odom.x, 3)}, ${formatSigned(odom.y, 3)}) yaw=${formatSigned(odom.yaw_deg, 1)}°`],
+        ["原始 odom 漂移 (2D / 偏航)", `${formatSigned(drift.raw_d2_cm ?? drift.d2_cm, 2)} cm / ${formatSigned(drift.raw_dyaw_deg ?? drift.dyaw_deg, 2)} °`],
+        ["纠偏后 map 误差 (2D / 偏航)", `${formatSigned(drift.d2_cm, 2)} cm / ${formatSigned(drift.dyaw_deg, 2)} °`],
+        ["map→odom 累计纠偏 (Δx,Δy,Δyaw)", `(${((dj.dx_m || 0) * 100).toFixed(1)}cm, ${((dj.dy_m || 0) * 100).toFixed(1)}cm, ${formatSigned(dj.dyaw_deg || 0, 1)}°)`],
+        ["最近纠偏源 / 自由度", `${rel.last_source || "NONE"} (${rel.last_dof_mode || "NONE"}) ×${rel.applied_count || 0}`],
+        ["原始 odom 位姿", `(${formatSigned(ro.x, 3)}, ${formatSigned(ro.y, 3)}) yaw=${formatSigned(ro.yaw_deg, 1)}°`],
+        ["纠偏后 map 位姿", `(${formatSigned(mp.x, 3)}, ${formatSigned(mp.y, 3)}) yaw=${formatSigned(mp.yaw_deg, 1)}°`],
       ];
     } else if (kind === "clear") {
       title = "障碍与悬崖净空详情";
@@ -1167,7 +1184,7 @@
     } else if (fsm === "HOLD") {
       fsmBtn.classList.add("state-warn");
       fsmDot.className = "status-dot dot-warn";
-    } else if (["CROSS", "VERIFY", "NEXT", "COMPLETED", "DONE"].includes(fsm)) {
+    } else if (["CROSS", "VERIFY", "NEXT", "COMPLETED", "COMPLETE", "DONE", "TRAVERSE_SKILL", "BYPASS_ROUTE"].includes(fsm)) {
       fsmBtn.classList.add("state-cross");
       fsmDot.className = "status-dot dot-ok";
     } else {
@@ -1243,7 +1260,7 @@
     renderCourseList(st.course_stages || []);
     syncTuningSliders(st.params || {});
     syncFaultControls(st.faults || {}, st.d435i_noise || null);
-    syncVisionDebugControls(st.vision_debug || null);
+    syncVisionDebugControls(st.vision_debug || null, st.reloc || null);
     updateCameraOverlays();
 
     if (activePopoverId === "infoPopover" && activeInfoKind) {
@@ -1373,7 +1390,7 @@
     $("faultStatusLine").classList.toggle("is-active", active.length > 0);
   }
 
-  function syncVisionDebugControls(vd) {
+  function syncVisionDebugControls(vd, reloc = null) {
     if (!vd) return;
     const cfg = vd.config || { enabled: true, semantic: true, geometry: true, map_points: true, hud: true };
     const en = Boolean(cfg.enabled);
@@ -1400,6 +1417,17 @@
       metEl.textContent =
         `${vd.detector_name || "NONE"} [${status}] 置信 ${(vd.confidence || 0).toFixed(2)}${rmsStr}\n` +
         `有效 ${validPct}% | NaN ${nanPct}% | 障碍点 ${vd.obstacle_points || 0} | 耗时 ${(vd.compute_ms || 0).toFixed(1)}ms${rejStr}`;
+    }
+    const relEl = $("relocMetrics");
+    if (relEl && reloc) {
+      const dj = reloc.delta_from_init || {};
+      const dxCm = ((dj.dx_m || 0) * 100).toFixed(1);
+      const dyCm = ((dj.dy_m || 0) * 100).toFixed(1);
+      const dyDeg = Number(dj.dyaw_deg || 0).toFixed(1);
+      const sgn = (v) => (Number(v) >= 0 ? `+${v}` : `${v}`);
+      relEl.textContent =
+        `Reloc: ${reloc.last_source || "NONE"} [${reloc.last_dof_mode || "NONE"}] ×${reloc.applied_count || 0} (${reloc.last_status || "IDLE"})\n` +
+        `map→odom Δ=(${sgn(dxCm)}cm, ${sgn(dyCm)}cm, ${sgn(dyDeg)}°) | 投票 ${reloc.pending_votes || 0}/${reloc.required_votes || 3}`;
     }
   }
 
@@ -2395,10 +2423,12 @@
       }
     }
 
-    // Middle & Top Layers: Planned Path, Trajectories, FOV, Odom, True Robot
+    // Middle & Top Layers: Planned Path, Trajectories, FOV, Raw Odom, Corrected Map, True Robot
     if (liveState && liveState.gt_pose) {
       const gt = liveState.gt_pose;
       const odom = liveState.odom_pose || gt;
+      const rawOdom = liveState.raw_odom_pose || odom;
+      const mapEst = liveState.map_pose || odom;
       const faults = liveState.faults || {};
 
       // Static exclusion boxes (9-segment full-loop bypass keep-out zones)
@@ -2532,19 +2562,28 @@
         }
       }
 
-      // Dual trajectories
+      // Triple trajectories: raw odom (amber dashed), corrected map (green), GT (cyan)
       if (cam2d.showTraj) {
-        const tOdom = liveState.traj_odom || [];
-        if (tOdom.length >= 2) {
+        const tRaw = liveState.traj_raw_odom || liveState.traj_odom || [];
+        if (tRaw.length >= 2) {
           ctx.save();
           ctx.setLineDash([4, 3]);
           ctx.strokeStyle = "rgba(245, 158, 11, 0.78)";
           ctx.lineWidth = 1.6;
           ctx.beginPath();
-          ctx.moveTo(toX(tOdom[0][0]), toY(tOdom[0][1]));
-          for (let i = 1; i < tOdom.length; i++) ctx.lineTo(toX(tOdom[i][0]), toY(tOdom[i][1]));
+          ctx.moveTo(toX(tRaw[0][0]), toY(tRaw[0][1]));
+          for (let i = 1; i < tRaw.length; i++) ctx.lineTo(toX(tRaw[i][0]), toY(tRaw[i][1]));
           ctx.stroke();
           ctx.restore();
+        }
+        const tMap = liveState.traj_odom || [];
+        if (tMap.length >= 2) {
+          ctx.strokeStyle = "rgba(34, 197, 94, 0.85)";
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(toX(tMap[0][0]), toY(tMap[0][1]));
+          for (let i = 1; i < tMap.length; i++) ctx.lineTo(toX(tMap[i][0]), toY(tMap[i][1]));
+          ctx.stroke();
         }
         const tTrue = liveState.traj_true || [];
         if (tTrue.length >= 2) {
@@ -2594,24 +2633,27 @@
         }
       }
 
-      // Odom estimated robot ghost (amber dashed)
-      drawRobotOutline(ctx, toX, toY, toS, odom.x, odom.y, odom.yaw_rad, true);
+      // 1. Raw uncorrected odom robot ghost (amber dashed)
+      drawRobotOutline(ctx, toX, toY, toS, rawOdom.x, rawOdom.y, rawOdom.yaw_rad, "raw_odom");
 
-      // Drift connector line between GT and Odom
-      if (Math.hypot(odom.x - gt.x, odom.y - gt.y) > 0.01) {
+      // Drift connector line between GT and Raw Odom
+      if (Math.hypot(rawOdom.x - gt.x, rawOdom.y - gt.y) > 0.01) {
         ctx.save();
         ctx.strokeStyle = "#EF4444";
         ctx.lineWidth = 1.8;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
         ctx.moveTo(toX(gt.x), toY(gt.y));
-        ctx.lineTo(toX(odom.x), toY(odom.y));
+        ctx.lineTo(toX(rawOdom.x), toY(rawOdom.y));
         ctx.stroke();
         ctx.restore();
       }
 
-      // True robot (cyan solid + heading + 4 green feet + 4 yellow rear-bent shanks)
-      drawRobotOutline(ctx, toX, toY, toS, gt.x, gt.y, gt.yaw_rad, false);
+      // 2. Relocalized corrected map pose (bright green solid box)
+      drawRobotOutline(ctx, toX, toY, toS, mapEst.x, mapEst.y, mapEst.yaw_rad, "map_est");
+
+      // 3. True robot (cyan solid + heading + 4 green feet + 4 yellow rear-bent shanks)
+      drawRobotOutline(ctx, toX, toY, toS, gt.x, gt.y, gt.yaw_rad, "gt");
       const feet = liveState.feet_map || {};
       const shanks = liveState.shanks_map || {};
       for (const leg of ["FL", "FR", "RR", "RL"]) {
@@ -2648,17 +2690,21 @@
     ctx.restore();
   }
 
-  function drawRobotOutline(ctx, toX, toY, toS, x, y, yaw, isOdom) {
+  function drawRobotOutline(ctx, toX, toY, toS, x, y, yaw, kind) {
     ctx.save();
     ctx.translate(toX(x), toY(y));
     ctx.rotate(-yaw);
-    const hl = 0.23; // 0.46m length
-    const hw = 0.14; // 0.28m width
-    if (isOdom) {
+    const hl = kind === "map_est" ? 0.245 : 0.23; // slightly larger outer frame for map_est so alignment with GT is crystal clear
+    const hw = kind === "map_est" ? 0.155 : 0.14;
+    if (kind === "raw_odom" || kind === true) {
       ctx.setLineDash([5, 3]);
       ctx.fillStyle = "rgba(245, 158, 11, 0.14)";
       ctx.strokeStyle = "#F59E0B";
       ctx.lineWidth = 2.0;
+    } else if (kind === "map_est") {
+      ctx.fillStyle = "rgba(34, 197, 94, 0.12)";
+      ctx.strokeStyle = "#22C55E";
+      ctx.lineWidth = 2.2;
     } else {
       ctx.fillStyle = "rgba(56, 189, 248, 0.22)";
       ctx.strokeStyle = "#38BDF8";
