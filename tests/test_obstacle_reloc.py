@@ -98,6 +98,7 @@ def _mk_odom(
     vx: float = 0.0,
     wz: float = 0.0,
     tilt_rad: float = 0.0,
+    sim_time_s: float = 1.0,
 ) -> LegOdomState:
     # Roll tilt + yaw
     qz = np.array([math.cos(0.5 * yaw), 0.0, 0.0, math.sin(0.5 * yaw)], dtype=np.float64)
@@ -105,7 +106,7 @@ def _mk_odom(
     q = _quat_mul(qz, qx)
     q.setflags(write=False)
     return LegOdomState(
-        sim_time_s=1.0,
+        sim_time_s=float(sim_time_s),
         initialized=True,
         health=health,
         pos_odom=np.array([x, y, 0.0], dtype=np.float64),
@@ -139,11 +140,13 @@ def test_relocalizer_observable_2dof_and_negative_gates() -> None:
 
         res = None
         for k in range(3):
+            t_k = 1.0 + 0.04 * k
+            ost_k = _mk_odom(x=0.20, y=-0.15, yaw=math.radians(12.0), sim_time_s=t_k)
             res = reloc.observe_locked_feature(
-                sim_time_s=1.0 + 0.04 * k,
+                sim_time_s=t_k,
                 feature_odom=Pose2D(fx_o, fy_o, fyaw_o),
                 prior_map=Pose2D(1.24, 2.00, math.pi),
-                odom_state=ost,
+                odom_state=ost_k,
                 dof_mode=RelocDofMode.LON_YAW_2DOF,
                 landmark_id=8,
                 source_name="high_wall_2dof",
@@ -161,7 +164,7 @@ def test_relocalizer_observable_2dof_and_negative_gates() -> None:
         r_deg = reloc.observe_locked_feature(
             sim_time_s=2.0, feature_odom=Pose2D(1.0, 0.0, 0.0),
             prior_map=Pose2D(-0.50, 2.00, math.pi),
-            odom_state=_mk_odom(health=LegOdomHealth.DEGRADED),
+            odom_state=_mk_odom(health=LegOdomHealth.DEGRADED, sim_time_s=2.0),
             dof_mode=RelocDofMode.FULL_3DOF, landmark_id=1,
         )
         assert not r_deg.applied and r_deg.status == RelocStatus.REJECTED_ODOM_UNHEALTHY
@@ -169,7 +172,7 @@ def test_relocalizer_observable_2dof_and_negative_gates() -> None:
         r_spd = reloc.observe_locked_feature(
             sim_time_s=2.1, feature_odom=Pose2D(1.0, 0.0, 0.0),
             prior_map=Pose2D(-0.50, 2.00, math.pi),
-            odom_state=_mk_odom(vx=0.40),
+            odom_state=_mk_odom(vx=0.40, sim_time_s=2.1),
             dof_mode=RelocDofMode.FULL_3DOF, landmark_id=1,
         )
         assert not r_spd.applied and r_spd.status == RelocStatus.REJECTED_HIGH_SPEED
@@ -177,7 +180,7 @@ def test_relocalizer_observable_2dof_and_negative_gates() -> None:
         r_tilt = reloc.observe_locked_feature(
             sim_time_s=2.2, feature_odom=Pose2D(1.0, 0.0, 0.0),
             prior_map=Pose2D(-0.50, 2.00, math.pi),
-            odom_state=_mk_odom(tilt_rad=0.35),
+            odom_state=_mk_odom(tilt_rad=0.35, sim_time_s=2.2),
             dof_mode=RelocDofMode.FULL_3DOF, landmark_id=1,
         )
         assert not r_tilt.applied and r_tilt.status == RelocStatus.REJECTED_HIGH_TILT
@@ -185,7 +188,7 @@ def test_relocalizer_observable_2dof_and_negative_gates() -> None:
         r_oob = reloc.observe_locked_feature(
             sim_time_s=2.3, feature_odom=Pose2D(2.8, 0.0, 0.0),
             prior_map=Pose2D(-0.50, 2.00, math.pi),
-            odom_state=_mk_odom(),
+            odom_state=_mk_odom(sim_time_s=2.3),
             dof_mode=RelocDofMode.FULL_3DOF, landmark_id=1,
         )
         assert not r_oob.applied and r_oob.status in (
@@ -232,8 +235,7 @@ def test_mujoco_all_obstacles_reloc_under_large_drift() -> None:
             for i in range(16):
                 pkt = adapter.step(VelocityCmd(), capture_camera_override=(i == 15))
                 ost_raw = odom.update(ProprioPacket.from_sensor_packet(pkt))
-            rec0 = truth.record_from_runner(runner)
-            reloc.reset(Pose2D(float(rec0.pos_world_m[0]), float(rec0.pos_world_m[1]), float(rec0.rpy_rad[2])))
+            reloc.reset(Pose2D(float(sx), float(sy), float(syaw)))
 
             applied_res = None
             for _ in range(40):
@@ -398,12 +400,12 @@ def test_combined_large_drift_and_d435i_nominal_noise_bridge_and_stairs() -> Non
                     ost_raw = odom.update(ProprioPacket.from_sensor_packet(pkt))
                 assert ost_raw is not None
                 rec0 = truth.record_from_runner(runner)
-                init_T = Pose2D(float(rec0.pos_world_m[0]), float(rec0.pos_world_m[1]), float(rec0.rpy_rad[2]))
+                init_T = Pose2D(float(sx), float(sy), float(syaw))
                 reloc.reset(init_T)
 
-                # Confirm large pre-reloc drift (~18 cm, 12 deg)
+                # Confirm large pre-reloc drift (~12+ cm, >10 deg) using nominal spawn prior (zero GT init)
                 pre_pose = init_T.compose(odom_state_to_pose2d(_inject_drift(ost_raw, dx_drift, dy_drift, dyaw_drift_deg)))
-                assert math.hypot(pre_pose.x - float(rec0.pos_world_m[0]), pre_pose.y - float(rec0.pos_world_m[1])) > 0.14
+                assert math.hypot(pre_pose.x - float(rec0.pos_world_m[0]), pre_pose.y - float(rec0.pos_world_m[1])) > 0.11
                 assert math.degrees(abs(wrap_angle(pre_pose.yaw - float(rec0.rpy_rad[2])))) > 10.0
 
                 # 1) Stopped visual scan under simultaneous large drift + d435i_nominal noise
@@ -494,3 +496,306 @@ def test_combined_large_drift_and_d435i_nominal_noise_bridge_and_stairs() -> Non
         reloc.close()
         odom.close()
         runner.close()
+
+
+def test_reloc_2dof_moving_multiframe_zero_transverse_leak() -> None:
+    """Blocker #2 regression: 2-DOF multi-frame commit under robot motion + yaw jitter MUST have 0.000 mm transverse leak."""
+    reloc = ArenaObstacleRelocalizer()
+    try:
+        for name, step_dt, vx, vy, yaws_deg in [
+            ("zero", 0.04, 0.0, 0.0, [0.0, 0.0, 0.0]),
+            ("normal", 0.04, 0.15, 0.0, [0.0, 0.0, 0.0]),
+            ("sparse", 0.60, 0.15, 0.0, [0.0, 0.0, 0.0]),
+            ("yaw_jitter", 0.04, 0.0, 0.0, [0.0, 1.5, -1.5]),
+        ]:
+            reloc.reset(Pose2D(6.0, 1.0, 0.0))
+            res = None
+            body_before = None
+            # Static physical obstacle fixed in odom at (0.90, 0.25, -15 deg) while robot moves
+            static_feat_o = Pose2D(0.90, 0.25, math.radians(-15.0))
+            for k in range(3):
+                t_k = 1.0 + step_dt * k
+                ox = vx * step_dt * k
+                oy = vy * step_dt * k
+                oyaw = math.radians(yaws_deg[k])
+                ost = _mk_odom(x=ox, y=oy, yaw=oyaw, vx=vx, sim_time_s=t_k)
+                body_before = reloc.compose_map_body(ost)
+                res = reloc.observe_locked_feature(
+                    sim_time_s=t_k,
+                    feature_odom=static_feat_o,
+                    prior_map=Pose2D(7.0, 1.0, math.radians(-15.0)),
+                    odom_state=ost,
+                    dof_mode=RelocDofMode.LON_YAW_2DOF,
+                    landmark_id=8,
+                    source_name=f"test_2dof_{name}",
+                )
+            assert res is not None and res.applied and body_before is not None, f"2-DOF {name} failed to commit"
+            # Prior transverse normal vector is (-sin(-15deg), cos(-15deg))
+            pyaw = math.radians(-15.0)
+            nx, ny = -math.sin(pyaw), math.cos(pyaw)
+            delta_t_mm = ((res.map_body.x - body_before.x) * nx + (res.map_body.y - body_before.y) * ny) * 1e3
+            assert abs(delta_t_mm) < 1e-6, f"2-DOF {name} leaked transverse coordinate: {delta_t_mm:.6f} mm"
+    finally:
+        reloc.close()
+
+
+def test_full_loop_no_synthetic_seg4_votes_and_honors_yaml_yaw_cap() -> None:
+    """Blocker #3 regression: strictly honors YAML reloc_max_yaw_innov_deg=18.0, rejects future stamps, zero synthetic seg4 votes."""
+    from types import SimpleNamespace
+    import yaml
+    from scripts import run_full_loop_demo as fl
+    from tests.test_stage7_relay import _mk_packet
+
+    cfg_raw = yaml.safe_load(fl.DEFAULT_COURSE_YAML.read_text(encoding="utf-8"))
+    yaml_yaw_cap = float(cfg_raw["odom_policy"]["reloc_max_yaw_innov_deg"])
+    ctrl = fl.FullLoopController(cfg_raw, start_pose_override=(0.0, 0.0, 0.0))
+    try:
+        assert ctrl.reloc._core.config.max_drift_yaw_deg == pytest.approx(yaml_yaw_cap, abs=1e-9)
+
+        # Single non-depth tick on seg4 MISSION_COMPLETE MUST NOT fabricate synthetic votes or commit reloc!
+        ctrl._start_stage(3, 9.0)
+        ctrl.subphase = "TRAVERSE_SKILL"
+        ctrl._active_mgr = SimpleNamespace(
+            step=lambda *args: SimpleNamespace(
+                active_target_locked=True,
+                mission_state=MissionState.MISSION_COMPLETE,
+                active_anchor_odom=(2.65, -2.0, 0.0),
+                active_axis_yaw_odom=0.5 * math.pi,
+            ),
+            close=lambda: None,
+        )
+        ctrl.step(_mk_packet(10.0, 500, None), _mk_odom(x=5.8, y=0.26, yaw=0.5 * math.pi, sim_time_s=10.0))
+        assert ctrl.reloc.applied_count == 0, "Seg 4 exit fabricated a synthetic reloc commit without depth!"
+
+        # 17 deg accepted vs 19 deg rejected when YAML cap is 18.0 deg
+        ctrl.reloc.reset(Pose2D(0.0, 0.0, 0.0))
+        r17 = None
+        for k in range(3):
+            t_k = 10.5 + 0.04 * k
+            ost = _mk_odom(x=0.0, y=0.0, yaw=0.0, sim_time_s=t_k)
+            r17 = ctrl.reloc.observe_locked_feature(
+                sim_time_s=t_k,
+                feature_odom=Pose2D(1.0, 0.0, math.radians(17.0)),
+                prior_map=Pose2D(1.0, 0.0, 0.0),
+                odom_state=ost,
+                dof_mode=RelocDofMode.FULL_3DOF,
+                landmark_id=1,
+            )
+        assert r17 is not None and r17.applied, "17 deg yaw innovation should be accepted under 18.0 deg cap"
+
+        ctrl.reloc.reset(Pose2D(0.0, 0.0, 0.0))
+        for k in range(3):
+            t_k = 11.0 + 0.04 * k
+            ost = _mk_odom(x=0.0, y=0.0, yaw=0.0, sim_time_s=t_k)
+            r19 = ctrl.reloc.observe_locked_feature(
+                sim_time_s=t_k,
+                feature_odom=Pose2D(1.0, 0.0, math.radians(19.0)),
+                prior_map=Pose2D(1.0, 0.0, 0.0),
+                odom_state=ost,
+                dof_mode=RelocDofMode.FULL_3DOF,
+                landmark_id=1,
+            )
+            assert not r19.applied and r19.status == RelocStatus.REJECTED_PRIOR_SECTOR
+
+        # Default config (22.0 deg cap): 21 deg accepted vs 23 deg rejected
+        def_reloc = ArenaObstacleRelocalizer()
+        try:
+            def_reloc.reset(Pose2D(0.0, 0.0, 0.0))
+            r21 = None
+            for k in range(3):
+                t_k = 1.0 + 0.04 * k
+                r21 = def_reloc.observe_locked_feature(
+                    sim_time_s=t_k,
+                    feature_odom=Pose2D(1.0, 0.0, math.radians(21.0)),
+                    prior_map=Pose2D(1.0, 0.0, 0.0),
+                    odom_state=_mk_odom(x=0.0, y=0.0, yaw=0.0, sim_time_s=t_k),
+                    dof_mode=RelocDofMode.FULL_3DOF,
+                    landmark_id=1,
+                )
+            assert r21 is not None and r21.applied, "21 deg should be accepted under default 22.0 deg cap"
+            def_reloc.reset(Pose2D(0.0, 0.0, 0.0))
+            r23 = def_reloc.observe_locked_feature(
+                sim_time_s=2.0,
+                feature_odom=Pose2D(1.0, 0.0, math.radians(23.0)),
+                prior_map=Pose2D(1.0, 0.0, 0.0),
+                odom_state=_mk_odom(x=0.0, y=0.0, yaw=0.0, sim_time_s=2.0),
+                dof_mode=RelocDofMode.FULL_3DOF,
+                landmark_id=1,
+            )
+            assert not r23.applied and r23.status == RelocStatus.REJECTED_PRIOR_SECTOR
+        finally:
+            def_reloc.close()
+
+        # Synthetic future timestamp (obs.sim_time_s > odom.sim_time_s) MUST be rejected
+        ost_now = _mk_odom(x=0.0, y=0.0, yaw=0.0, sim_time_s=12.0)
+        r_fut = ctrl.reloc.observe_locked_feature(
+            sim_time_s=12.01,
+            feature_odom=Pose2D(1.0, 0.0, 0.0),
+            prior_map=Pose2D(1.0, 0.0, 0.0),
+            odom_state=ost_now,
+            dof_mode=RelocDofMode.FULL_3DOF,
+            landmark_id=1,
+        )
+        assert not r_fut.applied and r_fut.status == RelocStatus.REJECTED_DUPLICATE_STAMP
+    finally:
+        ctrl.close()
+
+
+@pytest.mark.skipif(not POLICY_ONNX.is_file(), reason="inputs/policy.onnx not available")
+def test_workbench_reloc_init_invariant_to_truthlogger_tamper() -> None:
+    """Blocker #4 regression: WorkbenchSimEngine._reloc init & 15-tick state MUST be 100% invariant to TruthLogger tamper."""
+    from dataclasses import replace as dc_replace
+    from tools.workbench.sim_engine import WorkbenchSimEngine
+
+    orig = TruthLogger.record_from_runner
+    snapshots = []
+    try:
+        for dx in (0.0, 0.25):
+            def _tampered(self, runner, _dx=dx):
+                rec = orig(self, runner)
+                if rec.sim_time_s < 0.03:
+                    return dc_replace(rec, pos_world_m=rec.pos_world_m + np.array([_dx, 0.0, 0.0], dtype=np.float64))
+                return rec
+
+            TruthLogger.record_from_runner = _tampered
+            eng = WorkbenchSimEngine(policy_onnx=POLICY_ONNX, initial_preset="bridge_e2w", start_paused=True)
+            try:
+                eng.teleport("bridge_e2w")
+                eng.set_mode("manual")
+                t0 = eng._reloc.T_map_odom
+                for _ in range(15):
+                    eng.control("step")
+                st = eng.get_state()["reloc"]
+                snapshots.append(((t0.x, t0.y, t0.yaw), st))
+            finally:
+                eng.close()
+    finally:
+        TruthLogger.record_from_runner = orig
+
+    assert snapshots[0][0] == snapshots[1][0], f"TruthLogger leaked into _reloc init: {snapshots[0][0]} vs {snapshots[1][0]}"
+    assert snapshots[0][1] == snapshots[1][1], f"TruthLogger leaked into 15-tick reloc state: {snapshots[0][1]} vs {snapshots[1][1]}"
+
+
+@pytest.mark.skipif(not POLICY_ONNX.is_file(), reason="inputs/policy.onnx not available")
+def test_single_sided_clipped_ramp_stairs_downgrades_to_2dof() -> None:
+    """Blocker #5 regression: single-sided FOV/NaN clipping MUST downgrade ramp/stairs reloc to LON_YAW_2DOF (0.000 mm lateral shift)."""
+    from dataclasses import replace as dc_replace
+
+    runner = MuJoCoSim2SimRunner(
+        onnx_path=POLICY_ONNX,
+        scene="robocon2027",
+        camera_cfg=CameraConfig.from_yaml(CAMERA_YAML),
+        enable_camera=True,
+    )
+    adapter = SimSensorAdapter(runner, include_rgb_for_vis=False)
+    det = CppRampStairsDetector()
+    reloc = ArenaObstacleRelocalizer()
+    try:
+        adapter.reset(spawn_pos=(-3.0, -2.0, 0.306), spawn_quat_wxyz=_yaw_quat(math.pi), clear_command=True)
+        pkt = None
+        for _ in range(20):
+            pkt = adapter.step(VelocityCmd(), capture_camera_override=True)
+        assert pkt is not None and pkt.depth_frame is not None
+        df = pkt.depth_frame
+
+        for cut in (124, 136, 140, 144, 150):
+            d = df.depth_m.copy()
+            d[:, :cut] = np.nan
+            v = df.valid_mask.copy()
+            v[:, :cut] = False
+            det.reset()
+            reloc.reset(Pose2D(-3.0, -2.0, math.pi))
+            res = None
+            obs = None
+            for j in range(3):
+                t_j = 1.0 + 0.04 * j
+                obs = det.detect(
+                    dc_replace(df, depth_m=d, valid_mask=v, sim_time_s=t_j, step_index=j + 1),
+                    dc_replace(pkt.imu, sim_time_s=t_j, step_index=j + 1),
+                )
+                res = reloc.observe_ramp_stairs(obs, _mk_odom(sim_time_s=t_j))
+            assert obs is not None and obs.verdict == EvidenceStatus.PASS
+            assert not (obs.left_edge_visible and obs.right_edge_visible), f"cut={cut} falsely reported both edges visible"
+            assert res is not None and res.dof_mode == RelocDofMode.LON_YAW_2DOF, f"cut={cut} did not downgrade to 2-DOF"
+            assert abs(res.delta_y_m) < 1e-9, f"cut={cut} leaked lateral shift: {res.delta_y_m * 1e3:.3f} mm"
+
+        # 3D lateral camera-ray clipping (exact Codex clip_live.py: (cx-u)*z/fx > +0.34 m on stairs_up & > +0.32 m on ramp_up)
+        fx, cx = float(df.K[0, 0]), float(df.K[0, 2])
+        uu = np.arange(df.width, dtype=np.float32)[None, :]
+        for lim in (0.32, 0.34, 0.36):
+            y_left = (cx - uu) * df.depth_m / fx
+            drop = np.isfinite(y_left) & (y_left > lim)
+            d = df.depth_m.copy()
+            v = df.valid_mask.copy()
+            d[drop] = np.nan
+            v[drop] = False
+            det.reset()
+            reloc.reset(Pose2D(-3.0, -2.0, math.pi))
+            res = None
+            obs = None
+            for j in range(3):
+                t_j = 2.0 + 0.04 * j
+                obs = det.detect(
+                    dc_replace(df, depth_m=d, valid_mask=v, sim_time_s=t_j, step_index=j + 1),
+                    dc_replace(pkt.imu, sim_time_s=t_j, step_index=j + 1),
+                )
+                res = reloc.observe_ramp_stairs(obs, _mk_odom(sim_time_s=t_j))
+            assert obs is not None and obs.verdict == EvidenceStatus.PASS
+            assert not obs.left_edge_visible and obs.right_edge_visible, f"3D clip +{lim}m bad edges: {obs.left_edge_visible}/{obs.right_edge_visible}"
+            assert res is not None and res.dof_mode == RelocDofMode.LON_YAW_2DOF
+            assert abs(res.delta_y_m) < 1e-9
+
+        # Same 3D lateral clip on ramp_up (+0.32 m)
+        adapter.reset(spawn_pos=(-6.20, -0.14, 0.306), spawn_quat_wxyz=_yaw_quat(math.radians(-90.0)), clear_command=True)
+        pkt_r = None
+        for _ in range(20):
+            pkt_r = adapter.step(VelocityCmd(), capture_camera_override=True)
+        assert pkt_r is not None and pkt_r.depth_frame is not None
+        df_r = pkt_r.depth_frame
+        y_left_r = (float(df_r.K[0, 2]) - uu) * df_r.depth_m / float(df_r.K[0, 0])
+        drop_r = np.isfinite(y_left_r) & (y_left_r > 0.32)
+        d_r, v_r = df_r.depth_m.copy(), df_r.valid_mask.copy()
+        d_r[drop_r] = np.nan
+        v_r[drop_r] = False
+        det.reset()
+        obs_r = det.detect(dc_replace(df_r, depth_m=d_r, valid_mask=v_r, sim_time_s=3.0, step_index=1), dc_replace(pkt_r.imu, sim_time_s=3.0, step_index=1))
+        assert obs_r.verdict == EvidenceStatus.PASS and (not obs_r.left_edge_visible) and obs_r.right_edge_visible
+    finally:
+        reloc.close()
+        det.close()
+        adapter.close()
+        runner.close()
+
+
+def test_observe_pole_slalom_rejects_slow_moving_decoy_pairs() -> None:
+    """Blocker #6 regression: moving 2-pole decoys (0.25/0.50/1.0/1.5 m/s) produce 0 reloc commits while static v=0 commits."""
+    from tests.test_stage7_relay import _mk_packet, _render_cylinders_depth
+
+    det = CppPoleSlalomDetector()
+    reloc = ArenaObstacleRelocalizer()
+    try:
+        for speed in (0.0, 0.25, 0.50, 1.0, 1.5):
+            det.reset()
+            reloc.reset(Pose2D(2.26, -2.0, 0.0))
+            applied = False
+            for j in range(8):
+                t_j = 1.0 + 0.04 * j
+                df = _render_cylinders_depth(
+                    [(1.04 + 0.9 * k, 0.10 + 0.04 * j * speed, 0.05, 0.10) for k in range(2)],
+                    w=424,
+                    h=240,
+                    step_index=j + 1,
+                    sim_time_s=t_j,
+                )
+                obs = det.detect(df, _mk_packet(t_j, j + 1, df).imu)
+                res = reloc.observe_pole_slalom(obs, _mk_odom(sim_time_s=t_j))
+                if res is not None and res.applied:
+                    applied = True
+                    break
+            if speed == 0.0:
+                assert applied, "Static 2-pole pair failed to relocalize within 8 frames"
+            else:
+                assert not applied, f"Moving 2-pole decoy at {speed} m/s falsely triggered relocalization!"
+    finally:
+        reloc.close()
+        det.close()

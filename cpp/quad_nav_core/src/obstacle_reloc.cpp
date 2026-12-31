@@ -244,10 +244,17 @@ Status ObstacleRelocalizer::observe(
     out.map_body = body_old;
     out.pending_votes = static_cast<int32_t>(votes_.size());
 
-    // Gate 0: Duplicate timestamp guard (same landmark on same depth frame must never double-vote)
+    // Gate 0: Duplicate & synthetic future-timestamp guard (same landmark on same depth frame
+    // or synthetic timestamps ahead of odom_state.sim_time_s must never double-vote)
     if (obs.landmark_id == last_obs_landmark_id_ &&
         last_obs_time_s_ >= 0.0 &&
         obs.sim_time_s <= last_obs_time_s_ + 1e-9) {
+        out.status = RelocStatus::kRejectedDuplicateStamp;
+        return Status::kOk;
+    }
+    if (std::isfinite(odom_state.sim_time_s) &&
+        odom_state.sim_time_s > 0.0 &&
+        obs.sim_time_s > odom_state.sim_time_s + 1e-6) {
         out.status = RelocStatus::kRejectedDuplicateStamp;
         return Status::kOk;
     }
@@ -375,12 +382,40 @@ Status ObstacleRelocalizer::observe(
         sum_s += std::sin(v.proposal_T_map_odom.yaw);
     }
     const double inv_n = 1.0 / static_cast<double>(votes_.size());
-    const Pose2D avg_T{
+    Pose2D avg_T{
         sum_x * inv_n,
         sum_y * inv_n,
         std::atan2(sum_s, sum_c),
     };
-    const Pose2D avg_body = compose_pose(avg_T, op);
+    Pose2D avg_body = compose_pose(avg_T, op);
+
+    // For 2-DOF (longitudinal + yaw) commits, strictly re-project the averaged pose onto
+    // the observable subspace at the LATEST body pose `op` so the unobserved transverse
+    // coordinate `t_old` changes by exactly 0.000000 mm (eliminates -v*dt*sin(yaw) leakage).
+    if (obs.dof_mode == RelocDofMode::kLonAndYaw2Dof) {
+        const double ux = std::cos(obs.prior_map.yaw);
+        const double uy = std::sin(obs.prior_map.yaw);
+        const double vx = -uy;
+        const double vy = ux;
+        const double s_avg = (avg_body.x - obs.prior_map.x) * ux +
+                             (avg_body.y - obs.prior_map.y) * uy;
+        const double t_old = (body_old.x - obs.prior_map.x) * vx +
+                             (body_old.y - obs.prior_map.y) * vy;
+        const Pose2D body_proj{
+            obs.prior_map.x + s_avg * ux + t_old * vx,
+            obs.prior_map.y + s_avg * uy + t_old * vy,
+            avg_body.yaw,
+        };
+        const double yaw_proj = wrap_angle(body_proj.yaw - op.yaw);
+        const double cp = std::cos(yaw_proj);
+        const double sp = std::sin(yaw_proj);
+        avg_T = Pose2D{
+            body_proj.x - (cp * op.x - sp * op.y),
+            body_proj.y - (sp * op.x + cp * op.y),
+            yaw_proj,
+        };
+        avg_body = compose_pose(avg_T, op);
+    }
 
     const double dx = avg_body.x - body_old.x;
     const double dy = avg_body.y - body_old.y;

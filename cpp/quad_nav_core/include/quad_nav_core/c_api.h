@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define QUAD_NAV_CORE_ABI_VERSION 10U
+#define QUAD_NAV_CORE_ABI_VERSION 11U
 
 typedef struct qnc_pointcloud_config_t {
     uint32_t struct_size;
@@ -684,6 +684,8 @@ typedef struct qnc_ramp_stairs_detection_t {
     int32_t has_ground_plane;
     double ground_z_bg;
     double confidence;
+    int32_t left_edge_visible;
+    int32_t right_edge_visible;
 } qnc_ramp_stairs_detection_t;
 
 typedef struct qnc_ramp_stairs_fsm_config_t {

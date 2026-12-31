@@ -2374,6 +2374,8 @@ void to_c_rs_det(
     o.has_ground_plane = d.has_ground_plane ? 1 : 0;
     o.ground_z_bg = d.ground_z_bg;
     o.confidence = d.confidence;
+    o.left_edge_visible = d.left_edge_visible ? 1 : 0;
+    o.right_edge_visible = d.right_edge_visible ? 1 : 0;
 }
 
 quad_nav_core::RampStairsDetectionResult from_c_rs_det(
@@ -2400,6 +2402,8 @@ quad_nav_core::RampStairsDetectionResult from_c_rs_det(
     d.has_ground_plane = (c.has_ground_plane != 0);
     d.ground_z_bg = c.ground_z_bg;
     d.confidence = c.confidence;
+    d.left_edge_visible = (c.left_edge_visible != 0);
+    d.right_edge_visible = (c.right_edge_visible != 0);
     return d;
 }
 

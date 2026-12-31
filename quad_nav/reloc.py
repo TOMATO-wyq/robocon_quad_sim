@@ -397,8 +397,9 @@ class ArenaObstacleRelocalizer:
         self._last_jump_dx_m = 0.0
         self._last_jump_dy_m = 0.0
         self._pending_votes = 0
-        # Short stationary-pole track memory in odom frame for anti-dynamic pole reloc
-        self._prev_poles_odom: list[tuple[float, float]] = []
+        # Multi-frame static-anchor pole tracks in odom frame for anti-dynamic pole reloc
+        # Each track keeps an IMMUTABLE first anchor (first_x, first_y, first_t) to defeat slow movers.
+        self._pole_tracks: list[dict[str, Any]] = []
         self._prev_poles_stamp: float = -1.0
 
     def close(self) -> None:
@@ -421,7 +422,7 @@ class ArenaObstacleRelocalizer:
         self._last_jump_dx_m = 0.0
         self._last_jump_dy_m = 0.0
         self._pending_votes = 0
-        self._prev_poles_odom.clear()
+        self._pole_tracks.clear()
         self._prev_poles_stamp = -1.0
 
     def set_map_odom(self, T_map_odom: Pose2D) -> None:
@@ -430,7 +431,8 @@ class ArenaObstacleRelocalizer:
     def clear_votes(self) -> None:
         self._core.clear_votes()
         self._pending_votes = 0
-        self._prev_poles_odom.clear()
+        self._pole_tracks.clear()
+        self._prev_poles_stamp = -1.0
 
     @property
     def T_map_odom(self) -> Pose2D:
@@ -582,6 +584,9 @@ class ArenaObstacleRelocalizer:
         fyaw_o = wrap_angle(op.yaw + float(det.axis_yaw_bg))
         feat_o = Pose2D(fx_o, fy_o, fyaw_o)
 
+        both_edges_visible = bool(getattr(det, "left_edge_visible", False)) and bool(
+            getattr(det, "right_edge_visible", False)
+        )
         if expected_prior is not None:
             prior = expected_prior
             lid = 3 if det.detected_type == ObstacleType.STAIRS else 5
@@ -595,7 +600,7 @@ class ArenaObstacleRelocalizer:
             w = float(det.width_m)
             dof = (
                 RelocDofMode.FULL_3DOF
-                if (math.isfinite(w) and full_width_band[0] <= w <= full_width_band[1])
+                if (both_edges_visible and math.isfinite(w) and full_width_band[0] <= w <= full_width_band[1])
                 else RelocDofMode.LON_YAW_2DOF
             )
         else:
@@ -605,7 +610,11 @@ class ArenaObstacleRelocalizer:
             prior = lm.prior_map
             lid = lm.landmark_id
             sname = source_name or lm.name
-            dof = self._dof_mode_for_width(lm, float(det.width_m))
+            dof = (
+                self._dof_mode_for_width(lm, float(det.width_m))
+                if both_edges_visible
+                else RelocDofMode.LON_YAW_2DOF
+            )
 
         rms = (
             float(det.stairs_holdout_rms_m)
@@ -707,15 +716,65 @@ class ArenaObstacleRelocalizer:
         if len(obs_odom) < 2:
             return None
 
-        # Anti-dynamic check: require poles to be stationary relative to previous frame (< 4.0 cm shift)
+        # Anti-dynamic multi-frame static-anchor dwell check in odom frame:
+        # Track each pole against its IMMUTABLE first anchor over >= 0.195 s & >= 4 frames.
+        # Rejects slow movers (0.25/0.50 m/s) as well as fast movers while admitting static poles cleanly.
         t_now = float(det.sim_time_s)
+        if self._prev_poles_stamp > 0.0 and t_now < self._prev_poles_stamp - 1e-6:
+            self._pole_tracks.clear()
+        elif self._prev_poles_stamp > 0.0 and t_now <= self._prev_poles_stamp + 1e-6:
+            return None
+
+        # Prune expired tracks (> 0.50 s unseen)
+        self._pole_tracks = [tr for tr in self._pole_tracks if (t_now - tr["last_t"]) <= 0.50]
+
+        used_tracks: set[int] = set()
         static_obs: list[tuple[float, float]] = []
-        if self._prev_poles_odom and 0.005 <= (t_now - self._prev_poles_stamp) <= 0.30:
-            for ox, oy in obs_odom:
-                min_d = min(math.hypot(ox - px, oy - py) for px, py in self._prev_poles_odom)
-                if min_d <= 0.040:
+        for ox, oy in obs_odom:
+            best_idx = -1
+            best_d = 0.15
+            for tidx, tr in enumerate(self._pole_tracks):
+                if tidx in used_tracks:
+                    continue
+                d = math.hypot(ox - tr["last_x"], oy - tr["last_y"])
+                if d < best_d:
+                    best_d = d
+                    best_idx = tidx
+            if best_idx >= 0:
+                used_tracks.add(best_idx)
+                tr = self._pole_tracks[best_idx]
+                tr["last_x"] = ox
+                tr["last_y"] = oy
+                tr["last_t"] = t_now
+                tr["hits"] += 1
+                disp = math.hypot(ox - tr["first_x"], oy - tr["first_y"])
+                if disp > tr["max_disp"]:
+                    tr["max_disp"] = disp
+                span = t_now - tr["first_t"]
+                if tr["max_disp"] > 0.035 or (span >= 0.115 and (disp / max(span, 1e-6)) >= 0.15):
+                    tr["dynamic"] = True
+                if (
+                    (not tr["dynamic"])
+                    and tr["hits"] >= 4
+                    and span >= 0.195
+                    and tr["max_disp"] <= 0.035
+                    and (disp / max(span, 1e-6)) < 0.15
+                ):
                     static_obs.append((ox, oy))
-        self._prev_poles_odom = list(obs_odom)
+            else:
+                self._pole_tracks.append(
+                    {
+                        "first_x": ox,
+                        "first_y": oy,
+                        "first_t": t_now,
+                        "last_x": ox,
+                        "last_y": oy,
+                        "last_t": t_now,
+                        "hits": 1,
+                        "max_disp": 0.0,
+                        "dynamic": False,
+                    }
+                )
         self._prev_poles_stamp = t_now
         if len(static_obs) < 2:
             return None

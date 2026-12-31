@@ -308,45 +308,92 @@ void Manager::observe_poles(double stamp, const Pose& at) {
         const double rob_anchor_r = std::abs(rob_a_vec.dot(u_rad));
 
         // Sustained monotonic radial velocity & split-half median drift test:
-        // prevents pure-radial movers (0.25-1.5 m/s along camera ray) from hiding inside the
-        // distance-adaptive radial quantization envelope, while requiring a >= 0.35 s span
-        // so short-window D435i coarse-AR drift (tau=0.50 s) on static 3 m posts never false-trips.
+        // prevents pure-radial movers (0.25-1.5 m/s along camera ray, steady OR delayed-start)
+        // from hiding inside the distance-adaptive radial quantization envelope, while keeping
+        // zero-mean / oscillatory D435i radial jitter on static 3 m posts cleanly confirmed.
         bool radial_sustained_mover = false;
         bool radial_drift_suspect = false;
         const double span_t = stamp - tr.pts.front().first;
-        if (tr.pts.size() >= 6 && span_t >= 0.195) {
+        if (tr.pts.size() >= 5 && span_t >= 0.155) {
             const std::size_t n_pts = tr.pts.size();
-            const std::size_t half_n = n_pts / 2;
-            std::vector<double> r_early, r_late;
-            r_early.reserve(half_n);
-            r_late.reserve(n_pts - half_n);
-            double t_mean = 0.0, r_mean = 0.0;
-            std::vector<double> ts(n_pts), rs(n_pts);
             const double t0 = tr.pts.front().first;
+            std::vector<double> ts(n_pts), rs(n_pts);
             for (std::size_t k = 0; k < n_pts; ++k) {
                 ts[k] = tr.pts[k].first - t0;
                 rs[k] = (tr.pts[k].second - at.xy).dot(u_rad);
-                t_mean += ts[k];
-                r_mean += rs[k];
-                if (k < half_n) r_early.push_back(rs[k]);
-                else r_late.push_back(rs[k]);
             }
-            t_mean /= static_cast<double>(n_pts);
-            r_mean /= static_cast<double>(n_pts);
-            double s_tt = 0.0, s_tr = 0.0;
-            for (std::size_t k = 0; k < n_pts; ++k) {
-                const double dt_k = ts[k] - t_mean;
-                s_tt += dt_k * dt_k;
-                s_tr += dt_k * (rs[k] - r_mean);
+            auto eval_radial_window = [&](std::size_t i0, std::size_t i1,
+                                          double& out_span, double& out_vr,
+                                          double& out_r2, double& out_rms,
+                                          double& out_dr_end, double& out_dr_half) {
+                const std::size_t m = i1 - i0;
+                out_span = ts[i1 - 1] - ts[i0];
+                out_dr_end = std::abs(rs[i1 - 1] - rs[i0]);
+                double tm = 0.0, rm = 0.0;
+                for (std::size_t k = i0; k < i1; ++k) {
+                    tm += ts[k];
+                    rm += rs[k];
+                }
+                tm /= static_cast<double>(m);
+                rm /= static_cast<double>(m);
+                double s_tt = 0.0, s_tr = 0.0, s_rr = 0.0;
+                for (std::size_t k = i0; k < i1; ++k) {
+                    const double dt_k = ts[k] - tm;
+                    const double dr_k = rs[k] - rm;
+                    s_tt += dt_k * dt_k;
+                    s_tr += dt_k * dr_k;
+                    s_rr += dr_k * dr_k;
+                }
+                out_vr = (s_tt > 1e-6) ? (s_tr / s_tt) : 0.0;
+                out_r2 = (s_tt > 1e-6 && s_rr > 1e-9) ? std::clamp((s_tr * s_tr) / (s_tt * s_rr), 0.0, 1.0) : 0.0;
+                double sse = 0.0;
+                for (std::size_t k = i0; k < i1; ++k) {
+                    const double pred = rm + out_vr * (ts[k] - tm);
+                    const double err = rs[k] - pred;
+                    sse += err * err;
+                }
+                out_rms = std::sqrt(sse / static_cast<double>(m));
+                const std::size_t h_m = m / 2;
+                std::vector<double> r_early(rs.begin() + static_cast<std::ptrdiff_t>(i0),
+                                            rs.begin() + static_cast<std::ptrdiff_t>(i0 + h_m));
+                std::vector<double> r_late(rs.begin() + static_cast<std::ptrdiff_t>(i0 + h_m),
+                                           rs.begin() + static_cast<std::ptrdiff_t>(i1));
+                out_dr_half = std::abs(median_dbl(r_late) - median_dbl(r_early));
+            };
+
+            if (n_pts >= 6 && span_t >= 0.195) {
+                double sp_f = 0.0, vr_f = 0.0, r2_f = 0.0, rms_f = 0.0, dr_end_f = 0.0, dr_half_f = 0.0;
+                eval_radial_window(0, n_pts, sp_f, vr_f, r2_f, rms_f, dr_end_f, dr_half_f);
+                const double dr_fit_f = std::abs(vr_f) * sp_f;
+                if ((sp_f >= 0.35 && std::abs(vr_f) >= 0.20 && dr_half_f >= 0.042 &&
+                     (r2_f >= 0.65 || dr_half_f >= (0.048 + 1.45 * rad_excess))) ||
+                    (sp_f >= 0.275 && std::abs(vr_f) >= 0.22 && dr_fit_f >= 0.062 && r2_f >= 0.80)) {
+                    radial_sustained_mover = true;
+                }
+                if (dr_half_f > (0.045 + 1.80 * rad_excess) ||
+                    (sp_f >= 0.35 && std::abs(vr_f) >= 0.20 && dr_half_f >= 0.040 && r2_f >= 0.55) ||
+                    (sp_f >= 0.235 && std::abs(vr_f) >= 0.20 && dr_fit_f >= 0.048 && r2_f >= 0.82 && rms_f <= 0.010)) {
+                    radial_drift_suspect = true;
+                }
             }
-            const double v_r = (s_tt > 1e-6) ? (s_tr / s_tt) : 0.0;
-            const double dr_half = std::abs(median_dbl(r_late) - median_dbl(r_early));
-            if (span_t >= 0.35 && std::abs(v_r) >= 0.28 && dr_half >= (0.048 + 1.45 * rad_excess)) {
-                radial_sustained_mover = true;
+
+            // Recent-tail monotonic startup check (catches delayed radial takeoff after static dwell
+            // before a 3-vote lock can ever commit map->odom or enter APPROACH).
+            if (n_pts >= 5) {
+                double sp_t = 0.0, vr_t = 0.0, r2_t = 0.0, rms_t = 0.0, dr_end_t = 0.0, dr_half_t = 0.0;
+                eval_radial_window(n_pts - 5, n_pts, sp_t, vr_t, r2_t, rms_t, dr_end_t, dr_half_t);
+                if (sp_t >= 0.155 && std::abs(vr_t) >= 0.19 && dr_end_t >= 0.035 &&
+                    r2_t >= 0.85 && rms_t <= 0.009) {
+                    radial_drift_suspect = true;
+                }
             }
-            if (dr_half > (0.045 + 1.80 * rad_excess) ||
-                (span_t >= 0.35 && std::abs(v_r) >= 0.30 && dr_half >= (0.045 + 1.15 * rad_excess))) {
-                radial_drift_suspect = true;
+            if (n_pts >= 6) {
+                double sp_t = 0.0, vr_t = 0.0, r2_t = 0.0, rms_t = 0.0, dr_end_t = 0.0, dr_half_t = 0.0;
+                eval_radial_window(n_pts - 6, n_pts, sp_t, vr_t, r2_t, rms_t, dr_end_t, dr_half_t);
+                if (sp_t >= 0.195 && std::abs(vr_t) >= 0.19 && dr_end_t >= 0.045 &&
+                    r2_t >= 0.85 && rms_t <= 0.011) {
+                    radial_sustained_mover = true;
+                }
             }
         }
 
@@ -412,13 +459,15 @@ void Manager::observe_poles(double stamp, const Pose& at) {
             eff_spread_r = dev_r[q_idx];
         }
 
+        const int req_static_hits = (range_m > 1.8) ? 10 : 7;
+        const double req_static_span = (range_m > 1.8) ? 0.355 : 0.235;
         if (tr.dynamic) {
             if (!was_dynamic) {
                 matches_ = 0;
                 stable_lock_ = false;
             }
             retract_track(tr);
-        } else if (tr.hits >= 7 && (stamp - tr.first_t) >= 0.235 &&
+        } else if (tr.hits >= req_static_hits && (stamp - tr.first_t) >= req_static_span &&
                    tr.dyn_streak == 0 &&
                    eff_spread_t <= tan_static_tol && rob_anchor_t <= tan_static_tol &&
                    eff_spread_r <= rad_static_tol && rob_anchor_r <= rad_static_tol &&
@@ -949,7 +998,7 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
         double predicted=wrap(body_.yaw+bearing(body_,visible));
         if (!scan_started_) { target_yaw_=predicted; scan_started_=true; }
         if (turn(wrap(target_yaw_-body_.yaw),out)) {
-            const int dwell_frames = (seen_>=2 || matches_>0) ? 14 : 4;
+            const int dwell_frames = (seen_>=2 || matches_>0) ? 18 : 4;
             if (depth && ++settled_>=dwell_frames) {
                 target_yaw_=coverage_.next(predicted,half_fov_,direction_);
                 settled_=0;

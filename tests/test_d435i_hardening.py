@@ -312,3 +312,111 @@ def test_hardening3_and_4_bridge_and_ramp_under_harsh_factors_and_latency() -> N
         rsdet.close()
         bdet.close()
         runner.close()
+
+
+def test_stage7_relay_rejects_slow_radial_and_delayed_radial_decoys() -> None:
+    """Blocker #1 regression: slow steady radial decoys (+/-0.25, +0.35 m/s) & delayed radial takeoff MUST NOT lock/write map->odom."""
+    from quad_nav.relay import Relay
+    from tests.test_stage7_relay import (
+        _drive_relay_across_bridge_to_transit,
+        _mk_odom,
+        _mk_packet,
+        _render_cylinders_depth,
+    )
+
+    real_l = [(6.80 + 0.90 * min(i, 3), -4.00 + 0.90 * max(0, i - 3), 0.05, 0.10) for i in range(6)]
+
+    def _to_bg(poles_map, body_map):
+        bx, by, byaw = body_map
+        c, s = math.cos(-byaw), math.sin(-byaw)
+        out = []
+        for px, py, rad, ch in poles_map:
+            dx, dy = px - bx, py - by
+            lx = c * dx - s * dy
+            ly = s * dx + c * dy
+            if 0.45 <= lx <= 3.40 and abs(ly) <= 2.40:
+                out.append((lx, ly, rad, ch))
+        return out
+
+    def run_case(v_rad: float, delay_frames: int, offset_m: float, *, single_short_arm_decoy: bool = False) -> tuple[bool, bool, int]:
+        mgr = Relay(mode="search")
+        try:
+            t, rx, ry = _drive_relay_across_bridge_to_transit(mgr)
+            yaw = 0.0
+            flat_d = _render_cylinders_depth([], w=424, h=240)
+            for k in range(1, 2000):
+                t += 0.02
+                out = mgr.step(_mk_packet(t, 9000 + k, flat_d if k % 2 == 0 else None), _mk_odom(t, rx, ry, yaw))
+                if mgr.report()["phase"] == "OBSERVE":
+                    break
+                vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+                cy, sy = math.cos(yaw), math.sin(yaw)
+                rx += (cy * vx - sy * vy) * 0.02
+                ry += (sy * vx + cy * vy) * 0.02
+                yaw = math.atan2(math.sin(yaw + wz * 0.02), math.cos(yaw + wz * 0.02))
+            rep0 = mgr.report()
+            assert rep0["phase"] == "OBSERVE"
+            init_map = tuple(rep0["map_odom"])
+            # Point along camera line of sight toward P4 (single-decoy) or L-corner centroid
+            bx, by, byaw = rep0["map_body"]
+            rad_x = (9.50 - bx)
+            rad_y = (-3.10 - by) if single_short_arm_decoy else (-4.00 - by)
+            rad_n = max(1e-6, math.hypot(rad_x, rad_y))
+            ux, uy = rad_x / rad_n, rad_y / rad_n
+
+            entered_approach = False
+            wrote_map = False
+            dyn_rejects = 0
+            j = 0
+            for step_i in range(1, 65):
+                t += 0.02
+                df = None
+                if step_i % 2 == 1:
+                    move_dt = max(0, j - delay_frames) * 0.04
+                    shift = offset_m + v_rad * move_dt
+                    if single_short_arm_decoy:
+                        # P0..P3 static long-arm + single moving P4 short-arm decoy (exact Codex f1.py rad)
+                        shifted = list(real_l[:4]) + [(9.50 + ux * shift, -3.10 + uy * shift, 0.05, 0.10)]
+                    else:
+                        shifted = [(px + ux * shift, py + uy * shift, r, h) for (px, py, r, h) in real_l]
+                    bm = mgr.report()["map_body"]
+                    cyls = _to_bg(shifted, bm)
+                    df = _render_cylinders_depth(cyls, sim_time_s=t, step_index=12000 + step_i, w=424, h=240)
+                    j += 1
+                out = mgr.step(_mk_packet(t, 12000 + step_i, df), _mk_odom(t, rx, ry, yaw))
+                rep = mgr.report()
+                if rep["phase"] == "APPROACH":
+                    entered_approach = True
+                if tuple(rep["map_odom"]) != init_map:
+                    wrote_map = True
+                dyn_rejects = int(rep["dynamic_rejected"])
+                yaw = math.atan2(math.sin(yaw + float(out.cmd.wz) * 0.02), math.cos(yaw + float(out.cmd.wz) * 0.02))
+            return entered_approach, wrote_map, dyn_rejects
+        finally:
+            mgr.close()
+
+    # Exact Codex single-short-arm P4 steady & delayed radial decoys (P0..P3 static)
+    for v_rad, off in [(0.25, -0.05), (-0.25, 0.05), (0.35, -0.05)]:
+        app, wrote, dyn = run_case(v_rad, 0, off, single_short_arm_decoy=True)
+        assert not app and not wrote, f"Single-P4 steady radial decoy v={v_rad} falsely locked (app={app}, wrote={wrote})"
+        assert dyn > 0, f"Single-P4 steady radial decoy v={v_rad} produced 0 dynamic rejects"
+    for v_rad in (0.25, 0.35, 0.50, 0.80):
+        app, wrote, dyn = run_case(v_rad, 6, 0.0, single_short_arm_decoy=True)
+        assert not app and not wrote, f"Single-P4 delayed radial decoy v={v_rad} falsely locked (app={app}, wrote={wrote})"
+        assert dyn > 0, f"Single-P4 delayed radial decoy v={v_rad} produced 0 dynamic rejects"
+
+    # Steady slow & medium radial decoys (+/-0.25, +0.35, +0.50 m/s)
+    for v_rad, off in [(0.25, -0.05), (-0.25, 0.05), (0.35, -0.05), (0.50, -0.05)]:
+        app, wrote, dyn = run_case(v_rad, 0, off)
+        assert not app and not wrote, f"Steady radial decoy v={v_rad} falsely locked (app={app}, wrote={wrote})"
+        assert dyn > 0, f"Steady radial decoy v={v_rad} produced 0 dynamic rejects"
+
+    # Delayed 0.24 s (6 depth frames) radial takeoff decoys (0.25, 0.35, 0.50, 0.80 m/s)
+    for v_rad in (0.25, 0.35, 0.50, 0.80):
+        app, wrote, dyn = run_case(v_rad, 6, 0.0)
+        assert not app and not wrote, f"Delayed radial decoy v={v_rad} falsely locked (app={app}, wrote={wrote})"
+        assert dyn > 0, f"Delayed radial decoy v={v_rad} produced 0 dynamic rejects"
+
+    # Static L-poles MUST still lock cleanly within <33 ticks
+    app_s, wrote_s, _ = run_case(0.0, 0, 0.0)
+    assert app_s and wrote_s, "Static L-poles failed to lock after radial-decoy hardening!"

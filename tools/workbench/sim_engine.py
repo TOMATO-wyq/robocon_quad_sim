@@ -1013,10 +1013,11 @@ class WorkbenchSimEngine:
                 pkt = replace(pkt, depth_frame=self._last_delivered_depth)
         ost = self._odom.update(ProprioPacket.from_sensor_packet(pkt))
         rec = self._truth.record_from_runner(self._runner)
-        self._init_map_origin_xyz = rec.pos_world_m.copy()
-        self._init_map_origin_yaw = float(rec.rpy_rad[2])
-        self._map_origin_xyz = rec.pos_world_m.copy()
-        self._map_origin_yaw = float(rec.rpy_rad[2])
+        # Strictly initialize map->odom prior from declared nominal spawn pose (ZERO TruthLogger/GT leakage!)
+        self._init_map_origin_xyz = np.array(self._spawn_pos, dtype=np.float64)
+        self._init_map_origin_yaw = float(self._spawn_yaw)
+        self._map_origin_xyz = self._init_map_origin_xyz.copy()
+        self._map_origin_yaw = float(self._init_map_origin_yaw)
         if self._reloc is not None:
             self._reloc.reset(
                 Pose2D(

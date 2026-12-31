@@ -431,9 +431,10 @@ class FullLoopController:
         self._pit_det = CppRoughPitDetector()
 
         # Unified C++17 observable-DOF obstacle relocalizer (zero GT, zero AprilTag, zero VO)
+        # Strictly honor course.yaml reloc_max_yaw_innov_deg without floor override.
         reloc_cfg = ObstacleRelocConfig(
             max_drift_pos_m=float(self.policy.get("reloc_max_pos_innov_m", 0.65)),
-            max_drift_yaw_deg=max(20.0, float(self.policy.get("reloc_max_yaw_innov_deg", 22.0))),
+            max_drift_yaw_deg=float(self.policy.get("reloc_max_yaw_innov_deg", 22.0)),
         )
         self.reloc = ArenaObstacleRelocalizer(config=reloc_cfg)
         self.reloc.reset(self.T_map_odom)
@@ -965,31 +966,8 @@ class FullLoopController:
                         if self._commit_reloc_result(res, t, f"{otype}_lock"):
                             self._stage_reloc_applied = True
                 if mout.mission_state == MissionState.MISSION_COMPLETE:
-                    # Post-stage geometric refinement ONLY when HEALTHY & low-speed (no 2.2 deg hard cap!)
-                    if otype == "l_piles_slalom" and "prior_circle_a" in st:
-                        pa = st["prior_circle_a"]
-                        feat_o = Pose2D(
-                            float(mout.active_anchor_odom[0]),
-                            float(mout.active_anchor_odom[1]),
-                            float(mout.active_axis_yaw_odom),
-                        )
-                        prior_m = Pose2D(float(pa[0]), float(pa[1]), math.radians(90.0))
-                        # Locked Circle A + short-arm axis is already multi-frame averaged inside C++ pole_fsm
-                        self.reloc.clear_votes()
-                        for k_v in range(3):
-                            res = self.reloc.observe_locked_feature(
-                                sim_time_s=t + 0.01 * (k_v + 1),
-                                feature_odom=feat_o,
-                                prior_map=prior_m,
-                                odom_state=ost,
-                                dof_mode=RelocDofMode.FULL_3DOF,
-                                landmark_id=31,
-                                source_name="slalom_exit",
-                                det_confidence=0.95,
-                                fit_rms_m=0.0,
-                            )
-                            if self._commit_reloc_result(res, t, "slalom_exit"):
-                                break
+                    # Relocalization strictly uses live multi-frame depth observations;
+                    # never fabricate synthetic votes or future timestamps on stage exit.
                     self._finish_stage("PASSED", t, "traversed")
                     return VelocityCmd(0.0, 0.0, 0.0)
                 if mout.mission_state in (MissionState.SAFETY_HOLD, MissionState.FAILED):

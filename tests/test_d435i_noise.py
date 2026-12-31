@@ -435,3 +435,42 @@ def test_vectorized_performance_1000_frames(backend: str) -> None:
         assert p95 <= 3.0, f"OpenCV backend too slow: P95={p95:.3f} ms"
     else:
         assert p50 <= 3.5, f"NumPy backend too slow: P50={p50:.3f} ms"
+
+
+def test_d435i_noise_fixed_seed_bit_exact_regression() -> None:
+    """Blocker #7 regression: verify fixed-seed bit-exact output SHA-256 invariance across nominal & harsh (opencv & numpy)."""
+    import hashlib
+
+    cv2.setNumThreads(1)
+    h, w = 240, 424
+    v = np.arange(h, dtype=np.float32)[:, None]
+    z = np.broadcast_to(0.8 + 2.4 * ((h - 1 - v) / float(h - 1)), (h, w)).copy()
+    for col in (80, 130, 180, 230, 280, 330):
+        z[60:170, col : col + 8] = 1.6
+    z[130:220, 150:270] = 1.15
+    base_fr = _make_d435i_frame(z, sim_time_s=0.0)
+
+    expected = {
+        ("d435i_nominal", "opencv"): ("7150a1b7f81d490b", "d45dc0239bd171ce", "b488a7951edd1be8", "8d2c549d892e9945"),
+        ("d435i_nominal", "numpy"):  ("18734df3adeb1d68", "d97cce443b48d547", "fd4619af055b4b1f", "8d2c549d892e9945"),
+        ("d435i_harsh",   "opencv"): ("b88f7b83326e7a7e", "3183a5f43547420b", "e7b22e2496e66b6d", "6810e9241d765dbe"),
+        ("d435i_harsh",   "numpy"):  ("ae04a7514d0e52fd", "e7309743d63a2f42", "1a2906c006425c78", "6810e9241d765dbe"),
+    }
+    for (preset, backend), exp in expected.items():
+        cfg = D435iNoiseConfig.from_preset(preset, seed=202707, backend=backend)
+        m = D435iNoiseModel(cfg)
+        hd, hv, hc, ht = hashlib.sha256(), hashlib.sha256(), hashlib.sha256(), hashlib.sha256()
+        for k in range(1, 21):
+            fr = DepthFrame(
+                0.04 * k, k * 2, w, h,
+                base_fr.depth_m, base_fr.valid_mask, base_fr.K, base_fr.T_BC,
+                base_fr.min_depth_m, base_fr.max_depth_m,
+            )
+            out, diag = m.apply(fr, return_diagnostics=True)
+            assert diag is not None
+            hd.update(out.depth_m.tobytes())
+            hv.update(out.valid_mask.tobytes())
+            hc.update(diag.cause_mask.tobytes())
+            ht.update(out.T_BC.tobytes())
+        got = (hd.hexdigest()[:16], hv.hexdigest()[:16], hc.hexdigest()[:16], ht.hexdigest()[:16])
+        assert got == exp, f"Bit-exact mismatch for {preset}/{backend}: got {got}, expected {exp}"

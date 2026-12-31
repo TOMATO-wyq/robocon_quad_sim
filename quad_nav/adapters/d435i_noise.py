@@ -490,7 +490,8 @@ class _NormalizedARField:
         rho = math.exp(-dt / self.tau_s)
         scale = math.sqrt(max(0.0, 1.0 - rho * rho))
         self.grid *= np.float32(rho)
-        self.grid += np.float32(scale) * eps
+        eps *= np.float32(scale)
+        self.grid += eps
 
     def expand_full(self) -> np.ndarray:
         """返回 (H, W) float32 方差归一化双线性展开视图（复用缓冲，勿直接对外暴露）。"""
@@ -705,10 +706,33 @@ class D435iNoiseModel:
         self._tmp_full = np.empty((h, w), dtype=np.float32)
         self._b_occ = np.zeros((h, w), dtype=np.bool_)
         self._cause = np.zeros((h, w), dtype=np.uint8)
-        self._dd_h_buf = np.empty((h, max(1, w - 1)), dtype=np.float32)
-        self._ad_h_buf = np.empty((h, max(1, w - 1)), dtype=np.float32)
+        self._V = np.empty((h, w), dtype=np.bool_)
+        self._V_bc = np.empty((h, w), dtype=np.bool_)
+        self._b_tmp1 = np.empty((h, w), dtype=np.bool_)
+        self._b_tmp2 = np.empty((h, w), dtype=np.bool_)
+        n_h1 = max(1, h * w - 1)
+        self._dd_h_1d = np.empty(n_h1, dtype=np.float32)
+        self._ad_h_1d = np.empty(n_h1, dtype=np.float32)
+        self._both_h_1d = np.empty(n_h1, dtype=np.bool_)
+        self._cand_h_1d = np.empty(n_h1, dtype=np.bool_)
         self._dd_v_buf = np.empty((max(1, h - 1), w), dtype=np.float32)
         self._ad_v_buf = np.empty((max(1, h - 1), w), dtype=np.float32)
+        self._both_v_buf = np.empty((max(1, h - 1), w), dtype=np.bool_)
+        self._cand_v_buf = np.empty((max(1, h - 1), w), dtype=np.bool_)
+        # Coarse grazing scratch buffers (gH x gW)
+        gH, gW = self._gH, self._gW
+        self._c_vc = np.empty((gH, gW), dtype=np.bool_)
+        self._c_dc = np.empty((gH, gW), dtype=np.float32)
+        self._c_zc = np.empty((gH, gW), dtype=np.float32)
+        self._c_ok_r = np.zeros((gH, gW), dtype=np.bool_)
+        self._c_ok_l = np.zeros((gH, gW), dtype=np.bool_)
+        self._c_dr = np.zeros((gH, gW), dtype=np.float32)
+        self._c_dl = np.zeros((gH, gW), dtype=np.float32)
+        self._c_ok_b = np.zeros((gH, gW), dtype=np.bool_)
+        self._c_ok_t = np.zeros((gH, gW), dtype=np.bool_)
+        self._c_db = np.zeros((gH, gW), dtype=np.float32)
+        self._c_dt = np.zeros((gH, gW), dtype=np.float32)
+        self._c_mu_out = np.empty((gH, gW), dtype=np.float32)
 
         # 重建 AR 场（与分辨率绑定）
         if self.cfg.enable_a and self.cfg.a_corr_field_enabled:
@@ -749,41 +773,49 @@ class D435iNoiseModel:
         return out
 
     def _compute_grazing_mu_coarse(self, z_safe: np.ndarray, d: np.ndarray, V: np.ndarray) -> np.ndarray:
-        """在 4 px 零拷贝切片粗网格上用相距 2 px 邻点计算视线余弦 μ ∈ [0, 1]。"""
+        """在 4 px 粗网格上用相距 2 px 邻点计算视线余弦 μ ∈ [0, 1]（复用连续缓冲，位级精确）。"""
         gH, gW = self._gH, self._gW
-        vc = V[::4, ::4]
-        dc = d[::4, ::4]
-        zc = z_safe[::4, ::4]
+        vc = self._c_vc
+        dc = self._c_dc
+        zc = self._c_zc
+        vc[:] = V[::4, ::4]
+        dc[:] = d[::4, ::4]
+        zc[:] = z_safe[::4, ::4]
 
         # 水平 +2 px 邻点切片 (cols 2, 6, 10, ...)
-        v_p2x = V[::4, 2::4]
-        d_p2x = d[::4, 2::4]
-        z_p2x = z_safe[::4, 2::4]
+        v_p2x = np.ascontiguousarray(V[::4, 2::4])
+        d_p2x = np.ascontiguousarray(d[::4, 2::4])
+        z_p2x = np.ascontiguousarray(z_safe[::4, 2::4])
         n_rx = v_p2x.shape[1]
 
-        ok_r = np.zeros((gH, gW), dtype=np.bool_)
-        ok_l = np.zeros((gH, gW), dtype=np.bool_)
-        dr = np.zeros((gH, gW), dtype=np.float32)
-        dl = np.zeros((gH, gW), dtype=np.float32)
+        ok_r = self._c_ok_r
+        ok_l = self._c_ok_l
+        dr = self._c_dr
+        dl = self._c_dl
+        ok_r.fill(False)
+        ok_l.fill(False)
+
+        f008 = np.float32(0.08)
+        f004 = np.float32(0.04)
+        f060 = np.float32(0.60)
 
         if n_rx > 0:
             dc_r = dc[:, :n_rx]
             zc_r = zc[:, :n_rx]
-            jr = (np.abs(z_p2x - zc_r) > np.maximum(np.float32(0.08), np.float32(0.04) * np.minimum(z_p2x, zc_r))) & (
-                np.abs(d_p2x - dc_r) > np.float32(0.60)
+            jr = (np.abs(z_p2x - zc_r) > np.maximum(f008, f004 * np.minimum(z_p2x, zc_r))) & (
+                np.abs(d_p2x - dc_r) > f060
             )
             ok_r[:, :n_rx] = vc[:, :n_rx] & v_p2x & (~jr)
             dr[:, :n_rx] = d_p2x
 
-            # 左侧 -2 px 邻点是上一格的 +2 px 邻点 (index 1..gW-1 对应 v_p2x[:, :gW-1])
             n_lx = min(gW - 1, n_rx)
             if n_lx > 0:
                 dc_l = dc[:, 1 : 1 + n_lx]
                 zc_l = zc[:, 1 : 1 + n_lx]
                 zl_s = z_p2x[:, :n_lx]
                 dl_s = d_p2x[:, :n_lx]
-                jl = (np.abs(zc_l - zl_s) > np.maximum(np.float32(0.08), np.float32(0.04) * np.minimum(zc_l, zl_s))) & (
-                    np.abs(dc_l - dl_s) > np.float32(0.60)
+                jl = (np.abs(zc_l - zl_s) > np.maximum(f008, f004 * np.minimum(zc_l, zl_s))) & (
+                    np.abs(dc_l - dl_s) > f060
                 )
                 ok_l[:, 1 : 1 + n_lx] = vc[:, 1 : 1 + n_lx] & v_p2x[:, :n_lx] & (~jl)
                 dl[:, 1 : 1 + n_lx] = dl_s
@@ -796,21 +828,23 @@ class D435iNoiseModel:
         has_du = ok_l | ok_r
 
         # 垂直 +2 px 邻点切片 (rows 2, 6, 10, ...)
-        v_p2y = V[2::4, ::4]
-        d_p2y = d[2::4, ::4]
-        z_p2y = z_safe[2::4, ::4]
+        v_p2y = np.ascontiguousarray(V[2::4, ::4])
+        d_p2y = np.ascontiguousarray(d[2::4, ::4])
+        z_p2y = np.ascontiguousarray(z_safe[2::4, ::4])
         n_by = v_p2y.shape[0]
 
-        ok_b = np.zeros((gH, gW), dtype=np.bool_)
-        ok_t = np.zeros((gH, gW), dtype=np.bool_)
-        db = np.zeros((gH, gW), dtype=np.float32)
-        dt_v = np.zeros((gH, gW), dtype=np.float32)
+        ok_b = self._c_ok_b
+        ok_t = self._c_ok_t
+        db = self._c_db
+        dt_v = self._c_dt
+        ok_b.fill(False)
+        ok_t.fill(False)
 
         if n_by > 0:
             dc_b = dc[:n_by, :]
             zc_b = zc[:n_by, :]
-            jb = (np.abs(z_p2y - zc_b) > np.maximum(np.float32(0.08), np.float32(0.04) * np.minimum(z_p2y, zc_b))) & (
-                np.abs(d_p2y - dc_b) > np.float32(0.60)
+            jb = (np.abs(z_p2y - zc_b) > np.maximum(f008, f004 * np.minimum(z_p2y, zc_b))) & (
+                np.abs(d_p2y - dc_b) > f060
             )
             ok_b[:n_by, :] = vc[:n_by, :] & v_p2y & (~jb)
             db[:n_by, :] = d_p2y
@@ -821,8 +855,8 @@ class D435iNoiseModel:
                 zc_t = zc[1 : 1 + n_ty, :]
                 zt_s = z_p2y[:n_ty, :]
                 dt_s = d_p2y[:n_ty, :]
-                jt = (np.abs(zc_t - zt_s) > np.maximum(np.float32(0.08), np.float32(0.04) * np.minimum(zc_t, zt_s))) & (
-                    np.abs(dc_t - dt_s) > np.float32(0.60)
+                jt = (np.abs(zc_t - zt_s) > np.maximum(f008, f004 * np.minimum(zc_t, zt_s))) & (
+                    np.abs(dc_t - dt_s) > f060
                 )
                 ok_t[1 : 1 + n_ty, :] = vc[1 : 1 + n_ty, :] & v_p2y[:n_ty, :] & (~jt)
                 dt_v[1 : 1 + n_ty, :] = dt_s
@@ -838,8 +872,9 @@ class D435iNoiseModel:
         ny = self._fy * dv
         nz = dc - self._du_cx * du - self._dv_cy * dv
         denom = np.sqrt(nx * nx + ny * ny + nz * nz) * self._r0_norm
-        solved = has_du & has_dv & (denom > np.float32(1e-6))
-        mu_raw = np.abs(dc) / np.maximum(denom, np.float32(1e-6))
+        f1e6 = np.float32(1e-6)
+        solved = has_du & has_dv & (denom > f1e6)
+        mu_raw = np.abs(dc) / np.maximum(denom, f1e6)
         np.minimum(mu_raw, np.float32(1.0), out=mu_raw)
         return np.where(solved, mu_raw, np.float32(0.50)).astype(np.float32, copy=False)
 
@@ -852,95 +887,101 @@ class D435iNoiseModel:
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         沿 axis (1=水平, 0=垂直) 稀疏提取 B/D 共享跳变边，返回 (rows, cols, dd_vals)。
-        仅对满足 both_valid & |Δd| > 0.30 px 的稀疏候选评估外侧差与米制跳变，比全图评估快 ~6x。
+        使用 1D 连续缓冲与 flatnonzero（严格逐像素位级等价，避免 2D 跨步视图与 cv2.findNonZero 开销）。
         """
+        h, w = self._H, self._W
         if axis == 1:
-            if self._W < 2:
+            if w < 2:
                 e = np.empty(0, dtype=np.int32)
                 return e, e, np.empty(0, dtype=np.float32)
-            dd = self._dd_h_buf
-            ad = self._ad_h_buf
-            np.subtract(d[:, 1:], d[:, :-1], out=dd)
-            np.abs(dd, out=ad)
-            both = V[:, :-1] & V[:, 1:]
-            cand = both & (ad > np.float32(0.30))
-            if self._use_opencv:
-                pts = cv2.findNonZero(cand.view(np.uint8))
-                if pts is None:
-                    e = np.empty(0, dtype=np.int32)
-                    return e, e, np.empty(0, dtype=np.float32)
-                pts2 = pts.reshape(-1, 2)
-                c = pts2[:, 0]
-                r = pts2[:, 1]
-            else:
-                r, c = np.nonzero(cand)
-                if r.size == 0:
-                    return r.astype(np.int32), c.astype(np.int32), np.empty(0, dtype=np.float32)
+            d_f = d.ravel()
+            V_f = V.ravel()
+            z_f = z_safe.ravel()
+            dd1 = self._dd_h_1d
+            ad1 = self._ad_h_1d
+            both1 = self._both_h_1d
+            cand1 = self._cand_h_1d
+            np.subtract(d_f[1:], d_f[:-1], out=dd1)
+            np.abs(dd1, out=ad1)
+            np.logical_and(V_f[:-1], V_f[1:], out=both1)
+            # Clear row-wrap positions (col == w - 1) so 1D neighbors NEVER cross rows
+            both1[w - 1 :: w] = False
+            np.greater(ad1, np.float32(0.30), out=cand1)
+            np.logical_and(cand1, both1, out=cand1)
+            idx = np.flatnonzero(cand1)
+            if idx.size == 0:
+                e = np.empty(0, dtype=np.int32)
+                return e, e, np.empty(0, dtype=np.float32)
 
-            z0 = z_safe[r, c]
-            z1 = z_safe[r, c + 1]
+            z0 = z_f[idx]
+            z1 = z_f[idx + 1]
             dz = np.abs(z1 - z0)
             z_near = np.minimum(z0, z1)
             ok = dz > np.maximum(np.float32(0.04), np.float32(0.02) * z_near)
 
-            # 外侧相邻差判据（绝不把无效像素填零参与差分）
-            wm1 = self._W - 1
-            has_p = (c > 0)
-            cp = np.maximum(c - 1, 0)
-            has_p &= both[r, cp]
-            has_n = (c + 1 < wm1)
-            cn = np.minimum(c + 1, wm1 - 1)
-            has_n &= both[r, cn]
+            n1 = dd1.size
+            has_p = idx > 0
+            ip = np.maximum(idx - 1, 0)
+            has_p &= both1[ip]
+            has_n = (idx + 1) < n1
+            in_ = np.minimum(idx + 1, n1 - 1)
+            has_n &= both1[in_]
 
-            ad_p = np.where(has_p, ad[r, cp], np.float32(np.inf))
-            ad_n = np.where(has_n, ad[r, cn], np.float32(np.inf))
+            ad_p = np.where(has_p, ad1[ip], np.float32(np.inf))
+            ad_n = np.where(has_n, ad1[in_], np.float32(np.inf))
             min_outer = np.where(has_p | has_n, np.minimum(ad_p, ad_n), np.float32(0.0))
-            ad_c = ad[r, c]
-            ok &= ad_c > (np.float32(3.0) * min_outer + np.float32(0.10))
-            return r[ok].astype(np.int32, copy=False), c[ok].astype(np.int32, copy=False), dd[r[ok], c[ok]]
+            ok &= ad1[idx] > (np.float32(3.0) * min_outer + np.float32(0.10))
 
-        if self._H < 2:
+            sel = idx[ok]
+            r = (sel // w).astype(np.int32)
+            c = (sel - r * w).astype(np.int32)
+            return r, c, dd1[sel]
+
+        if h < 2:
             e = np.empty(0, dtype=np.int32)
             return e, e, np.empty(0, dtype=np.float32)
         dd = self._dd_v_buf
         ad = self._ad_v_buf
+        both = self._both_v_buf
+        cand = self._cand_v_buf
         np.subtract(d[1:, :], d[:-1, :], out=dd)
         np.abs(dd, out=ad)
-        both = V[:-1, :] & V[1:, :]
-        cand = both & (ad > np.float32(0.30))
-        if self._use_opencv:
-            pts = cv2.findNonZero(cand.view(np.uint8))
-            if pts is None:
-                e = np.empty(0, dtype=np.int32)
-                return e, e, np.empty(0, dtype=np.float32)
-            pts2 = pts.reshape(-1, 2)
-            c = pts2[:, 0]
-            r = pts2[:, 1]
-        else:
-            r, c = np.nonzero(cand)
-            if r.size == 0:
-                return r.astype(np.int32), c.astype(np.int32), np.empty(0, dtype=np.float32)
+        np.logical_and(V[:-1, :], V[1:, :], out=both)
+        np.greater(ad, np.float32(0.30), out=cand)
+        np.logical_and(cand, both, out=cand)
+        idx = np.flatnonzero(cand)
+        if idx.size == 0:
+            e = np.empty(0, dtype=np.int32)
+            return e, e, np.empty(0, dtype=np.float32)
 
-        z0 = z_safe[r, c]
-        z1 = z_safe[r + 1, c]
+        z_f = z_safe.ravel()
+        ad_f = ad.ravel()
+        both_f = both.ravel()
+        dd_f = dd.ravel()
+
+        z0 = z_f[idx]
+        z1 = z_f[idx + w]
         dz = np.abs(z1 - z0)
         z_near = np.minimum(z0, z1)
         ok = dz > np.maximum(np.float32(0.04), np.float32(0.02) * z_near)
 
-        hm1 = self._H - 1
-        has_p = (r > 0)
-        rp = np.maximum(r - 1, 0)
-        has_p &= both[rp, c]
-        has_n = (r + 1 < hm1)
-        rn = np.minimum(r + 1, hm1 - 1)
-        has_n &= both[rn, c]
+        n_v = ad_f.size
+        has_p = idx >= w
+        ip = np.maximum(idx - w, 0)
+        has_p &= both_f[ip]
+        has_n = (idx + w) < n_v
+        in_ = np.minimum(idx + w, n_v - 1)
+        has_n &= both_f[in_]
 
-        ad_p = np.where(has_p, ad[rp, c], np.float32(np.inf))
-        ad_n = np.where(has_n, ad[rn, c], np.float32(np.inf))
+        ad_p = np.where(has_p, ad_f[ip], np.float32(np.inf))
+        ad_n = np.where(has_n, ad_f[in_], np.float32(np.inf))
         min_outer = np.where(has_p | has_n, np.minimum(ad_p, ad_n), np.float32(0.0))
-        ad_c = ad[r, c]
-        ok &= ad_c > (np.float32(3.0) * min_outer + np.float32(0.10))
-        return r[ok].astype(np.int32, copy=False), c[ok].astype(np.int32, copy=False), dd[r[ok], c[ok]]
+        ok &= ad_f[idx] > (np.float32(3.0) * min_outer + np.float32(0.10))
+
+        sel = idx[ok]
+        r = (sel // w).astype(np.int32)
+        c = (sel - r * w).astype(np.int32)
+        return r, c, dd_f[sel]
 
     def _compute_stereo_occlusion(
         self,
@@ -968,6 +1009,9 @@ class D435iNoiseModel:
         n_edges = r_all.size
 
         w = self._W
+        d_f = d.ravel()
+        V_f = V.ravel()
+        b_occ_f = b_occ.ravel()
         extra_m = max(0, int(self.cfg.b_match_margin_px))
         max_shift_cap = int(math.ceil(float(self._F) / max(float(lo), 1e-3))) + extra_m
         chunk_size = 2048
@@ -982,47 +1026,51 @@ class D435iNoiseModel:
             if max_w <= 0:
                 continue
 
-            d_near = d[r, i]
+            r_w = r * w
+            d_near = d_f[r_w + i]
+            d_near_col = d_near[:, None]
             j = np.arange(1, max_w + 1, dtype=np.int32)[None, :]
             col = i[:, None] - j
             in_b = (j <= widths[:, None]) & (col >= 0)
             col_safe = np.maximum(col, 0)
-            rr = r[:, None]
+            r_w_col = r_w[:, None]
 
-            d_bg = d[rr, col_safe]
-            ok = in_b & V[rr, col_safe] & (d_bg < (d_near[:, None] - np.float32(0.30)))
+            idx_bg = r_w_col + col_safe
+            d_bg = d_f[idx_bg]
+            ok = in_b & V_f[idx_bg] & (d_bg < (d_near_col - np.float32(0.30)))
 
             # 窄前景右目重叠复核: k = round((i - j) - d[i - j] + d[i])
-            k = np.rint(col_safe.astype(np.float32) - d_bg + d_near[:, None]).astype(np.int32)
+            k = np.rint(col_safe.astype(np.float32) - d_bg + d_near_col).astype(np.int32)
             k_in = (k >= i[:, None]) & (k < w)
             k_safe = np.clip(k, 0, w - 1)
-            ok &= k_in & V[rr, k_safe] & (np.abs(d[rr, k_safe] - d_near[:, None]) <= np.float32(0.30))
+            idx_k = r_w_col + k_safe
+            ok &= k_in & V_f[idx_k] & (np.abs(d_f[idx_k] - d_near_col) <= np.float32(0.30))
 
             if np.any(ok):
-                ok_r, ok_j = np.nonzero(ok)
-                b_occ[r[ok_r], col_safe[ok_r, ok_j]] = True
+                b_occ_f[idx_bg[ok]] = True
 
                 if extra_m > 0:
                     has_any = np.any(ok, axis=1)
                     if np.any(has_any):
-                        r_ext = r[has_any]
+                        rw_ext = r_w[has_any]
                         i_ext = i[has_any]
                         d_near_ext = d_near[has_any]
                         ok_sub = ok[has_any]
                         j_max = max_w - np.argmax(ok_sub[:, ::-1], axis=1)
                         c_anchor = i_ext - j_max
-                        d_anchor = d[r_ext, c_anchor]
+                        d_anchor = d_f[rw_ext + c_anchor]
                         for step_m in range(1, extra_m + 1):
                             c_new = c_anchor - step_m
                             valid_m = c_new >= 0
                             c_new_s = np.maximum(c_new, 0)
+                            idx_m = rw_ext + c_new_s
                             valid_m &= (
-                                V[r_ext, c_new_s]
-                                & (d[r_ext, c_new_s] < (d_near_ext - np.float32(0.30)))
-                                & (np.abs(d[r_ext, c_new_s] - d_anchor) <= np.float32(0.30))
+                                V_f[idx_m]
+                                & (d_f[idx_m] < (d_near_ext - np.float32(0.30)))
+                                & (np.abs(d_f[idx_m] - d_anchor) <= np.float32(0.30))
                             )
                             if np.any(valid_m):
-                                b_occ[r_ext[valid_m], c_new_s[valid_m]] = True
+                                b_occ_f[idx_m[valid_m]] = True
         return b_occ
 
     def _apply_flying_pixels(
@@ -1036,6 +1084,8 @@ class D435iNoiseModel:
         rv: np.ndarray,
         cv: np.ndarray,
         dd_v_vals: np.ndarray,
+        *,
+        need_rc: bool = True,
     ) -> tuple[int, int, np.ndarray, np.ndarray]:
         """
         D: 边缘重尾混合飞点（仅在 B/C 后仍有效的跳变边两侧候选上稀疏采样）。
@@ -1043,6 +1093,8 @@ class D435iNoiseModel:
         """
         r_band = max(1, int(self.cfg.flying_band_px))
         h, w = self._H, self._W
+        d_f = d_clean.ravel()
+        V_f = V_bc.ravel()
 
         flat_list: list[np.ndarray] = []
         ad_list: list[np.ndarray] = []
@@ -1051,60 +1103,99 @@ class D435iNoiseModel:
         order_list: list[np.ndarray] = []
 
         if rh.size > 0:
-            d_left = d_clean[rh, ch]
-            d_right = d_clean[rh, ch + 1]
+            fh = rh * w + ch
+            d_left = d_f[fh]
+            d_right = d_f[fh + 1]
             ad_h = np.abs(dd_h_vals)
-            base_ord_h = (rh * w + ch) * 2
-            for j in range(r_band):
-                c_l = ch - j
-                ok_l = c_l >= 0
-                c_ls = np.maximum(c_l, 0)
-                ok_l &= V_bc[rh, c_ls] & (np.abs(d_clean[rh, c_ls] - d_left) <= np.float32(0.30))
-                if np.any(ok_l):
-                    flat_list.append(rh[ok_l] * w + c_ls[ok_l])
-                    ad_list.append(ad_h[ok_l])
-                    j_list.append(np.full(int(ok_l.sum()), j, dtype=np.int32))
-                    d_other_list.append(d_right[ok_l])
-                    order_list.append(base_ord_h[ok_l])
+            base_ord_h = fh * 2
+            # j = 0 fast path: bounds & |d_self - d_anchor| == 0 are guaranteed
+            ok_l0 = V_f[fh]
+            if np.any(ok_l0):
+                sel = np.flatnonzero(ok_l0)
+                flat_list.append(fh[sel])
+                ad_list.append(ad_h[sel])
+                j_list.append(np.zeros(sel.size, dtype=np.int32))
+                d_other_list.append(d_right[sel])
+                order_list.append(base_ord_h[sel])
+            ok_r0 = V_f[fh + 1]
+            if np.any(ok_r0):
+                sel = np.flatnonzero(ok_r0)
+                flat_list.append(fh[sel] + 1)
+                ad_list.append(ad_h[sel])
+                j_list.append(np.zeros(sel.size, dtype=np.int32))
+                d_other_list.append(d_left[sel])
+                order_list.append(base_ord_h[sel])
 
-                c_r = ch + 1 + j
-                ok_r = c_r < w
-                c_rs = np.minimum(c_r, w - 1)
-                ok_r &= V_bc[rh, c_rs] & (np.abs(d_clean[rh, c_rs] - d_right) <= np.float32(0.30))
+            for j in range(1, r_band):
+                ok_l = ch >= j
+                idx_l = np.where(ok_l, fh - j, 0)
+                ok_l &= V_f[idx_l] & (np.abs(d_f[idx_l] - d_left) <= np.float32(0.30))
+                if np.any(ok_l):
+                    sel = np.flatnonzero(ok_l)
+                    flat_list.append(idx_l[sel])
+                    ad_list.append(ad_h[sel])
+                    j_list.append(np.full(sel.size, j, dtype=np.int32))
+                    d_other_list.append(d_right[sel])
+                    order_list.append(base_ord_h[sel])
+
+                ok_r = (ch + 1 + j) < w
+                idx_r = np.where(ok_r, fh + 1 + j, 0)
+                ok_r &= V_f[idx_r] & (np.abs(d_f[idx_r] - d_right) <= np.float32(0.30))
                 if np.any(ok_r):
-                    flat_list.append(rh[ok_r] * w + c_rs[ok_r])
-                    ad_list.append(ad_h[ok_r])
-                    j_list.append(np.full(int(ok_r.sum()), j, dtype=np.int32))
-                    d_other_list.append(d_left[ok_r])
-                    order_list.append(base_ord_h[ok_r])
+                    sel = np.flatnonzero(ok_r)
+                    flat_list.append(idx_r[sel])
+                    ad_list.append(ad_h[sel])
+                    j_list.append(np.full(sel.size, j, dtype=np.int32))
+                    d_other_list.append(d_left[sel])
+                    order_list.append(base_ord_h[sel])
 
         if rv.size > 0:
-            d_top = d_clean[rv, cv]
-            d_bot = d_clean[rv + 1, cv]
+            fv = rv * w + cv
+            d_top = d_f[fv]
+            d_bot = d_f[fv + w]
             ad_v = np.abs(dd_v_vals)
-            base_ord_v = (rv * w + cv) * 2 + 1
-            for j in range(r_band):
-                r_t = rv - j
-                ok_t = r_t >= 0
-                r_ts = np.maximum(r_t, 0)
-                ok_t &= V_bc[r_ts, cv] & (np.abs(d_clean[r_ts, cv] - d_top) <= np.float32(0.30))
-                if np.any(ok_t):
-                    flat_list.append(r_ts[ok_t] * w + cv[ok_t])
-                    ad_list.append(ad_v[ok_t])
-                    j_list.append(np.full(int(ok_t.sum()), j, dtype=np.int32))
-                    d_other_list.append(d_bot[ok_t])
-                    order_list.append(base_ord_v[ok_t])
+            base_ord_v = fv * 2 + 1
+            # j = 0 fast path
+            ok_t0 = V_f[fv]
+            if np.any(ok_t0):
+                sel = np.flatnonzero(ok_t0)
+                flat_list.append(fv[sel])
+                ad_list.append(ad_v[sel])
+                j_list.append(np.zeros(sel.size, dtype=np.int32))
+                d_other_list.append(d_bot[sel])
+                order_list.append(base_ord_v[sel])
+            ok_b0 = V_f[fv + w]
+            if np.any(ok_b0):
+                sel = np.flatnonzero(ok_b0)
+                flat_list.append(fv[sel] + w)
+                ad_list.append(ad_v[sel])
+                j_list.append(np.zeros(sel.size, dtype=np.int32))
+                d_other_list.append(d_top[sel])
+                order_list.append(base_ord_v[sel])
 
-                r_b = rv + 1 + j
-                ok_b = r_b < h
-                r_bs = np.minimum(r_b, h - 1)
-                ok_b &= V_bc[r_bs, cv] & (np.abs(d_clean[r_bs, cv] - d_bot) <= np.float32(0.30))
+            for j in range(1, r_band):
+                jw = j * w
+                ok_t = rv >= j
+                idx_t = np.where(ok_t, fv - jw, 0)
+                ok_t &= V_f[idx_t] & (np.abs(d_f[idx_t] - d_top) <= np.float32(0.30))
+                if np.any(ok_t):
+                    sel = np.flatnonzero(ok_t)
+                    flat_list.append(idx_t[sel])
+                    ad_list.append(ad_v[sel])
+                    j_list.append(np.full(sel.size, j, dtype=np.int32))
+                    d_other_list.append(d_bot[sel])
+                    order_list.append(base_ord_v[sel])
+
+                ok_b = (rv + 1 + j) < h
+                idx_b = np.where(ok_b, fv + w + jw, 0)
+                ok_b &= V_f[idx_b] & (np.abs(d_f[idx_b] - d_bot) <= np.float32(0.30))
                 if np.any(ok_b):
-                    flat_list.append(r_bs[ok_b] * w + cv[ok_b])
-                    ad_list.append(ad_v[ok_b])
-                    j_list.append(np.full(int(ok_b.sum()), j, dtype=np.int32))
-                    d_other_list.append(d_top[ok_b])
-                    order_list.append(base_ord_v[ok_b])
+                    sel = np.flatnonzero(ok_b)
+                    flat_list.append(idx_b[sel])
+                    ad_list.append(ad_v[sel])
+                    j_list.append(np.full(sel.size, j, dtype=np.int32))
+                    d_other_list.append(d_top[sel])
+                    order_list.append(base_ord_v[sel])
 
         if not flat_list:
             return 0, 0, np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
@@ -1133,24 +1224,23 @@ class D435iNoiseModel:
         u_other = d_other_all[sel]
         n_cand = int(u_flat.size)
 
-        cand_r = (u_flat // w).astype(np.int32)
-        cand_c = (u_flat % w).astype(np.int32)
-
         if self._use_opencv:
             e_full = self._field_fly.expand_full()
-            e_vals = e_full[cand_r, cand_c]
+            e_vals = e_full.ravel()[u_flat]
         else:
+            cand_r = (u_flat // w).astype(np.int32)
+            cand_c = (u_flat - cand_r * w).astype(np.int32)
             e_vals = self._field_fly.sample_sparse(cand_r, cand_c)
         hit_mask = e_vals > self._fly_thresh[u_j]
-        n_hits = int(hit_mask.sum())
+        hit_idx = np.flatnonzero(hit_mask)
+        n_hits = int(hit_idx.size)
         if n_hits == 0:
             return n_cand, 0, np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
 
-        hit_r = cand_r[hit_mask]
-        hit_c = cand_c[hit_mask]
-        d_self_h = d_clean[hit_r, hit_c]
-        d_other_h = u_other[hit_mask]
-        ad_h_sel = u_ad[hit_mask]
+        hit_flat = u_flat[hit_idx]
+        d_self_h = d_f[hit_flat]
+        d_other_h = u_other[hit_idx]
+        ad_h_sel = u_ad[hit_idx]
 
         rng_hit = self._rng_fly_hit
         u_mix = rng_hit.random(n_hits, dtype=np.float32)
@@ -1168,8 +1258,12 @@ class D435iNoiseModel:
                     -half_ad, np.minimum(half_ad, np.float32(self.cfg.flying_tail_scale_px) * t3)
                 )
 
-        d_work[hit_r, hit_c] = d_mix
-        return n_cand, n_hits, hit_r, hit_c
+        d_work.ravel()[hit_flat] = d_mix
+        if need_rc:
+            hit_r = (hit_flat // w).astype(np.int32)
+            hit_c = (hit_flat - hit_r * w).astype(np.int32)
+            return n_cand, n_hits, hit_r, hit_c
+        return n_cand, n_hits, np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
 
     def _compute_perturbed_t_bc(self, T_bc_nom: np.ndarray, t_capture_s: float) -> tuple[np.ndarray, float, float]:
         """E: 计算当前曝光时刻的俯仰/横滚角扰动与对应 T_BC（不动光心）。"""
@@ -1269,7 +1363,13 @@ class D435iNoiseModel:
             scale_factor = np.float32(1.0)
 
         # 2. 干净有效掩码 V、无 NaN/Inf 的安全副本 z_safe 与 AVX2 向量化视差 d
-        V = np.asarray(frame.valid_mask, dtype=np.bool_) & np.isfinite(z_in) & (z_in >= lo) & (z_in <= hi)
+        # 注：有限区间 (z_in >= lo) & (z_in <= hi) 按 IEEE-754 自动排除 NaN/+Inf/-Inf（与 isfinite 位级等价）
+        V = self._V
+        b1 = self._b_tmp1
+        np.greater_equal(z_in, lo, out=V)
+        np.less_equal(z_in, hi, out=b1)
+        np.logical_and(V, b1, out=V)
+        np.logical_and(V, np.asarray(frame.valid_mask, dtype=np.bool_), out=V)
         z_safe = self._z_safe
         z_safe.fill(np.float32(1.0))
         np.copyto(z_safe, z_in, where=V)
@@ -1383,23 +1483,33 @@ class D435iNoiseModel:
             rv, cv, dd_v_vals = self._detect_jumps_sparse(z_safe, d_clean, V, axis=0)
 
         # 6. B: 左目左界与单向双目遮挡
-        V_bc = V.copy()
+        V_bc = self._V_bc
+        np.copyto(V_bc, V)
+        b1 = self._b_tmp1
+        b2 = self._b_tmp2
         cnt_fov = 0
         cnt_occ = 0
         if self.cfg.enable_b:
             if self.cfg.b_left_fov_enabled:
-                b_fov = V_bc & (self._u_row < d_clean)
                 if return_diagnostics:
-                    cnt_fov = int(b_fov.sum())
-                    cause[b_fov] = CauseCode.LEFT_FOV_INVALID
-                V_bc &= ~b_fov
+                    np.less(self._u_row, d_clean, out=b1)
+                    np.logical_and(V_bc, b1, out=b1)
+                    cnt_fov = int(b1.sum())
+                    cause[b1] = CauseCode.LEFT_FOV_INVALID
+                    np.logical_not(b1, out=b1)
+                    np.logical_and(V_bc, b1, out=V_bc)
+                else:
+                    np.less(self._u_row, d_clean, out=b1)
+                    np.logical_not(b1, out=b1)
+                    np.logical_and(V_bc, b1, out=V_bc)
             if self.cfg.b_occlusion_enabled:
                 b_occ = self._compute_stereo_occlusion(d_clean, V, rh, ch, dd_h_vals, float(lo))
                 if return_diagnostics:
-                    occ_new = V_bc & b_occ
-                    cnt_occ = int(occ_new.sum())
-                    cause[occ_new] = CauseCode.STEREO_OCCLUSION
-                V_bc &= ~b_occ
+                    np.logical_and(V_bc, b_occ, out=b1)
+                    cnt_occ = int(b1.sum())
+                    cause[b1] = CauseCode.STEREO_OCCLUSION
+                np.logical_not(b_occ, out=b1)
+                np.logical_and(V_bc, b1, out=V_bc)
 
         # 7. C: 时空粘连连通块空洞
         cnt_hole = 0
@@ -1413,18 +1523,21 @@ class D435iNoiseModel:
             np.minimum(w_field, np.float32(1.0), out=w_field)
             w_field *= np.float32(0.55)
             w_field += np.float32(0.70)
-            w_field -= np.float32(0.70) * mu_full
+            mu_full *= np.float32(0.70)
+            w_field -= mu_full
             if self._M_map is not None:
                 w_field += self._M_map
             np.maximum(w_field, np.float32(0.0), out=w_field)
             np.minimum(w_field, np.float32(1.0), out=w_field)
             w_field *= np.float32(-self.cfg.hole_weak_beta)
             w_field += np.float32(self.cfg.hole_thresh_T)
-            c_hole = V_bc & (h_full > w_field)
+            np.greater(h_full, w_field, out=b1)
             if return_diagnostics:
-                cnt_hole = int(c_hole.sum())
-                cause[c_hole] = CauseCode.CONNECTED_HOLE
-            V_bc &= ~c_hole
+                np.logical_and(V_bc, b1, out=b1)
+                cnt_hole = int(b1.sum())
+                cause[b1] = CauseCode.CONNECTED_HOLE
+            np.logical_not(b1, out=b1)
+            np.logical_and(V_bc, b1, out=V_bc)
 
         # 8. D: 边缘重尾混合飞点（生成 d*，绝不补洞）
         d_work = self._d_work
@@ -1434,13 +1547,23 @@ class D435iNoiseModel:
         hit_r = hit_c = np.empty(0, dtype=np.int32)
         if self.cfg.enable_d:
             n_fly_cand, n_fly_hits, hit_r, hit_c = self._apply_flying_pixels(
-                d_clean, d_work, V_bc, rh, ch, dd_h_vals, rv, cv, dd_v_vals
+                d_clean,
+                d_work,
+                V_bc,
+                rh,
+                ch,
+                dd_h_vals,
+                rv,
+                cv,
+                dd_v_vals,
+                need_rc=(return_diagnostics or (not self.cfg.enable_a)),
             )
             if return_diagnostics and n_fly_hits > 0:
                 cause[hit_r, hit_c] = CauseCode.FLYING_PIXEL
 
         # 9. A + E 尺度与 1 mm 深度量化（全程原位 ufunc 避免中间分配）
-        z_out = self._z_out
+        z_ro = np.empty((h, w), dtype=np.float32)
+        m_ro = np.empty((h, w), dtype=np.bool_)
         if self.cfg.enable_a:
             if self.cfg.a_quant_sine_enabled and self.cfg.sine_bias_amp_px != 0.0:
                 tmp = self._tmp_full
@@ -1461,7 +1584,8 @@ class D435iNoiseModel:
                 xc = self._field_coarse.expand_full()
                 tmp = self._tmp_full
                 np.multiply(xf, np.float32(self.cfg.sigma_fine_px), out=tmp)
-                tmp += np.float32(self.cfg.sigma_coarse_px) * xc
+                xc *= np.float32(self.cfg.sigma_coarse_px)
+                tmp += xc
                 tmp *= g_full
                 d_work += tmp
                 if self.cfg.sigma_global_px != 0.0:
@@ -1474,50 +1598,60 @@ class D435iNoiseModel:
                 np.rint(d_work, out=d_work)
                 d_work *= q
 
-            V_pos = V_bc & np.isfinite(d_work) & (d_work > np.float32(0.0))
+            np.isfinite(d_work, out=b1)
+            np.greater(d_work, np.float32(0.0), out=b2)
+            np.logical_and(b1, b2, out=b1)
+            np.logical_and(V_bc, b1, out=m_ro)
             tmp = self._tmp_full
             np.maximum(d_work, np.float32(1e-3), out=tmp)
-            np.divide(scale_factor * self._F, tmp, out=z_out)
+            np.divide(scale_factor * self._F, tmp, out=z_ro)
 
             if self.cfg.a_quant_sine_enabled and self.cfg.depth_unit_m > 0.0:
                 unit = np.float32(self.cfg.depth_unit_m)
                 inv_unit = np.float32(1.0 / float(self.cfg.depth_unit_m))
-                z_out *= inv_unit
-                np.rint(z_out, out=z_out)
-                z_out *= unit
+                z_ro *= inv_unit
+                np.rint(z_ro, out=z_ro)
+                z_ro *= unit
 
-            V_out = V_pos & (z_out >= lo) & (z_out <= hi)
-            z_out[~V_out] = np.nan
+            np.greater_equal(z_ro, lo, out=b1)
+            np.less_equal(z_ro, hi, out=b2)
+            np.logical_and(b1, b2, out=b1)
+            np.logical_and(m_ro, b1, out=m_ro)
+            np.logical_not(m_ro, out=b2)
+            np.copyto(z_ro, np.float32(np.nan), where=b2)
         else:
-            z_out.fill(np.nan)
+            z_ro.fill(np.nan)
             if self.cfg.enable_d and n_fly_hits > 0:
                 np.multiply(z_safe, scale_factor, out=self._tmp_full)
-                np.copyto(z_out, self._tmp_full, where=V_bc)
+                np.copyto(z_ro, self._tmp_full, where=V_bc)
                 d_h = d_work[hit_r, hit_c]
                 ok_h = np.isfinite(d_h) & (d_h > np.float32(0.0))
                 z_h = np.full(n_fly_hits, np.nan, dtype=np.float32)
                 z_h[ok_h] = (scale_factor * self._F) / d_h[ok_h]
-                z_out[hit_r, hit_c] = z_h
+                z_ro[hit_r, hit_c] = z_h
             else:
                 np.multiply(z_safe, scale_factor, out=self._tmp_full)
-                np.copyto(z_out, self._tmp_full, where=V_bc)
-            V_out = V_bc & np.isfinite(z_out) & (z_out >= lo) & (z_out <= hi)
-            z_out[~V_out] = np.nan
+                np.copyto(z_ro, self._tmp_full, where=V_bc)
+            np.greater_equal(z_ro, lo, out=b1)
+            np.less_equal(z_ro, hi, out=b2)
+            np.logical_and(b1, b2, out=b1)
+            np.logical_and(V_bc, b1, out=m_ro)
+            np.logical_not(m_ro, out=b2)
+            np.copyto(z_ro, np.float32(np.nan), where=b2)
 
         fly_oob_rate = 0.0
         if return_diagnostics:
-            range_inv = V_bc & (~V_out)
-            cnt_range_inv = int(range_inv.sum())
-            cause[range_inv] = CauseCode.RANGE_OR_QUANT_INVALID
+            np.logical_not(m_ro, out=b1)
+            np.logical_and(V_bc, b1, out=b1)
+            cnt_range_inv = int(b1.sum())
+            cause[b1] = CauseCode.RANGE_OR_QUANT_INVALID
             if n_fly_hits > 0:
-                fly_oob = int((~V_out[hit_r, hit_c]).sum())
+                fly_oob = int((~m_ro[hit_r, hit_c]).sum())
                 fly_oob_rate = fly_oob / float(n_fly_hits)
         else:
             cnt_range_inv = 0
 
-        z_ro = z_out.copy()
         z_ro.flags.writeable = False
-        m_ro = V_out.copy()
         m_ro.flags.writeable = False
         out_frame = replace(
             frame,
@@ -1530,7 +1664,7 @@ class D435iNoiseModel:
         if not return_diagnostics:
             return out_frame, None
 
-        valid_out_cnt = int(V_out.sum())
+        valid_out_cnt = int(m_ro.sum())
         denom_v = float(max(1, valid_in_cnt))
         diag = D435iDiagnostics(
             episode_id=self._episode_id,

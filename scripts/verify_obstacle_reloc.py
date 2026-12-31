@@ -235,7 +235,8 @@ def _run_single_obstacle_reloc_and_traverse(
             ost_raw = odom.update(ProprioPacket.from_sensor_packet(pkt))
         assert pkt is not None and ost_raw is not None
         rec0 = truth.record_from_runner(runner)
-        init_T = Pose2D(float(rec0.pos_world_m[0]), float(rec0.pos_world_m[1]), float(rec0.rpy_rad[2]))
+        # Strictly initialize relocalizer from declared nominal spawn prior (zero TruthLogger/GT input!)
+        init_T = Pose2D(float(sx), float(sy), float(syaw))
         reloc.reset(init_T)
 
         # Inject IMU/Odom drift now
@@ -391,10 +392,11 @@ def _run_negative_redline_checks() -> list[dict[str, Any]]:
             vx: float = 0.0,
             wz: float = 0.0,
             tilt_deg: float = 0.0,
+            sim_time_s: float = 1.0,
         ) -> LegOdomState:
             q = np.array([math.cos(0.5 * math.radians(tilt_deg)), math.sin(0.5 * math.radians(tilt_deg)), 0.0, 0.0], dtype=np.float64)
             return LegOdomState(
-                sim_time_s=1.0,
+                sim_time_s=float(sim_time_s),
                 initialized=True,
                 health=health,
                 pos_odom=np.zeros(3, dtype=np.float64),
@@ -417,7 +419,7 @@ def _run_negative_redline_checks() -> list[dict[str, Any]]:
         r = reloc.observe_locked_feature(
             sim_time_s=1.0, feature_odom=Pose2D(1.0, 0.1, 0.05),
             prior_map=Pose2D(-0.50, 2.00, math.pi),
-            odom_state=_mk_odom(health=LegOdomHealth.DEGRADED),
+            odom_state=_mk_odom(health=LegOdomHealth.DEGRADED, sim_time_s=1.0),
             dof_mode=RelocDofMode.FULL_3DOF, landmark_id=1, source_name="neg_degraded",
         )
         results.append({"case": "unhealthy_degraded_odom", "status": r.status.name, "passed": (not r.applied and r.status == RelocStatus.REJECTED_ODOM_UNHEALTHY)})
@@ -427,7 +429,7 @@ def _run_negative_redline_checks() -> list[dict[str, Any]]:
         r = reloc.observe_locked_feature(
             sim_time_s=1.1, feature_odom=Pose2D(1.0, 0.1, 0.05),
             prior_map=Pose2D(-0.50, 2.00, math.pi),
-            odom_state=_mk_odom(vx=0.45),
+            odom_state=_mk_odom(vx=0.45, sim_time_s=1.1),
             dof_mode=RelocDofMode.FULL_3DOF, landmark_id=1, source_name="neg_high_speed",
         )
         results.append({"case": "high_speed_motion", "status": r.status.name, "passed": (not r.applied and r.status == RelocStatus.REJECTED_HIGH_SPEED)})
@@ -437,7 +439,7 @@ def _run_negative_redline_checks() -> list[dict[str, Any]]:
         r = reloc.observe_locked_feature(
             sim_time_s=1.2, feature_odom=Pose2D(1.0, 0.1, 0.05),
             prior_map=Pose2D(-0.50, 2.00, math.pi),
-            odom_state=_mk_odom(tilt_deg=20.0),
+            odom_state=_mk_odom(tilt_deg=20.0, sim_time_s=1.2),
             dof_mode=RelocDofMode.FULL_3DOF, landmark_id=1, source_name="neg_high_tilt",
         )
         results.append({"case": "high_body_tilt", "status": r.status.name, "passed": (not r.applied and r.status == RelocStatus.REJECTED_HIGH_TILT)})
@@ -447,7 +449,7 @@ def _run_negative_redline_checks() -> list[dict[str, Any]]:
         r = reloc.observe_locked_feature(
             sim_time_s=1.3, feature_odom=Pose2D(2.5, 0.0, 0.0),
             prior_map=Pose2D(-0.50, 2.00, math.pi),
-            odom_state=_mk_odom(),
+            odom_state=_mk_odom(sim_time_s=1.3),
             dof_mode=RelocDofMode.FULL_3DOF, landmark_id=1, source_name="neg_wrong_sector",
         )
         results.append({"case": "wrong_sector_out_of_bounds", "status": r.status.name, "passed": (not r.applied and r.status in (RelocStatus.REJECTED_PRIOR_SECTOR, RelocStatus.REJECTED_INNOVATION_LIMIT))})
@@ -457,7 +459,7 @@ def _run_negative_redline_checks() -> list[dict[str, Any]]:
         r = reloc.observe_locked_feature(
             sim_time_s=1.4, feature_odom=Pose2D(1.08, 0.0, math.radians(35.0)),
             prior_map=Pose2D(-0.50, 2.00, math.pi),
-            odom_state=_mk_odom(),
+            odom_state=_mk_odom(sim_time_s=1.4),
             dof_mode=RelocDofMode.FULL_3DOF, landmark_id=1, source_name="neg_excessive_yaw",
         )
         results.append({"case": "excessive_yaw_jump_35deg", "status": r.status.name, "passed": (not r.applied and r.status in (RelocStatus.REJECTED_PRIOR_SECTOR, RelocStatus.REJECTED_INNOVATION_LIMIT))})

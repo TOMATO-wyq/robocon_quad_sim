@@ -241,6 +241,8 @@ class RampStairsDetection:
     has_ground_plane: bool
     ground_z_bg: float
     confidence: float
+    left_edge_visible: bool = False
+    right_edge_visible: bool = False
     _raw_c: _QncRampStairsDetection | None = field(default=None, repr=False, compare=False)
 
 
@@ -554,6 +556,8 @@ class CppRampStairsDetector:
             has_ground_plane=bool(out.has_ground_plane),
             ground_z_bg=float(out.ground_z_bg),
             confidence=float(out.confidence),
+            left_edge_visible=bool(out.left_edge_visible),
+            right_edge_visible=bool(out.right_edge_visible),
             _raw_c=out,
         )
 

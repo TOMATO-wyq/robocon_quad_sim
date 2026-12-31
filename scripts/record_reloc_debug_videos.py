@@ -375,8 +375,8 @@ def record_narrow_bridge(runner: MuJoCoSim2SimRunner, adapter: SimSensorAdapter,
         for i in range(16):
             pkt = adapter.step(VelocityCmd(), capture_camera_override=(i == 15))
             ost_raw = odom.update(ProprioPacket.from_sensor_packet(pkt))
-        rec0 = truth.record_from_runner(runner)
-        init_T = Pose2D(float(rec0.pos_world_m[0]), float(rec0.pos_world_m[1]), float(rec0.rpy_rad[2]))
+        # Strictly initialize relocalizer from declared nominal spawn prior (zero TruthLogger/GT input!)
+        init_T = Pose2D(0.58, 2.00, math.pi)
         reloc.reset(init_T)
         comp.add_event("t=0.3s Settled at bridge entrance (0.58, 2.00, 180deg)")
 
@@ -495,8 +495,8 @@ def record_stairs(runner: MuJoCoSim2SimRunner, adapter: SimSensorAdapter, out_pa
         for i in range(16):
             pkt = adapter.step(VelocityCmd(), capture_camera_override=(i == 15))
             ost_raw = odom.update(ProprioPacket.from_sensor_packet(pkt))
-        rec0 = truth.record_from_runner(runner)
-        init_T = Pose2D(float(rec0.pos_world_m[0]), float(rec0.pos_world_m[1]), float(rec0.rpy_rad[2]))
+        # Strictly initialize relocalizer from declared nominal spawn prior (zero TruthLogger/GT input!)
+        init_T = Pose2D(-3.45, -2.00, math.pi)
         reloc.reset(init_T)
         comp.add_event("t=0.3s Settled before stairs (-3.45, -2.00, 180deg)")
 

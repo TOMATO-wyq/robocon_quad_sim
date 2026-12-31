@@ -86,7 +86,7 @@ def test_stage6_abi_v10_sizes_and_non_default_yaml_passthrough() -> None:
 
     lib = get_core_lib()
     verify_core_abi(lib)
-    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 10
+    assert int(lib.quad_nav_abi_version()) == EXPECTED_ABI_VERSION == 11
     assert int(lib.quad_nav_pole_slalom_fsm_config_size()) == ctypes.sizeof(_QncPoleSlalomFsmConfig)
     assert int(lib.quad_nav_pole_slalom_fsm_output_size()) == ctypes.sizeof(_QncPoleSlalomFsmOutput)
     assert int(lib.quad_nav_action_request_size()) == ctypes.sizeof(_QncActionRequest)

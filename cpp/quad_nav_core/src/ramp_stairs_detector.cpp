@@ -18,6 +18,8 @@ struct SamplePt {
     double y;
     double h;
     double nz;
+    int32_t u;
+    int32_t v;
     bool has_n;
     bool is_holdout;
 };
@@ -455,7 +457,7 @@ Status RampStairsDetector::detect_from_grid(
                 : 0.0;
             const bool holdout = (((u / 2) + (v / 2)) % 2 == 1);
             if (h > 0.03) {
-                asc_pts.push_back(SamplePt{x, y, h, nz, has_n, holdout});
+                asc_pts.push_back(SamplePt{x, y, h, nz, u, v, has_n, holdout});
             } else if (h < -0.04 && h > desc_h_floor_cut) {
                 if (has_lower_floor && lower_floor_plane.valid) {
                     const double d_above_floor =
@@ -467,7 +469,7 @@ Status RampStairsDetector::detect_from_grid(
                         continue;
                     }
                 }
-                desc_pts.push_back(SamplePt{x, y, h, nz, has_n, holdout});
+                desc_pts.push_back(SamplePt{x, y, h, nz, u, v, has_n, holdout});
             }
         }
     }
@@ -851,6 +853,166 @@ Status RampStairsDetector::detect_from_grid(
     out.visible_length_m = visible_len;
     out.slope_deg = slope_deg;
     out.axis_yaw_bg = ramp_axis_yaw;
+
+    // Independent left (+t / t_p98) and right (-t / t_p02) physical boundary visibility check.
+    // Uses per-row outermost obstacle pixels (not just global t_p98/t_p02) so perspective-tapered
+    // near-corner clipping or foreground occlusion cannot hide behind unclipped far rows.
+    {
+        struct RowExt {
+            int32_t min_u = 1000000;
+            int32_t max_u = -1;
+            const SamplePt* min_p = nullptr;
+            const SamplePt* max_p = nullptr;
+            int32_t count = 0;
+        };
+        std::vector<RowExt> row_ext(static_cast<std::size_t>(H));
+        auto accum_rows = [&](const std::vector<SamplePt>& vec) {
+            for (const auto& p : vec) {
+                if (p.v < 0 || p.v >= H || p.u < 0 || p.u >= W) continue;
+                auto& re = row_ext[static_cast<std::size_t>(p.v)];
+                ++re.count;
+                if (p.u < re.min_u) {
+                    re.min_u = p.u;
+                    re.min_p = &p;
+                }
+                if (p.u > re.max_u) {
+                    re.max_u = p.u;
+                    re.max_p = &p;
+                }
+            }
+        };
+        accum_rows(obj_train);
+        accum_rows(obj_holdout);
+
+        // Determine whether smaller u corresponds to +t (left) or -t (right)
+        double t_min_u_sum = 0.0;
+        double t_max_u_sum = 0.0;
+        int32_t valid_rows = 0;
+        std::vector<const SamplePt*> min_u_pts;
+        std::vector<const SamplePt*> max_u_pts;
+        min_u_pts.reserve(static_cast<std::size_t>(H));
+        max_u_pts.reserve(static_cast<std::size_t>(H));
+        for (int32_t v = 0; v < H; ++v) {
+            const auto& re = row_ext[static_cast<std::size_t>(v)];
+            if (re.count < 3 || re.min_p == nullptr || re.max_p == nullptr) continue;
+            t_min_u_sum += re.min_p->x * lat_dir2.x() + re.min_p->y * lat_dir2.y();
+            t_max_u_sum += re.max_p->x * lat_dir2.x() + re.max_p->y * lat_dir2.y();
+            min_u_pts.push_back(re.min_p);
+            max_u_pts.push_back(re.max_p);
+            ++valid_rows;
+        }
+        const bool min_u_is_left = (valid_rows == 0) ? true : (t_min_u_sum >= t_max_u_sum);
+        const auto& left_edge_pts = min_u_is_left ? min_u_pts : max_u_pts;
+        const auto& right_edge_pts = min_u_is_left ? max_u_pts : min_u_pts;
+        const int32_t du_out_left = min_u_is_left ? -1 : 1;
+        const int32_t du_out_right = -du_out_left;
+
+        // 3D outer corridor valid-pixel support outside [t_p02, t_p98]
+        int32_t left_corridor_pts = 0;
+        int32_t right_corridor_pts = 0;
+        const double s_corr_lo = s_min - 0.10;
+        const double s_corr_hi = descending ? (s_max + 1.35) : (s_max + 0.50);
+        for (int32_t v = 0; v < H; v += 2) {
+            const std::size_t row_off = static_cast<std::size_t>(v) * static_cast<std::size_t>(W);
+            for (int32_t u = 0; u < W; u += 2) {
+                const std::size_t idx = row_off + static_cast<std::size_t>(u);
+                if (grid.valid[idx] == 0U) continue;
+                const double gx = static_cast<double>(grid.px[idx]);
+                const double gy = static_cast<double>(grid.py[idx]);
+                const double gs = gx * axis_dir.x() + gy * axis_dir.y();
+                if (gs < s_corr_lo || gs > s_corr_hi) continue;
+                const double gt = gx * lat_dir2.x() + gy * lat_dir2.y();
+                if (gt >= t_p98 + 0.03 && gt <= t_p98 + 0.38) {
+                    ++left_corridor_pts;
+                } else if (gt <= t_p02 - 0.03 && gt >= t_p02 - 0.38) {
+                    ++right_corridor_pts;
+                }
+            }
+        }
+
+        auto check_side_visible = [&](const std::vector<const SamplePt*>& edge_pts,
+                                      int32_t du_out,
+                                      bool is_left_side,
+                                      int32_t corridor_pts) -> bool {
+            if (edge_pts.size() < 8 || corridor_pts < 20) {
+                return false;
+            }
+            const std::size_t n_rows = edge_pts.size();
+            const double t_ext = is_left_side ? t_p98 : t_p02;
+            int32_t tp_rows = 0;
+            int32_t tp_open = 0;
+            int32_t border_rows = 0;
+            std::vector<bool> interior_open_flags;
+            interior_open_flags.reserve(n_rows);
+
+            for (std::size_t idx_r = 0; idx_r < n_rows; ++idx_r) {
+                const SamplePt* p = edge_pts[idx_r];
+                const bool at_border = (du_out < 0) ? (p->u < 10) : (p->u > W - 11);
+                if (at_border) {
+                    ++border_rows;
+                }
+                const double ps = p->x * axis_dir.x() + p->y * axis_dir.y();
+                const double pt = p->x * lat_dir2.x() + p->y * lat_dir2.y();
+                const bool near_tp = is_left_side ? (pt >= t_ext - 0.06) : (pt <= t_ext + 0.06);
+                const std::size_t row_off = static_cast<std::size_t>(p->v) * static_cast<std::size_t>(W);
+                bool row_open = false;
+                if (!at_border) {
+                    // Probe 4..32 px outward along the same scanline (skips 3..10 px D435i stereo shadow)
+                    for (int32_t step = 4; step <= 32; step += 2) {
+                        const int32_t nu = p->u + du_out * step;
+                        if (nu < 0 || nu >= W) {
+                            break;
+                        }
+                        const std::size_t nidx = row_off + static_cast<std::size_t>(nu);
+                        if (grid.valid[nidx] == 0U) {
+                            continue;
+                        }
+                        const double nx = static_cast<double>(grid.px[nidx]);
+                        const double ny = static_cast<double>(grid.py[nidx]);
+                        const double nt = nx * lat_dir2.x() + ny * lat_dir2.y();
+                        const double ns = nx * axis_dir.x() + ny * axis_dir.y();
+                        const bool outside_row_edge = is_left_side ? (nt > pt + 0.025) : (nt < pt - 0.025);
+                        if (outside_row_edge && ns >= ps - 0.18 && ns <= s_max + 3.0) {
+                            row_open = true;
+                            break;
+                        }
+                    }
+                    interior_open_flags.push_back(row_open);
+                }
+                if (near_tp) {
+                    ++tp_rows;
+                    if (row_open) {
+                        ++tp_open;
+                    }
+                }
+            }
+
+            if (tp_rows < 8 || interior_open_flags.size() < 8) {
+                return false;
+            }
+            const double border_frac = static_cast<double>(border_rows) / static_cast<double>(n_rows);
+            if (border_frac > 0.55) {
+                return false;
+            }
+            int32_t int_open_near = 0;
+            const std::size_t n_int = interior_open_flags.size();
+            const std::size_t near_start = n_int / 2;
+            for (std::size_t k = near_start; k < n_int; ++k) {
+                if (interior_open_flags[k]) {
+                    ++int_open_near;
+                }
+            }
+            const double near_int_frac = static_cast<double>(int_open_near)
+                / static_cast<double>(std::max<std::size_t>(1, n_int - near_start));
+            // Upper obstacle rows (h ~ 0.30-0.36m) can look past the obstacle into >max_depth open arena;
+            // the near/lower half of interior rows always looks down onto the floor (<3m) AND is clipped first
+            // by perspective FOV/column cuts or foreground occluders.
+            return (tp_open >= 6) && (near_int_frac >= 0.70);
+        };
+
+        out.left_edge_visible = check_side_visible(left_edge_pts, du_out_left, true, left_corridor_pts);
+        out.right_edge_visible = check_side_visible(right_edge_pts, du_out_right, false, right_corridor_pts);
+    }
 
     // Entrance point in B_g: intersect fitted ramp plane with h = 0 for BOTH ascending AND descending ramps!
     // (Eliminates the +8.2 cm systematic entrance bias on descending ramps where top crest is near blind zone!)

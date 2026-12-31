@@ -78,6 +78,10 @@ struct RampStairsDetectionResult {
     bool has_ground_plane = false;
     double ground_z_bg = -0.303;
     double confidence = 0.0;
+    // Independent physical visibility of left (+t) and right (-t) lateral edges
+    // (false if clipped by FOV border, masked/NaN, or occluded by foreground object)
+    bool left_edge_visible = false;
+    bool right_edge_visible = false;
 };
 
 Status validate_ramp_stairs_detector_config(const RampStairsDetectorConfig& cfg) noexcept;

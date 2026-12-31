@@ -27,7 +27,7 @@ from .types import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LIB_PATH = REPO_ROOT / "cpp" / "quad_nav_core" / "build" / "libquad_nav_core_c.so"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_cpp_core.sh"
-EXPECTED_ABI_VERSION = 10
+EXPECTED_ABI_VERSION = 11
 
 
 class _QncPointCloudConfig(ctypes.Structure):
@@ -730,6 +730,8 @@ class _QncRampStairsDetection(ctypes.Structure):
         ("has_ground_plane", ctypes.c_int32),
         ("ground_z_bg", ctypes.c_double),
         ("confidence", ctypes.c_double),
+        ("left_edge_visible", ctypes.c_int32),
+        ("right_edge_visible", ctypes.c_int32),
     ]
 
 
