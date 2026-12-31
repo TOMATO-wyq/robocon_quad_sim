@@ -14,14 +14,19 @@ import yaml
 from quad_nav import (
     ArenaObstacleRelocalizer,
     BridgeDetectorConfig,
+    BridgeFsmConfig,
     CppBridgeDetector,
     CppExtObstacleDetector,
     CppLegOdomEstimator,
+    CppMissionManager,
     CppPoleSlalomDetector,
     CppRampStairsDetector,
     EvidenceStatus,
     LegOdomHealth,
     LegOdomState,
+    MissionStageSpec,
+    MissionState,
+    NarrowBridgeSkill,
     ObstacleType,
     Pose2D,
     ProprioPacket,
@@ -29,8 +34,9 @@ from quad_nav import (
     RelocStatus,
     VelocityCmd,
 )
-from quad_nav.adapters import SimSensorAdapter
+from quad_nav.adapters import D435iNoiseConfig, SimSensorAdapter, make_sensor_adapter
 from quad_nav.eval import TruthLogger, is_robot_fallen
+from quad_nav.eval.mission_metrics import arena_exit_reached
 from quad_nav.reloc import odom_state_to_pose2d, wrap_angle
 from quad_sim.runner import MuJoCoSim2SimRunner
 from quad_sim.vision import CameraConfig
@@ -41,6 +47,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 POLICY_ONNX = REPO_ROOT / "inputs" / "policy.onnx"
 CAMERA_YAML = REPO_ROOT / "configs" / "camera_d435i.yaml"
 BRIDGE_DET_YAML = REPO_ROOT / "configs" / "bridge_detector.yaml"
+BRIDGE_FSM_YAML = REPO_ROOT / "configs" / "bridge_fsm.yaml"
+TRACKER_YAML = REPO_ROOT / "configs" / "nav_tracker.yaml"
 
 
 def _yaw_quat(yaw: float) -> tuple[float, float, float, float]:
@@ -63,15 +71,22 @@ def _quat_mul(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
 
 
 def _inject_drift(ost: LegOdomState, dx: float, dy: float, dyaw_deg: float) -> LegOdomState:
-    pos = ost.pos_odom.copy()
-    pos[0] += dx
-    pos[1] += dy
-    pos.setflags(write=False)
     dyaw = math.radians(dyaw_deg)
+    c, s = math.cos(dyaw), math.sin(dyaw)
+    pos = ost.pos_odom.copy()
+    px, py = float(pos[0]), float(pos[1])
+    pos[0] = c * px - s * py + dx
+    pos[1] = s * px + c * py + dy
+    pos.setflags(write=False)
+    vel_o = ost.vel_odom.copy()
+    vx_o, vy_o = float(vel_o[0]), float(vel_o[1])
+    vel_o[0] = c * vx_o - s * vy_o
+    vel_o[1] = s * vx_o + c * vy_o
+    vel_o.setflags(write=False)
     qz = np.array([math.cos(0.5 * dyaw), 0.0, 0.0, math.sin(0.5 * dyaw)], dtype=np.float64)
     q = _quat_mul(qz, ost.quat_odom_body_wxyz)
     q.setflags(write=False)
-    return replace(ost, pos_odom=pos, quat_odom_body_wxyz=q)
+    return replace(ost, pos_odom=pos, vel_odom=vel_o, quat_odom_body_wxyz=q)
 
 
 def _mk_odom(
@@ -335,3 +350,147 @@ def test_workbench_reloc_and_seg9_ramp_done_standstill(tmp_path: Path, monkeypat
             assert not any("FALLEN" in e for e in st.get("abnormal_contacts", []))
     finally:
         eng2.close()
+
+
+@pytest.mark.skipif(not POLICY_ONNX.is_file(), reason="inputs/policy.onnx not available")
+def test_combined_large_drift_and_d435i_nominal_noise_bridge_and_stairs() -> None:
+    """
+    Combined stress regression: simultaneous large IMU/Odom drift (+15 cm, -10 cm, +12 deg)
+    AND real nonlinear d435i_nominal depth noise on BOTH narrow_bridge and stairs.
+    Verifies:
+      1) Visual scan snaps map->odom back to ground truth (< 4.0 cm / < 2.0 deg);
+      2) Full closed-loop traversal under persistent drift + d435i_nominal noise completes
+         with 0 falls and verified physical exit clearance.
+    """
+    runner = MuJoCoSim2SimRunner(
+        onnx_path=POLICY_ONNX,
+        scene="robocon2027",
+        camera_cfg=CameraConfig.from_yaml(CAMERA_YAML),
+        enable_camera=True,
+    )
+    bdet = CppBridgeDetector(BridgeDetectorConfig.from_yaml(BRIDGE_DET_YAML))
+    rsdet = CppRampStairsDetector()
+    odom = CppLegOdomEstimator()
+    reloc = ArenaObstacleRelocalizer()
+    truth = TruthLogger(purpose="evaluation_only")
+
+    dx_drift, dy_drift, dyaw_drift_deg = 0.15, -0.10, 12.0
+    scenarios = [
+        ("narrow_bridge", 1, (0.58, 2.00, 0.306, 180.0)),
+        ("stairs", 3, (-3.00, -2.00, 0.306, 180.0)),
+    ]
+
+    try:
+        for name, sc_id, (sx, sy, sz, syaw_deg) in scenarios:
+            syaw = math.radians(syaw_deg)
+            ncfg = D435iNoiseConfig.from_preset(
+                "d435i_nominal", seed=202707, scenario_id=sc_id, trial_id=0, backend="opencv"
+            )
+            adapter = make_sensor_adapter(runner, ncfg, include_rgb_for_vis=False)
+            try:
+                odom.reset()
+                bdet.reset()
+                rsdet.reset()
+                adapter.reset(spawn_pos=(sx, sy, sz), spawn_quat_wxyz=_yaw_quat(syaw), clear_command=True)
+                ost_raw = None
+                for i in range(16):
+                    pkt = adapter.step(VelocityCmd(), capture_camera_override=(i == 15))
+                    ost_raw = odom.update(ProprioPacket.from_sensor_packet(pkt))
+                assert ost_raw is not None
+                rec0 = truth.record_from_runner(runner)
+                init_T = Pose2D(float(rec0.pos_world_m[0]), float(rec0.pos_world_m[1]), float(rec0.rpy_rad[2]))
+                reloc.reset(init_T)
+
+                # Confirm large pre-reloc drift (~18 cm, 12 deg)
+                pre_pose = init_T.compose(odom_state_to_pose2d(_inject_drift(ost_raw, dx_drift, dy_drift, dyaw_drift_deg)))
+                assert math.hypot(pre_pose.x - float(rec0.pos_world_m[0]), pre_pose.y - float(rec0.pos_world_m[1])) > 0.14
+                assert math.degrees(abs(wrap_angle(pre_pose.yaw - float(rec0.rpy_rad[2])))) > 10.0
+
+                # 1) Stopped visual scan under simultaneous large drift + d435i_nominal noise
+                applied_res = None
+                for _ in range(55):
+                    pkt = adapter.step(VelocityCmd())
+                    ost = _inject_drift(odom.update(ProprioPacket.from_sensor_packet(pkt)), dx_drift, dy_drift, dyaw_drift_deg)
+                    rec = truth.record_from_runner(runner)
+                    if pkt.depth_frame is None:
+                        continue
+                    if name == "narrow_bridge":
+                        r = reloc.observe_bridge(bdet.detect(pkt.depth_frame, pkt.imu), ost)
+                    else:
+                        r = reloc.observe_ramp_stairs(rsdet.detect(pkt.depth_frame, pkt.imu), ost)
+                    if r is not None and r.applied:
+                        applied_res = (r, rec)
+                        break
+
+                assert applied_res is not None, f"Combined drift+noise reloc failed to fire on {name}"
+                res, rec = applied_res
+                gx, gy, gyaw = float(rec.pos_world_m[0]), float(rec.pos_world_m[1]), float(rec.rpy_rad[2])
+                yaw_err_deg = math.degrees(abs(wrap_angle(res.map_body.yaw - gyaw)))
+                ux, uy = math.cos(syaw), math.sin(syaw)
+                lon_err_cm = abs((res.map_body.x - gx) * ux + (res.map_body.y - gy) * uy) * 100.0
+                pos_err_cm = math.hypot(res.map_body.x - gx, res.map_body.y - gy) * 100.0
+                assert yaw_err_deg < 2.0, f"{name} combined yaw_err={yaw_err_deg:.2f}deg >= 2.0deg"
+                assert lon_err_cm < 4.0, f"{name} combined lon_err={lon_err_cm:.2f}cm >= 4.0cm"
+                if res.dof_mode == RelocDofMode.FULL_3DOF:
+                    assert pos_err_cm < 4.0, f"{name} combined 3-DOF pos_err={pos_err_cm:.2f}cm >= 4.0cm"
+
+                # 2) Full closed-loop traverse under persistent drift + continuous d435i_nominal noise
+                fell = False
+                traversed = False
+                if name == "narrow_bridge":
+                    skill = NarrowBridgeSkill(
+                        detector_cfg=BridgeDetectorConfig.from_yaml(BRIDGE_DET_YAML),
+                        fsm_cfg=BridgeFsmConfig.from_yaml(BRIDGE_FSM_YAML, tracker_yaml_path=TRACKER_YAML),
+                    )
+                    try:
+                        cmd = VelocityCmd()
+                        for _ in range(1350):
+                            pkt = adapter.step(cmd)
+                            ost = _inject_drift(odom.update(ProprioPacket.from_sensor_packet(pkt)), dx_drift, dy_drift, dyaw_drift_deg)
+                            rec = truth.record_from_runner(runner)
+                            if is_robot_fallen(rec.pos_world_m, rec.rpy_rad):
+                                fell = True
+                                break
+                            out = skill.step(pkt, ost)
+                            cmd = out.fsm_out.cmd
+                            if out.fsm_out.skill_completed:
+                                traversed = True
+                                break
+                            if out.fsm_out.state.name in ("HOLD", "FAILED"):
+                                break
+                    finally:
+                        skill.close()
+                else:
+                    mgr = CppMissionManager(
+                        [MissionStageSpec(ObstacleType.STAIRS, 0.64, 0.80, expect_descending=False, timeout_s=30.0)]
+                    )
+                    try:
+                        cmd = VelocityCmd()
+                        for _ in range(1200):
+                            pkt = adapter.step(cmd)
+                            ost = _inject_drift(odom.update(ProprioPacket.from_sensor_packet(pkt)), dx_drift, dy_drift, dyaw_drift_deg)
+                            rec = truth.record_from_runner(runner)
+                            if is_robot_fallen(rec.pos_world_m, rec.rpy_rad):
+                                fell = True
+                                break
+                            mout = mgr.step(pkt, ost)
+                            cmd = mout.cmd
+                            if mout.mission_state == MissionState.MISSION_COMPLETE:
+                                traversed = True
+                                break
+                            if mout.mission_state in (MissionState.SAFETY_HOLD, MissionState.FAILED):
+                                break
+                    finally:
+                        mgr.close()
+
+                assert not fell, f"{name} fell during combined drift+noise traverse!"
+                assert traversed, f"{name} failed to complete combined drift+noise traverse!"
+                assert arena_exit_reached(name, rec.pos_world_m), f"{name} did not physically clear exit: {rec.pos_world_m}"
+            finally:
+                adapter.close()
+    finally:
+        bdet.close()
+        rsdet.close()
+        reloc.close()
+        odom.close()
+        runner.close()
