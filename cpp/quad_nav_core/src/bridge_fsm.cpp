@@ -256,7 +256,9 @@ Status observe_bridge_deck_ahead(
     std::vector<LocalPt> pts;
     pts.reserve(static_cast<std::size_t>((w / kStride) * (h / kStride) / 3 + 64));
     std::vector<double> deck_z_samples;
+    std::vector<std::pair<double, double>> deck_sz_samples;
     deck_z_samples.reserve(1024);
+    deck_sz_samples.reserve(1024);
 
     int64_t sampled_total = 0;
     int64_t valid_total = 0;
@@ -300,8 +302,9 @@ Status observe_bridge_deck_ahead(
 
             // Collect candidate deck height samples in inner corridor directly ahead of robot feet
             if (s_loc >= 0.62 && s_loc <= 1.65 && std::abs(t_loc) <= half_w_exp * 0.72 &&
-                p_bg.z() >= -0.355 && p_bg.z() <= -0.235) {
+                p_bg.z() >= -0.370 && p_bg.z() <= -0.220) {
                 deck_z_samples.push_back(p_bg.z());
+                deck_sz_samples.emplace_back(s_loc, p_bg.z());
             }
         }
     }
@@ -320,6 +323,40 @@ Status observe_bridge_deck_ahead(
     }
 
     const double z_deck = compute_median(deck_z_samples);
+    // Fit clamped linear deck height trend z_deck(s) = z0 + kz * s (|kz| <= tan(2.5 deg) = 0.044)
+    // to absorb +/-1.5 deg camera extrinsic pitch bias without faking a mid-bridge exit drop-off!
+    double z_deck_0 = z_deck;
+    double z_deck_slope = 0.0;
+    {
+        double sum_s = 0.0, sum_z = 0.0;
+        int32_t cnt_in = 0;
+        for (const auto& sz : deck_sz_samples) {
+            if (std::abs(sz.second - z_deck) <= 0.040) {
+                sum_s += sz.first;
+                sum_z += sz.second;
+                ++cnt_in;
+            }
+        }
+        if (cnt_in >= 25) {
+            const double ms = sum_s / static_cast<double>(cnt_in);
+            const double mz = sum_z / static_cast<double>(cnt_in);
+            double num = 0.0, den = 0.0;
+            for (const auto& sz : deck_sz_samples) {
+                if (std::abs(sz.second - z_deck) <= 0.040) {
+                    const double ds = sz.first - ms;
+                    num += ds * (sz.second - mz);
+                    den += ds * ds;
+                }
+            }
+            if (den > 0.05) {
+                z_deck_slope = std::clamp(num / den, -0.044, 0.044);
+                z_deck_0 = mz - z_deck_slope * ms;
+            }
+        }
+    }
+    auto eval_z_deck = [&](double s_val) noexcept -> double {
+        return z_deck_0 + z_deck_slope * s_val;
+    };
     const double drop_thresh_m = std::max(0.045, 0.50 * expected_height_m);
 
     // Slice longitudinal axis into 4 cm bins to extract left/right deck edges & verify side drop-off
@@ -331,6 +368,8 @@ Status observe_bridge_deck_ahead(
         double t_max = -std::numeric_limits<double>::infinity();
         int32_t left_low = 0;
         int32_t right_low = 0;
+        int32_t left_near_low = 0;
+        int32_t right_near_low = 0;
         int32_t left_high = 0;
         int32_t right_high = 0;
     };
@@ -342,15 +381,16 @@ Status observe_bridge_deck_ahead(
             continue;
         }
         auto& b = bins[static_cast<std::size_t>(bi)];
-        const double dz = p.z - z_deck;
-        if (std::abs(dz) <= 0.028 && std::abs(p.t) <= half_w_exp + 0.14) {
+        const double dz = p.z - eval_z_deck(p.s);
+        if (std::abs(dz) <= 0.032 && std::abs(p.t) <= half_w_exp + 0.14) {
             ++b.deck_cnt;
             b.t_min = std::min(b.t_min, p.t);
             b.t_max = std::max(b.t_max, p.t);
         }
     }
 
-    // Second pass: verify both left and right drop-offs outside fitted slice edges
+    // Second pass: verify both left and right drop-offs (including immediate 2.5..11 cm band to
+    // distinguish genuine intact bridge edges from edges eaten by a single-sided connected hole!)
     for (const auto& p : pts) {
         const int32_t bi = static_cast<int32_t>(std::floor((p.s - kSMin) / kBinM));
         if (bi < 0 || bi >= kNumBins) {
@@ -360,17 +400,19 @@ Status observe_bridge_deck_ahead(
         if (b.deck_cnt < 4) {
             continue;
         }
-        const double dz = p.z - z_deck;
-        if (p.t >= b.t_max + 0.045 && p.t <= b.t_max + 0.28) {
+        const double dz = p.z - eval_z_deck(p.s);
+        if (p.t >= b.t_max + 0.025 && p.t <= b.t_max + 0.28) {
             if (dz <= -drop_thresh_m) {
-                ++b.left_low;
-            } else if (dz >= -0.025) {
+                if (p.t >= b.t_max + 0.045) ++b.left_low;
+                if (p.t <= b.t_max + 0.115) ++b.left_near_low;
+            } else if (dz >= -0.025 && p.t >= b.t_max + 0.045) {
                 ++b.left_high;
             }
-        } else if (p.t <= b.t_min - 0.045 && p.t >= b.t_min - 0.28) {
+        } else if (p.t <= b.t_min - 0.025 && p.t >= b.t_min - 0.28) {
             if (dz <= -drop_thresh_m) {
-                ++b.right_low;
-            } else if (dz >= -0.025) {
+                if (p.t <= b.t_min - 0.045) ++b.right_low;
+                if (p.t >= b.t_min - 0.115) ++b.right_near_low;
+            } else if (dz >= -0.025 && p.t <= b.t_min - 0.045) {
                 ++b.right_high;
             }
         }
@@ -383,8 +425,9 @@ Status observe_bridge_deck_ahead(
     valid_tc.reserve(static_cast<std::size_t>(kNumBins));
     valid_w.reserve(static_cast<std::size_t>(kNumBins));
 
-    const double w_lo = expected_width_m * 0.72;
-    const double w_hi = expected_width_m * 1.28;
+    const double w_full_lo = expected_width_m * 0.85;
+    const double w_full_hi = expected_width_m * 1.18;
+    const double w_one_side_lo = expected_width_m * 0.42;
     double raw_deck_s_max = 0.0;
 
     for (int32_t bi = 0; bi < kNumBins; ++bi) {
@@ -393,45 +436,84 @@ Status observe_bridge_deck_ahead(
             continue;
         }
         const double w_bin = b.t_max - b.t_min;
-        if (w_bin < w_lo || w_bin > w_hi) {
+        if (w_bin < w_one_side_lo || w_bin > expected_width_m * 1.28) {
+            continue;
+        }
+        if (b.left_high > 1 || b.right_high > 1) {
             continue;
         }
         const double s_mid = kSMin + (static_cast<double>(bi) + 0.5) * kBinM;
-        raw_deck_s_max = std::max(raw_deck_s_max, s_mid);
-        // Require drop-off evidence and no high continuation on both sides
-        const bool sides_ok =
-            (b.left_high <= 1) && (b.right_high <= 1) &&
-            (b.left_low >= 2 || b.right_low >= 2);
-        if (!sides_ok) {
-            continue;
+
+        const bool left_intact = (b.left_near_low >= 1 && b.left_low >= 2);
+        const bool right_intact = (b.right_near_low >= 1 && b.right_low >= 2);
+
+        if (w_bin >= w_full_lo && w_bin <= w_full_hi && (b.left_low >= 2 || b.right_low >= 2)) {
+            raw_deck_s_max = std::max(raw_deck_s_max, s_mid);
+            valid_s.push_back(s_mid);
+            valid_tc.push_back(0.5 * (b.t_min + b.t_max));
+            valid_w.push_back(w_bin);
+        } else if (w_bin < w_full_lo && left_intact && !right_intact) {
+            // Right edge eaten by connected hole/occlusion -> reconstruct centerline from intact
+            // left edge + locked bridge half-width (prevents 5 cm lateral pull toward the hole!).
+            const double tc_est = b.t_max - half_w_exp;
+            if (std::abs(tc_est) <= 0.12) {
+                raw_deck_s_max = std::max(raw_deck_s_max, s_mid);
+                valid_s.push_back(s_mid);
+                valid_tc.push_back(tc_est);
+                valid_w.push_back(expected_width_m);
+            }
+        } else if (w_bin < w_full_lo && right_intact && !left_intact) {
+            // Left edge eaten by connected hole/occlusion -> reconstruct centerline from intact
+            // right edge + locked bridge half-width.
+            const double tc_est = b.t_min + half_w_exp;
+            if (std::abs(tc_est) <= 0.12) {
+                raw_deck_s_max = std::max(raw_deck_s_max, s_mid);
+                valid_s.push_back(s_mid);
+                valid_tc.push_back(tc_est);
+                valid_w.push_back(expected_width_m);
+            }
+        } else if (w_bin >= expected_width_m * 0.72 && w_bin <= expected_width_m * 1.28 &&
+                   (b.left_low >= 2 && b.right_low >= 2)) {
+            raw_deck_s_max = std::max(raw_deck_s_max, s_mid);
+            valid_s.push_back(s_mid);
+            valid_tc.push_back(0.5 * (b.t_min + b.t_max));
+            valid_w.push_back(w_bin);
         }
-        valid_s.push_back(s_mid);
-        valid_tc.push_back(0.5 * (b.t_min + b.t_max));
-        valid_w.push_back(w_bin);
     }
 
     if (valid_s.size() < 4) {
         return Status::kOk;
     }
 
-    // Linear regression t_center(s) = t0 + slope * s
-    double sum_s = 0.0, sum_t = 0.0;
-    for (std::size_t i = 0; i < valid_s.size(); ++i) {
-        sum_s += valid_s[i];
-        sum_t += valid_tc[i];
+    // Robust Huber-weighted IRLS linear regression t_center(s) = t0 + slope * s
+    // IMPORTANT: copy valid_tc before compute_median so (valid_s[i], valid_tc[i]) pairing is preserved!
+    double slope = 0.0;
+    std::vector<double> tc_copy = valid_tc;
+    double t0 = compute_median(tc_copy);
+    constexpr double kHuberLat = 0.012;
+    for (int iter = 0; iter < 4; ++iter) {
+        double sw = 0.0, sws = 0.0, swt = 0.0;
+        for (std::size_t i = 0; i < valid_s.size(); ++i) {
+            const double res = std::abs(valid_tc[i] - (t0 + slope * valid_s[i]));
+            const double w_i = (iter == 0 || res <= kHuberLat) ? 1.0 : (kHuberLat / res);
+            sw += w_i;
+            sws += w_i * valid_s[i];
+            swt += w_i * valid_tc[i];
+        }
+        if (sw < 1e-6) break;
+        const double mean_s = sws / sw;
+        const double mean_t = swt / sw;
+        double num = 0.0, den = 0.0;
+        for (std::size_t i = 0; i < valid_s.size(); ++i) {
+            const double res = std::abs(valid_tc[i] - (t0 + slope * valid_s[i]));
+            const double w_i = (iter == 0 || res <= kHuberLat) ? 1.0 : (kHuberLat / res);
+            const double ds = valid_s[i] - mean_s;
+            num += w_i * ds * (valid_tc[i] - mean_t);
+            den += w_i * ds * ds;
+        }
+        slope = (den > 1e-4) ? std::clamp(num / den, -0.35, 0.35) : 0.0;
+        t0 = mean_t - slope * mean_s;
     }
-    const double n_d = static_cast<double>(valid_s.size());
-    const double mean_s = sum_s / n_d;
-    const double mean_t = sum_t / n_d;
-
-    double num = 0.0, den = 0.0;
-    for (std::size_t i = 0; i < valid_s.size(); ++i) {
-        const double ds = valid_s[i] - mean_s;
-        num += ds * (valid_tc[i] - mean_t);
-        den += ds * ds;
-    }
-    const double slope = (den > 1e-4) ? std::clamp(num / den, -0.35, 0.35) : 0.0;
-    const double t0 = mean_t - slope * mean_s;
     const double dyaw = std::atan(slope);
 
     // Refine exact deck s_max robustly using 96th-percentile of far deck points (avoids single-pixel +1cm max bias)
@@ -440,7 +522,7 @@ Status observe_bridge_deck_ahead(
     double s_min_exact = valid_s.front();
     for (const auto& p : pts) {
         const double tc = t0 + slope * p.s;
-        if (std::abs(p.z - z_deck) <= 0.026 && std::abs(p.t - tc) <= half_w_exp * 0.85) {
+        if (std::abs(p.z - eval_z_deck(p.s)) <= 0.028 && std::abs(p.t - tc) <= half_w_exp * 0.85) {
             if (p.s <= raw_deck_s_max + 0.05 && p.s >= valid_s.back() - 0.14) {
                 far_s_pts.push_back(p.s);
             }
@@ -482,11 +564,11 @@ Status observe_bridge_deck_ahead(
         const Eigen::Vector3d exit_bg(
             s_max_exact * ca - tc_end * sa,
             expected_lat_bg_m + s_max_exact * sa + tc_end * ca,
-            z_deck);
+            eval_z_deck(s_max_exact));
         const Eigen::Vector3d beyond_bg(
             (s_max_exact + 0.14) * ca - tc_end * sa,
             expected_lat_bg_m + (s_max_exact + 0.14) * sa + tc_end * ca,
-            z_deck);
+            eval_z_deck(s_max_exact + 0.14));
 
         // Verify beyond_bg projects well inside camera FOV & depth range
         const Eigen::Vector3d p_opt_bey = R_bg_opt.transpose() * (beyond_bg - t_bg_opt);
@@ -501,18 +583,23 @@ Status observe_bridge_deck_ahead(
         if (fov_ok) {
             int32_t exit_low_pts = 0;
             int32_t exit_high_pts = 0;
+            int32_t beyond_deck_pts = 0;
             for (const auto& p : pts) {
-                if (p.s >= s_max_exact + 0.04 && p.s <= s_max_exact + 0.34 &&
-                    std::abs(p.t - tc_end) <= half_w_exp * 0.72) {
-                    const double dz = p.z - z_deck;
-                    if (dz <= -drop_thresh_m) {
-                        ++exit_low_pts;
-                    } else if (dz >= -0.025) {
-                        ++exit_high_pts;
+                if (std::abs(p.t - tc_end) <= half_w_exp * 0.72) {
+                    const double dz = p.z - eval_z_deck(p.s);
+                    if (p.s >= s_max_exact + 0.04 && p.s <= s_max_exact + 0.34) {
+                        if (dz <= -drop_thresh_m) {
+                            ++exit_low_pts;
+                        } else if (dz >= -0.025) {
+                            ++exit_high_pts;
+                        }
+                    } else if (p.s > s_max_exact + 0.34 && p.s <= kSMax && std::abs(dz) <= 0.035) {
+                        ++beyond_deck_pts;
                     }
                 }
             }
-            if (exit_low_pts >= 8 && exit_high_pts <= 2) {
+            // Reject mid-bridge connected holes that still have bridge deck continuing beyond them!
+            if (exit_low_pts >= 8 && exit_high_pts <= 2 && beyond_deck_pts < 6) {
                 out.exit_edge_visible = true;
                 out.exit_pos_bg = {exit_bg.x(), exit_bg.y(), exit_bg.z()};
             }

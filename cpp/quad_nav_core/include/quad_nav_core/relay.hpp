@@ -56,7 +56,8 @@ struct Match {
     double rms = 0.;
 };
 std::optional<Match> match_corner(const Route& route, const Pose& prior,
-                                 const std::vector<XY>& poles);
+                                 const std::vector<XY>& poles,
+                                 const std::optional<XY>& observer_odom = std::nullopt);
 // Deterministic 2D static-exclusion flat-ground bypass planner:
 // Plans a collision-free waypoint chain around rounded-corner inflated static exclusion
 // boxes (radius = body_half_envelope + margin, e.g. 0.46 m), keeping target entry whitelisted.
@@ -159,8 +160,10 @@ private:
         double last_t = -1.;
         int hits = 0;
         int anchor_n = 0;
+        int dyn_streak = 0;
         XY sum_xy = XY::Zero();
         XY anchor_xy = XY::Zero();
+        XY robust_xy = XY::Zero();
         bool dynamic = false;
         bool confirmed_static = false;
         std::deque<std::pair<double,XY>> pts;

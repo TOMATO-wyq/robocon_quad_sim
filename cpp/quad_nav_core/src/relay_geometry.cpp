@@ -225,39 +225,101 @@ Route Route::parse(const std::string& json) {
 // Fit an oriented L only when a real corner and points on BOTH arms are present.
 // With a straight row all possible slot assignments remain unresolved.
 std::optional<Match> match_corner(const Route& r, const Pose& prior,
-                                 const std::vector<XY>& observed) {
-    std::array<XY,6> pts{};
-    std::array<double,6> best;
-    best.fill(.33);
-    for (const auto& p:observed) {
-        const XY m=prior.to_parent(p);
-        for (int i=0;i<6;++i) {
-            double d=(m-r.poles[i]).norm();
-            if (d<best[i]) { pts[i]=p; best[i]=d; }
+                                 const std::vector<XY>& observed,
+                                 const std::optional<XY>& observer_odom) {
+    std::array<std::vector<XY>, 6> slot_pts{};
+    for (const auto& p : observed) {
+        const XY m = prior.to_parent(p);
+        int best_slot = -1;
+        double best_d = .33;
+        for (int i = 0; i < 6; ++i) {
+            const double d = (m - r.poles[i]).norm();
+            if (d < best_d) {
+                best_d = d;
+                best_slot = i;
+            }
+        }
+        if (best_slot >= 0) {
+            slot_pts[static_cast<std::size_t>(best_slot)].push_back(p);
         }
     }
-    if (best[3]>=.33 || best[2]>=.33 || best[4]>=.33) return {};
-    auto long_arm=pts[3]-pts[2], short_arm=pts[4]-pts[3];
-    if (std::abs(long_arm.norm()-r.pitch)>.065 || std::abs(short_arm.norm()-r.pitch)>.065 ||
-        std::abs(long_arm.dot(short_arm))>.08 ||
-        long_arm.x()*short_arm.y()-long_arm.y()*short_arm.x()<=0.) return {};
-    XY x=XY::Zero(), y=XY::Zero();
-    int n=0;
-    for (int i=0;i<6;++i) if (best[i]<.33) { x+=pts[i]; y+=r.poles[i]; ++n; }
-    if (n<4) return {};
-    x/=n; y/=n;
-    double dot=0.,cross=0.;
-    for (int i=0;i<6;++i) if (best[i]<.33) {
-        XY a=pts[i]-x, b=r.poles[i]-y;
-        dot+=a.dot(b); cross+=a.x()*b.y()-a.y()*b.x();
+    auto median_val = [](std::vector<double>& v) -> double {
+        const std::size_t mid = v.size() / 2;
+        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(mid), v.end());
+        if ((v.size() & 1U) == 1U) return v[mid];
+        const double hi = v[mid];
+        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(mid - 1),
+                         v.begin() + static_cast<std::ptrdiff_t>(mid));
+        return 0.5 * (v[mid - 1] + hi);
+    };
+    std::array<XY, 6> pts{};
+    std::array<bool, 6> has{};
+    for (int i = 0; i < 6; ++i) {
+        const auto& sp = slot_pts[static_cast<std::size_t>(i)];
+        if (sp.empty()) continue;
+        has[static_cast<std::size_t>(i)] = true;
+        if (sp.size() == 1) {
+            pts[static_cast<std::size_t>(i)] = sp[0];
+        } else {
+            std::vector<double> xs, ys;
+            xs.reserve(sp.size());
+            ys.reserve(sp.size());
+            for (const auto& q : sp) {
+                xs.push_back(q.x());
+                ys.push_back(q.y());
+            }
+            pts[static_cast<std::size_t>(i)] = XY(median_val(xs), median_val(ys));
+        }
     }
-    double yaw=std::atan2(cross,dot);
-    if (std::abs(wrap(yaw-prior.yaw))>.12) return {};
-    Pose tr{y-Eigen::Rotation2Dd(yaw)*x,yaw};
-    double err=0.;
-    for (int i=0;i<6;++i) if (best[i]<.33) err+=(tr.to_parent(pts[i])-r.poles[i]).squaredNorm();
-    if (err/n>.035*.035) return {};
-    return Match{tr,n,std::sqrt(err/n)};
+    if (!has[3] || !has[2] || !has[4]) return {};
+    auto long_arm = pts[3] - pts[2], short_arm = pts[4] - pts[3];
+    if (std::abs(long_arm.norm() - r.pitch) > .065 || std::abs(short_arm.norm() - r.pitch) > .065 ||
+        std::abs(long_arm.dot(short_arm)) > .08 ||
+        long_arm.x() * short_arm.y() - long_arm.y() * short_arm.x() <= 0.) return {};
+    XY x = XY::Zero(), y = XY::Zero();
+    int n = 0;
+    for (int i = 0; i < 6; ++i) if (has[static_cast<std::size_t>(i)]) { x += pts[i]; y += r.poles[i]; ++n; }
+    if (n < 4) return {};
+    x /= n; y /= n;
+    double dot = 0., cross = 0.;
+    for (int i = 0; i < 6; ++i) if (has[static_cast<std::size_t>(i)]) {
+        XY a = pts[i] - x, b = r.poles[i] - y;
+        dot += a.dot(b); cross += a.x() * b.y() - a.y() * b.x();
+    }
+    double yaw = std::atan2(cross, dot);
+    if (std::abs(wrap(yaw - prior.yaw)) > .12) return {};
+    Pose tr{y - Eigen::Rotation2Dd(yaw) * x, yaw};
+    double err = 0.;
+    double aniso_err = 0.;
+    double tan_err = 0.;
+    for (int i = 0; i < 6; ++i) {
+        if (!has[static_cast<std::size_t>(i)]) continue;
+        const XY e_map = tr.to_parent(pts[i]) - r.poles[i];
+        err += e_map.squaredNorm();
+        if (observer_odom.has_value()) {
+            const XY e_odom = pts[i] - tr.to_local(r.poles[i]);
+            const XY ray = pts[i] - *observer_odom;
+            const double dist = ray.norm();
+            const XY ur = (dist > 1e-4) ? (ray / dist) : XY(1.0, 0.0);
+            const XY ut(-ur.y(), ur.x());
+            const double er = e_odom.dot(ur);
+            const double et = e_odom.dot(ut);
+            if (std::abs(et) > 0.045) return {};
+            const double r_scale = (dist <= 1.8) ? 1.0 : std::min(1.85, 1.0 + 0.50 * (dist - 1.8));
+            const double er_norm = er / r_scale;
+            aniso_err += er_norm * er_norm + et * et;
+            tan_err += et * et;
+        }
+    }
+    const double raw_rms = std::sqrt(err / n);
+    if (observer_odom.has_value()) {
+        if (tan_err / n > 0.030 * 0.030) return {};
+        if (aniso_err / n > 0.035 * 0.035) return {};
+        if (raw_rms > 0.055) return {};
+    } else {
+        if (err / n > .035 * .035) return {};
+    }
+    return Match{tr, n, raw_rms};
 }
 
 std::vector<XY> plan_static_bypass_route(
@@ -415,6 +477,15 @@ void Floor::observe(double t,const Pose& pose,double body_z_odom,const Projected
     for (int v=0;v<g.height;v+=3) for (int u=0;u<g.width;u+=3) {
         const auto i=static_cast<std::size_t>(v*g.width+u);
         if (!g.valid[i] || g.px[i]>2.5f) continue;
+        // Skip isolated single-pixel flying depth spikes (real obstacles have contiguous pixels).
+        int cont_nb = 0;
+        const float di = g.depth_m[i];
+        const float pzi = g.pz[i];
+        if (u > 0 && g.valid[i - 1] && (std::abs(g.depth_m[i - 1] - di) <= 0.06f || std::abs(g.pz[i - 1] - pzi) <= 0.04f)) ++cont_nb;
+        if (u + 1 < g.width && g.valid[i + 1] && (std::abs(g.depth_m[i + 1] - di) <= 0.06f || std::abs(g.pz[i + 1] - pzi) <= 0.04f)) ++cont_nb;
+        if (v > 0 && g.valid[i - static_cast<std::size_t>(g.width)] && (std::abs(g.depth_m[i - static_cast<std::size_t>(g.width)] - di) <= 0.06f || std::abs(g.pz[i - static_cast<std::size_t>(g.width)] - pzi) <= 0.04f)) ++cont_nb;
+        if (v + 1 < g.height && g.valid[i + static_cast<std::size_t>(g.width)] && (std::abs(g.depth_m[i + static_cast<std::size_t>(g.width)] - di) <= 0.06f || std::abs(g.pz[i + static_cast<std::size_t>(g.width)] - pzi) <= 0.04f)) ++cont_nb;
+        if (cont_nb == 0) continue;
         const double z_o=body_z_odom+g.pz[i];
         auto& tile=cells_[{index(pose.xy.x()+c*g.px[i]-s*g.py[i]),
                            index(pose.xy.y()+s*g.px[i]+c*g.py[i])}];

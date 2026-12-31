@@ -807,49 +807,115 @@ void compute_organized_normals(
             }
             const float dc = depth[idx];
             const float hc = h_rel[idx];
-            const std::size_t il = idx - 1;
-            const std::size_t ir = idx + 1;
-            const std::size_t iu = idx - static_cast<std::size_t>(w);
-            const std::size_t id = idx + static_cast<std::size_t>(w);
+            const float pcx = px[idx];
+            const float pcy = py[idx];
+            const float pcz = pz[idx];
 
-            const bool ok_l = is_continuous(il, dc, hc);
-            const bool ok_r = is_continuous(ir, dc, hc);
-            const bool ok_u = is_continuous(iu, dc, hc);
-            const bool ok_d = is_continuous(id, dc, hc);
+            // Edge-preserving local neighborhood tangent estimator:
+            // averages continuous same-surface neighbors in a +/-2 x +/-1 (u) and +/-1 x +/-2 (v)
+            // stencil, strictly truncating across depth/height jumps (never blurs edges or fills NaNs)
+            // and falling back to one-sided differences cleanly at boundaries.
+            float lx = 0.0f, ly = 0.0f, lz = 0.0f;
+            float rx = 0.0f, ry = 0.0f, rz = 0.0f;
+            int32_t cnt_l = 0, cnt_r = 0;
 
-            if ((!ok_l && !ok_r) || (!ok_u && !ok_d)) {
+            const int32_t u_min_l = std::max(0, u - 2);
+            const int32_t u_max_r = std::min(w - 1, u + 2);
+            for (int32_t dv = -1; dv <= 1; ++dv) {
+                const std::size_t r_off = static_cast<std::size_t>(v + dv) * static_cast<std::size_t>(w);
+                for (int32_t nu = u_min_l; nu < u; ++nu) {
+                    const std::size_t nidx = r_off + static_cast<std::size_t>(nu);
+                    if (is_continuous(nidx, dc, hc)) {
+                        lx += px[nidx];
+                        ly += py[nidx];
+                        lz += pz[nidx];
+                        ++cnt_l;
+                    }
+                }
+                for (int32_t nu = u + 1; nu <= u_max_r; ++nu) {
+                    const std::size_t nidx = r_off + static_cast<std::size_t>(nu);
+                    if (is_continuous(nidx, dc, hc)) {
+                        rx += px[nidx];
+                        ry += py[nidx];
+                        rz += pz[nidx];
+                        ++cnt_r;
+                    }
+                }
+            }
+            if (cnt_l == 0 && cnt_r == 0) {
                 continue;
             }
 
-            // One-sided fallback avoids crossing step boundaries at bridge edges
+            float ux = 0.0f, uy = 0.0f, uz = 0.0f;
+            float dx_sum = 0.0f, dy_sum = 0.0f, dz_sum = 0.0f;
+            int32_t cnt_u = 0, cnt_d = 0;
+
+            const int32_t v_min_u = std::max(0, v - 2);
+            const int32_t v_max_d = std::min(h - 1, v + 2);
+            for (int32_t nv = v_min_u; nv < v; ++nv) {
+                const std::size_t r_off = static_cast<std::size_t>(nv) * static_cast<std::size_t>(w);
+                for (int32_t du = -1; du <= 1; ++du) {
+                    const std::size_t nidx = r_off + static_cast<std::size_t>(u + du);
+                    if (is_continuous(nidx, dc, hc)) {
+                        ux += px[nidx];
+                        uy += py[nidx];
+                        uz += pz[nidx];
+                        ++cnt_u;
+                    }
+                }
+            }
+            for (int32_t nv = v + 1; nv <= v_max_d; ++nv) {
+                const std::size_t r_off = static_cast<std::size_t>(nv) * static_cast<std::size_t>(w);
+                for (int32_t du = -1; du <= 1; ++du) {
+                    const std::size_t nidx = r_off + static_cast<std::size_t>(u + du);
+                    if (is_continuous(nidx, dc, hc)) {
+                        dx_sum += px[nidx];
+                        dy_sum += py[nidx];
+                        dz_sum += pz[nidx];
+                        ++cnt_d;
+                    }
+                }
+            }
+            if (cnt_u == 0 && cnt_d == 0) {
+                continue;
+            }
+
             float dux = 0.0f, duy = 0.0f, duz = 0.0f;
-            if (ok_l && ok_r) {
-                dux = px[ir] - px[il];
-                duy = py[ir] - py[il];
-                duz = pz[ir] - pz[il];
-            } else if (ok_r) {
-                dux = px[ir] - px[idx];
-                duy = py[ir] - py[idx];
-                duz = pz[ir] - pz[idx];
+            if (cnt_l > 0 && cnt_r > 0) {
+                const float inv_l = 1.0f / static_cast<float>(cnt_l);
+                const float inv_r = 1.0f / static_cast<float>(cnt_r);
+                dux = rx * inv_r - lx * inv_l;
+                duy = ry * inv_r - ly * inv_l;
+                duz = rz * inv_r - lz * inv_l;
+            } else if (cnt_r > 0) {
+                const float inv_r = 1.0f / static_cast<float>(cnt_r);
+                dux = rx * inv_r - pcx;
+                duy = ry * inv_r - pcy;
+                duz = rz * inv_r - pcz;
             } else {
-                dux = px[idx] - px[il];
-                duy = py[idx] - py[il];
-                duz = pz[idx] - pz[il];
+                const float inv_l = 1.0f / static_cast<float>(cnt_l);
+                dux = pcx - lx * inv_l;
+                duy = pcy - ly * inv_l;
+                duz = pcz - lz * inv_l;
             }
 
             float dvx = 0.0f, dvy = 0.0f, dvz = 0.0f;
-            if (ok_u && ok_d) {
-                dvx = px[id] - px[iu];
-                dvy = py[id] - py[iu];
-                dvz = pz[id] - pz[iu];
-            } else if (ok_d) {
-                dvx = px[id] - px[idx];
-                dvy = py[id] - py[idx];
-                dvz = pz[id] - pz[idx];
+            if (cnt_u > 0 && cnt_d > 0) {
+                const float inv_u = 1.0f / static_cast<float>(cnt_u);
+                const float inv_d = 1.0f / static_cast<float>(cnt_d);
+                dvx = dx_sum * inv_d - ux * inv_u;
+                dvy = dy_sum * inv_d - uy * inv_u;
+                dvz = dz_sum * inv_d - uz * inv_u;
+            } else if (cnt_d > 0) {
+                const float inv_d = 1.0f / static_cast<float>(cnt_d);
+                dvx = dx_sum * inv_d - pcx;
+                dvy = dy_sum * inv_d - pcy;
+                dvz = dz_sum * inv_d - pcz;
             } else {
-                dvx = px[idx] - px[iu];
-                dvy = py[idx] - py[iu];
-                dvz = pz[idx] - pz[iu];
+                const float inv_u = 1.0f / static_cast<float>(cnt_u);
+                dvx = pcx - ux * inv_u;
+                dvy = pcy - uy * inv_u;
+                dvz = pcz - uz * inv_u;
             }
 
             // Cross product dv x du gives upward normal for horizontal floor/bridge surfaces
