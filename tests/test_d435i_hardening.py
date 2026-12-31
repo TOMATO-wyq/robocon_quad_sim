@@ -493,3 +493,151 @@ def test_stage7_relay_rejects_slow_radial_and_delayed_radial_decoys() -> None:
     # Static L-poles MUST still lock cleanly within <33 ticks
     app_s, wrote_s, _ = run_case(0.0, 0, 0.0)
     assert app_s and wrote_s, "Static L-poles failed to lock after radial-decoy hardening!"
+
+
+def test_stage7_relay_rejects_short_arm_drop_late_takeoff_and_oscillators() -> None:
+    """
+    Permanent regression for Codex d6997fb relay gaps:
+      1) Short-arm P4 disappearance at ticks 25/27/29 with healthy odom MUST NOT publish map_ or enter APPROACH;
+      2) Late 2-step radial takeoffs (0.48/0.50/0.52 s) MUST produce 0 APPROACH locks, 0 map writes, 0 translation;
+      3) Sustained triangle-wave pulses & smooth cosine oscillators (T=0.32/0.48 s) MUST produce 0 lock, 0 write, 0 translation;
+      4) Positive control: +-12 mm static jitter + (+40, -30) mm prior bias MUST still lock cleanly at tick 29.
+    """
+    from quad_nav.relay import Relay
+    from tests.test_stage7_relay import (
+        _drive_relay_across_bridge_to_transit,
+        _mk_odom,
+        _mk_packet,
+        _render_cylinders_depth,
+    )
+
+    real_l = [
+        (6.80, -4.00, 0.05, 0.10),
+        (7.70, -4.00, 0.05, 0.10),
+        (8.60, -4.00, 0.05, 0.10),
+        (9.50, -4.00, 0.05, 0.10),
+        (9.50, -3.10, 0.05, 0.10),
+        (9.50, -2.20, 0.05, 0.10),
+    ]
+
+    def _to_bg(poles_m, body_map):
+        bx, by, byaw = body_map
+        c, s = math.cos(byaw), math.sin(byaw)
+        out = []
+        for px, py, r, h in poles_m:
+            dx, dy = px - bx, py - by
+            lx, ly = c * dx + s * dy, -s * dx + c * dy
+            if lx > 0.35:
+                out.append((lx, ly, r, h))
+        return out
+
+    def run_probe(mode: str, *, v: float = 0.0, delay_s: float = 0.0, period_s: float = 0.32,
+                  drop_tick: int = 0, jitter: float = 0.0, bias: bool = True, full_l: bool = False) -> tuple[int | None, int | None, int | None]:
+        mgr = Relay(mode="search")
+        try:
+            t, rx, ry = _drive_relay_across_bridge_to_transit(mgr)
+            yaw = 0.0
+            flat_d = _render_cylinders_depth([], w=424, h=240)
+            for k in range(1, 2000):
+                t += 0.02
+                out = mgr.step(_mk_packet(t, 9000 + k, flat_d if k % 2 == 0 else None), _mk_odom(t, rx, ry, yaw))
+                if mgr.report()["phase"] == "OBSERVE":
+                    break
+                vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+                cy, sy = math.cos(yaw), math.sin(yaw)
+                rx += (cy * vx - sy * vy) * 0.02
+                ry += (sy * vx + cy * vy) * 0.02
+                yaw = math.atan2(math.sin(yaw + wz * 0.02), math.cos(yaw + wz * 0.02))
+            rep0 = mgr.report()
+            assert rep0["phase"] == "OBSERVE"
+            t0_map = tuple(rep0["map_odom"])
+            off_x, off_y = (0.04, -0.03) if bias else (0.0, 0.0)
+            bx0 = rep0["map_body"][0] + off_x
+            by0 = rep0["map_body"][1] + off_y
+            rn = max(1e-6, math.hypot(9.50 - bx0, -3.10 - by0))
+            ux, uy = (9.50 - bx0) / rn, (-3.10 - by0) / rn
+
+            first_lock = None
+            first_write = None
+            first_motion = None
+            n_ticks = 160 if mode in ("pulse", "cosine", "static") else 80
+            for step_i in range(1, n_ticks + 1):
+                t += 0.02
+                df = None
+                if step_i % 2 == 1:
+                    j = (step_i - 1) // 2
+                    ts_rel = j * 0.04
+                    if mode == "steady":
+                        delta = v * max(0.0, ts_rel - delay_s)
+                    elif mode == "pulse":
+                        if ts_rel <= delay_s:
+                            delta = 0.0
+                        else:
+                            u = ((ts_rel - delay_s) % 0.16) / 0.16
+                            tri = 2.0 * u if u < 0.5 else 2.0 * (1.0 - u)
+                            delta = v * 0.08 * tri
+                    elif mode == "cosine":
+                        if ts_rel <= delay_s:
+                            delta = 0.0
+                        else:
+                            amp = v * period_s / (2.0 * math.pi)
+                            delta = amp * (1.0 - math.cos(2.0 * math.pi * (ts_rel - delay_s) / period_s))
+                    else:
+                        delta = 0.0
+                    c0, s0 = math.cos(t0_map[2]), math.sin(t0_map[2])
+                    pbx = rx * c0 - ry * s0 + t0_map[0] + off_x
+                    pby = rx * s0 + ry * c0 + t0_map[1] + off_y
+                    pa = yaw + t0_map[2]
+                    poles = []
+                    for idx, (px, py, rad, ht) in enumerate(real_l):
+                        if idx == 5 and not full_l:
+                            continue
+                        if mode == "drop" and idx == 4 and step_i >= drop_tick:
+                            continue
+                        jit = jitter * math.sin(2.3 * j + idx) if jitter > 0.0 else 0.0
+                        shift = (delta if idx == 4 else 0.0) + jit
+                        poles.append((px + ux * shift, py + uy * shift, rad, ht))
+                    cyls = _to_bg(poles, (pbx, pby, pa))
+                    df = _render_cylinders_depth(cyls, sim_time_s=t, step_index=16000 + step_i, w=424, h=240)
+                out = mgr.step(_mk_packet(t, 16000 + step_i, df), _mk_odom(t, rx, ry, yaw))
+                vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+                if math.hypot(vx, vy) > 1e-10 and first_motion is None:
+                    first_motion = step_i
+                cy, sy = math.cos(yaw), math.sin(yaw)
+                rx += (cy * vx - sy * vy) * 0.02
+                ry += (sy * vx + cy * vy) * 0.02
+                yaw = math.atan2(math.sin(yaw + wz * 0.02), math.cos(yaw + wz * 0.02))
+                rep = mgr.report()
+                if rep["phase"] == "APPROACH" and first_lock is None:
+                    first_lock = step_i
+                if tuple(rep["map_odom"]) != t0_map and first_write is None:
+                    first_write = step_i
+            return first_lock, first_write, first_motion
+        finally:
+            mgr.close()
+
+    # 1) Short-arm P4 disappearance at ticks 25/27/29 with healthy odom
+    for dtick in (25, 27, 29):
+        lk, wr, mv = run_probe("drop", drop_tick=dtick)
+        assert lk is None and wr is None and mv is None, f"Drop tick {dtick} leaked lock={lk} write={wr} motion={mv}"
+
+    # 2) Late 2-step & 1-step radial takeoff (0.48, 0.50, 0.52 s)
+    for d_s in (0.48, 0.50, 0.52):
+        for v_r in (0.25, -0.25, 0.50, 0.80):
+            lk, wr, mv = run_probe("steady", v=v_r, delay_s=d_s)
+            assert lk is None and wr is None and mv is None, f"Late takeoff d={d_s} v={v_r} leaked lock={lk} write={wr} motion={mv}"
+
+    # 3) Sustained triangle-wave pulses & smooth cosine oscillators
+    for d_s in (0.32, 0.48, 0.52):
+        for v_r in (0.50, -0.50, 0.80):
+            lk, wr, mv = run_probe("pulse", v=v_r, delay_s=d_s)
+            assert lk is None and wr is None and mv is None, f"Triangle pulse d={d_s} v={v_r} leaked lock={lk} write={wr} motion={mv}"
+    for T_s in (0.32, 0.48):
+        for d_s in (0.40, 0.48):
+            for v_r in (0.25, 0.35, 0.50):
+                lk, wr, mv = run_probe("cosine", v=v_r, delay_s=d_s, period_s=T_s)
+                assert lk is None and wr is None and mv is None, f"Cosine T={T_s} d={d_s} v={v_r} leaked lock={lk} write={wr} motion={mv}"
+
+    # 4) Positive control: +-12 mm static jitter + (+40, -30) mm prior bias locks cleanly at tick 29
+    lk_ok, wr_ok, mv_ok = run_probe("static", jitter=0.012, bias=True, full_l=True)
+    assert lk_ok == 29 and wr_ok == 29 and mv_ok is not None, f"Static jitter+bias control failed: lock={lk_ok} write={wr_ok} motion={mv_ok}"

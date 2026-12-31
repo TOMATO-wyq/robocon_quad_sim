@@ -829,3 +829,47 @@ def test_observe_pole_slalom_rejects_slow_moving_decoy_pairs() -> None:
     finally:
         reloc.close()
         det.close()
+
+
+def test_gate0_rejects_sub_microsecond_future_and_same_odom_multi_votes() -> None:
+    """Gate 0 regression: zero-tolerance future stamps (+0.2us/+1.0us) & same-odom sub-ms multi-votes produce 0 commits."""
+    reloc = ArenaObstacleRelocalizer()
+    try:
+        t0 = Pose2D(0.08, -0.02, 0.0)
+
+        # 1) Any positive lead over odom clock (even +0.2 us or +1.0 us) must be rejected with 0 commits.
+        for delta_s in (1e-2, 1.01e-6, 1e-6, 2e-7):
+            reloc.reset(t0)
+            for k in range(1, 4):
+                od_t = 1.0 + 0.04 * k
+                res = reloc.observe_locked_feature(
+                    sim_time_s=od_t + delta_s,
+                    feature_odom=Pose2D(0.80, 0.0, 0.0),
+                    prior_map=Pose2D(1.08, -0.02, 0.0),
+                    odom_state=_mk_odom(sim_time_s=od_t),
+                    dof_mode=RelocDofMode.FULL_3DOF,
+                    landmark_id=3,
+                    det_confidence=0.95,
+                    fit_rms_m=0.005,
+                )
+                assert res.status == RelocStatus.REJECTED_DUPLICATE_STAMP and not res.applied
+            assert reloc.applied_count == 0 and reloc.T_map_odom == t0
+
+        # 2) Same fixed odom tick t=1.0 with 3 sub-microsecond future or sub-ms non-future stamps -> 0 commits.
+        for stamps in ((1.00000025, 1.00000050, 1.00000075), (0.99999925, 0.99999950, 0.99999975)):
+            reloc.reset(t0)
+            for st in stamps:
+                res = reloc.observe_locked_feature(
+                    sim_time_s=st,
+                    feature_odom=Pose2D(0.80, 0.0, 0.0),
+                    prior_map=Pose2D(1.08, -0.02, 0.0),
+                    odom_state=_mk_odom(sim_time_s=1.0),
+                    dof_mode=RelocDofMode.FULL_3DOF,
+                    landmark_id=3,
+                    det_confidence=0.95,
+                    fit_rms_m=0.005,
+                )
+                assert not res.applied
+            assert reloc.applied_count == 0 and reloc.T_map_odom == t0
+    finally:
+        reloc.close()

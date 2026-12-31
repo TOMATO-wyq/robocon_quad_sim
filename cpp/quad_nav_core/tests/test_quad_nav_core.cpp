@@ -3055,6 +3055,60 @@ void test_obstacle_relocalizer_observable_dofs_and_gates() {
                 check(r_bad.applied_count() == 0 && std::abs(r_bad.T_map_odom().x) < 1e-12,
                       "Reloc Gate 0 bad obs clock leaves applied_count and T_map_odom unchanged");
             }
+
+            // Gate 0 strict zero-tolerance future & sub-millisecond / same-odom-tick multi-vote rejection
+            {
+                const double future_deltas[] = {1e-2, 1.01e-6, 1e-6, 2e-7};
+                for (double dt_f : future_deltas) {
+                    ObstacleRelocalizer r_fut;
+                    r_fut.reset(Pose2D{0.08, -0.02, 0.0});
+                    ObstacleRelocResult rf{};
+                    for (int k = 1; k <= 3; ++k) {
+                        const double od_t = 1.0 + 0.04 * k;
+                        LegOdomState od_f = make_healthy_odom(0.0, 0.0, 0.0);
+                        od_f.sim_time_s = od_t;
+                        ObstacleRelocObservation ob_f{};
+                        ob_f.sim_time_s = od_t + dt_f;
+                        ob_f.landmark_id = 3;
+                        ob_f.dof_mode = RelocDofMode::kFull3Dof;
+                        ob_f.feature_odom = Pose2D{0.80, 0.0, 0.0};
+                        ob_f.prior_map = Pose2D{1.08, -0.02, 0.0};
+                        ob_f.det_confidence = 0.95;
+                        check(r_fut.observe(ob_f, od_f, rf) == Status::kOk &&
+                                  rf.status == RelocStatus::kRejectedDuplicateStamp && !rf.applied,
+                              "Reloc Gate 0 strictly rejects sub-microsecond future observation stamp");
+                    }
+                    check(r_fut.applied_count() == 0 && std::abs(r_fut.T_map_odom().x - 0.08) < 1e-12,
+                          "Reloc Gate 0 future obs leaves applied_count and T_map_odom unchanged");
+                }
+
+                // Fixed odom tick t=1.0 with sub-microsecond future stamps (1.00000025/50/75) AND
+                // sub-millisecond non-future stamps (0.99999925/50/75) must both yield 0 commits.
+                const double same_odom_sets[2][3] = {
+                    {1.00000025, 1.00000050, 1.00000075},
+                    {0.99999925, 0.99999950, 0.99999975},
+                };
+                for (int si = 0; si < 2; ++si) {
+                    ObstacleRelocalizer r_so;
+                    r_so.reset(Pose2D{0.08, -0.02, 0.0});
+                    ObstacleRelocResult rso{};
+                    LegOdomState od_so = make_healthy_odom(0.0, 0.0, 0.0);
+                    od_so.sim_time_s = 1.0;
+                    for (int k = 0; k < 3; ++k) {
+                        ObstacleRelocObservation ob_so{};
+                        ob_so.sim_time_s = same_odom_sets[si][k];
+                        ob_so.landmark_id = 3;
+                        ob_so.dof_mode = RelocDofMode::kFull3Dof;
+                        ob_so.feature_odom = Pose2D{0.80, 0.0, 0.0};
+                        ob_so.prior_map = Pose2D{1.08, -0.02, 0.0};
+                        ob_so.det_confidence = 0.95;
+                        check(r_so.observe(ob_so, od_so, rso) == Status::kOk && !rso.applied,
+                              "Reloc Gate 0 rejects same-odom-tick sub-ms multi-votes");
+                    }
+                    check(r_so.applied_count() == 0 && std::abs(r_so.T_map_odom().x - 0.08) < 1e-12,
+                          "Reloc Gate 0 same-odom-tick multi-vote leaves T_map_odom unchanged");
+                }
+            }
         }
 
         for (int k = 0; k < 5; ++k) {

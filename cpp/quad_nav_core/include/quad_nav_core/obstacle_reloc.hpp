@@ -147,6 +147,7 @@ private:
     Pose2D T_map_odom_{};
     std::deque<VoteEntry> votes_;
     double last_obs_time_s_ = -1.0;
+    double last_obs_odom_time_s_ = -1.0;
     int32_t last_obs_landmark_id_ = -1;
     int32_t applied_count_ = 0;
 };
