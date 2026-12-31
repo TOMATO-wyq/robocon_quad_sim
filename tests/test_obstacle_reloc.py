@@ -637,6 +637,36 @@ def test_full_loop_no_synthetic_seg4_votes_and_honors_yaml_yaw_cap() -> None:
             landmark_id=1,
         )
         assert not r_fut.applied and r_fut.status == RelocStatus.REJECTED_DUPLICATE_STAMP
+
+        # Gate 0 strict clock validation: odom_time in (0.0, -1.0, NaN, +Inf) and obs_time in (0.0, -1.0, NaN)
+        for bad_t in (0.0, -1.0, float("nan"), float("inf")):
+            ctrl.reloc.reset(Pose2D(0.0, 0.0, 0.0))
+            for k in (1, 2, 3):
+                r_bad = ctrl.reloc.observe_locked_feature(
+                    sim_time_s=0.01 * k,
+                    feature_odom=Pose2D(0.8, 0.0, 0.0),
+                    prior_map=Pose2D(1.0, 0.0, 0.0),
+                    odom_state=_mk_odom(x=0.0, y=0.0, yaw=0.0, sim_time_s=bad_t),
+                    dof_mode=RelocDofMode.FULL_3DOF,
+                    landmark_id=2,
+                )
+                assert not r_bad.applied and r_bad.status == RelocStatus.REJECTED_ODOM_UNHEALTHY
+            assert ctrl.reloc.applied_count == 0
+            assert ctrl.reloc.T_map_odom == Pose2D(0.0, 0.0, 0.0)
+
+        for bad_obs_t in (0.0, -1.0, float("nan")):
+            ctrl.reloc.reset(Pose2D(0.0, 0.0, 0.0))
+            r_bad_obs = ctrl.reloc.observe_locked_feature(
+                sim_time_s=bad_obs_t,
+                feature_odom=Pose2D(0.8, 0.0, 0.0),
+                prior_map=Pose2D(1.0, 0.0, 0.0),
+                odom_state=_mk_odom(x=0.0, y=0.0, yaw=0.0, sim_time_s=1.0),
+                dof_mode=RelocDofMode.FULL_3DOF,
+                landmark_id=2,
+            )
+            assert not r_bad_obs.applied and r_bad_obs.status == RelocStatus.REJECTED_DUPLICATE_STAMP
+            assert ctrl.reloc.applied_count == 0
+            assert ctrl.reloc.T_map_odom == Pose2D(0.0, 0.0, 0.0)
     finally:
         ctrl.close()
 

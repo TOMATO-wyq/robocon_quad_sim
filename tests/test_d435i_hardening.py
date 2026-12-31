@@ -395,15 +395,88 @@ def test_stage7_relay_rejects_slow_radial_and_delayed_radial_decoys() -> None:
         finally:
             mgr.close()
 
-    # Exact Codex single-short-arm P4 steady & delayed radial decoys (P0..P3 static)
+    # Exact Codex single-short-arm P4 steady & delayed radial decoys (P0..P3 static),
+    # including 0.32/0.36/0.40/0.44 s delayed takeoffs before pre-commit verification finishes.
     for v_rad, off in [(0.25, -0.05), (-0.25, 0.05), (0.35, -0.05)]:
         app, wrote, dyn = run_case(v_rad, 0, off, single_short_arm_decoy=True)
         assert not app and not wrote, f"Single-P4 steady radial decoy v={v_rad} falsely locked (app={app}, wrote={wrote})"
         assert dyn > 0, f"Single-P4 steady radial decoy v={v_rad} produced 0 dynamic rejects"
-    for v_rad in (0.25, 0.35, 0.50, 0.80):
-        app, wrote, dyn = run_case(v_rad, 6, 0.0, single_short_arm_decoy=True)
-        assert not app and not wrote, f"Single-P4 delayed radial decoy v={v_rad} falsely locked (app={app}, wrote={wrote})"
-        assert dyn > 0, f"Single-P4 delayed radial decoy v={v_rad} produced 0 dynamic rejects"
+    for dly_f in (6, 8, 9, 10, 11):
+        for v_rad in (0.25, -0.25, 0.35, 0.50, 0.80):
+            app, wrote, dyn = run_case(v_rad, dly_f, 0.0, single_short_arm_decoy=True)
+            assert not app and not wrote, (
+                f"Single-P4 delayed({dly_f*0.04:.2f}s) radial decoy v={v_rad} falsely locked (app={app}, wrote={wrote})"
+            )
+            assert dyn > 0, f"Single-P4 delayed({dly_f*0.04:.2f}s) radial decoy v={v_rad} produced 0 dynamic rejects"
+
+    # Fixed-world with (+40, -30) mm prior offset (exact Codex offset_world.py regression):
+    # delayed radial decoys MUST produce 0 APPROACH locks, 0 map writes, and 0 translation,
+    # while static L with the same (+40, -30) mm prior offset locks cleanly.
+    def run_offset_world(v_rad: float, delay_frames: int, *, full_l: bool = False) -> tuple[bool, bool, float]:
+        mgr = Relay(mode="search")
+        try:
+            t, rx, ry = _drive_relay_across_bridge_to_transit(mgr)
+            yaw = 0.0
+            flat_d = _render_cylinders_depth([], w=424, h=240)
+            for k in range(1, 2000):
+                t += 0.02
+                out = mgr.step(_mk_packet(t, 9000 + k, flat_d if k % 2 == 0 else None), _mk_odom(t, rx, ry, yaw))
+                if mgr.report()["phase"] == "OBSERVE":
+                    break
+                vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+                cy, sy = math.cos(yaw), math.sin(yaw)
+                rx += (cy * vx - sy * vy) * 0.02
+                ry += (sy * vx + cy * vy) * 0.02
+                yaw = math.atan2(math.sin(yaw + wz * 0.02), math.cos(yaw + wz * 0.02))
+            rep0 = mgr.report()
+            assert rep0["phase"] == "OBSERVE"
+            t0_map = tuple(rep0["map_odom"])
+            bx0 = rep0["map_body"][0] + 0.04
+            by0 = rep0["map_body"][1] - 0.03
+            rn = max(1e-6, math.hypot(9.50 - bx0, -3.10 - by0))
+            ux, uy = (9.50 - bx0) / rn, (-3.10 - by0) / rn
+            entered_app = False
+            wrote_map = False
+            path_m = 0.0
+            for step_i in range(1, 81):
+                t += 0.02
+                df = None
+                if step_i % 2 == 1:
+                    j = (step_i - 1) // 2
+                    shift = v_rad * max(0, j - delay_frames) * 0.04
+                    c0, s0 = math.cos(t0_map[2]), math.sin(t0_map[2])
+                    pbx = rx * c0 - ry * s0 + t0_map[0] + 0.04
+                    pby = rx * s0 + ry * c0 + t0_map[1] - 0.03
+                    pa = yaw + t0_map[2]
+                    poles = list(real_l[:4]) + [(9.50 + ux * shift, -3.10 + uy * shift, 0.05, 0.10)]
+                    if full_l:
+                        poles.append(real_l[5])
+                    cyls = _to_bg(poles, (pbx, pby, pa))
+                    df = _render_cylinders_depth(cyls, sim_time_s=t, step_index=14000 + step_i, w=424, h=240)
+                out = mgr.step(_mk_packet(t, 14000 + step_i, df), _mk_odom(t, rx, ry, yaw))
+                vx, vy, wz = float(out.cmd.vx), float(out.cmd.vy), float(out.cmd.wz)
+                path_m += math.hypot(vx, vy) * 0.02
+                cy, sy = math.cos(yaw), math.sin(yaw)
+                rx += (cy * vx - sy * vy) * 0.02
+                ry += (sy * vx + cy * vy) * 0.02
+                yaw = math.atan2(math.sin(yaw + wz * 0.02), math.cos(yaw + wz * 0.02))
+                rep = mgr.report()
+                if rep["phase"] == "APPROACH":
+                    entered_app = True
+                if tuple(rep["map_odom"]) != t0_map:
+                    wrote_map = True
+            return entered_app, wrote_map, path_m
+        finally:
+            mgr.close()
+
+    app_off_s, wrote_off_s, _ = run_offset_world(0.0, 0, full_l=True)
+    assert app_off_s and wrote_off_s, "Offset-world (+40,-30mm) static L failed to lock!"
+    for dly_f in (6, 7, 8, 9, 10):
+        for v_rad in (0.25, -0.25, 0.35):
+            app_o, wrote_o, dist_o = run_offset_world(v_rad, dly_f, full_l=False)
+            assert not app_o and not wrote_o and dist_o < 1e-9, (
+                f"Offset-world delayed({dly_f*0.04:.2f}s) v={v_rad} leaked lock={app_o} write={wrote_o} dist={dist_o}"
+            )
 
     # Steady slow & medium radial decoys (+/-0.25, +0.35, +0.50 m/s)
     for v_rad, off in [(0.25, -0.05), (-0.25, 0.05), (0.35, -0.05), (0.50, -0.05)]:

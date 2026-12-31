@@ -118,6 +118,7 @@ private:
     void settle_bridge(const LegOdomState& odom, const std::array<double,12>& joints);
     bool aligned() const;
     void clear_observations();
+    void clear_pending_lock();
     void rollback_unmoved_approach(const char* why);
     std::string config_;
     Route route_;
@@ -147,6 +148,11 @@ private:
     int dynamic_rejected_ = 0, prior_rejected_ = 0;
     double blocked_since_ = -1., degraded_since_ = -1.;
     bool bridge_fixed_ = false, stable_lock_ = false, scan_started_ = false;
+    bool pending_lock_ = false;
+    double pending_since_ = -1.;
+    Pose pending_map_{};
+    int pending_depth_frames_ = 0;
+    std::vector<XY> pending_short_odom_;
     Pose entry_fit_;
     bool entry_refined_ = false;
     bool applied_ = false, ever_moved_ = false;
@@ -166,6 +172,8 @@ private:
         XY robust_xy = XY::Zero();
         bool dynamic = false;
         bool confirmed_static = false;
+        bool radial_drift_suspect = false;
+        bool radial_ramp_suspect = false;
         std::deque<std::pair<double,XY>> pts;
     };
     bool last_depth_healthy_ = false;

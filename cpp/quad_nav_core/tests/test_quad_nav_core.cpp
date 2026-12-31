@@ -2715,7 +2715,7 @@ void test_stage7_relay_and_anticrowd() {
                         dv = mk_df(t, 9000 + i, dyn_depth, dyn_mask);
                         df = &dv;
                     }
-                    const bool inject = (lock_i > 0 && i == lock_i + 14);
+                    const bool inject = (lock_i > 0 && i == lock_i + 3);
                     const LegOdomHealth h_use = inject ? fault_h : LegOdomHealth::kHealthy;
                     const int st_use = inject ? (fault_h == LegOdomHealth::kAirborne ? 0 : 1) : 4;
                     const double cf_use = inject ? 0.30 : 0.92;
@@ -3007,6 +3007,54 @@ void test_obstacle_relocalizer_observable_dofs_and_gates() {
             check(reloc.observe(obs_fut, od_ok, res) == Status::kOk &&
                       res.status == RelocStatus::kRejectedDuplicateStamp && !res.applied,
                   "Reloc strictly rejects synthetic future observation timestamp");
+        }
+
+        // Gate 0 strict clock validation: zero, negative, NaN, and +Inf odom/obs timestamps MUST all be rejected!
+        {
+            const double bad_clocks[] = {
+                0.0,
+                -1.0,
+                std::numeric_limits<double>::quiet_NaN(),
+                std::numeric_limits<double>::infinity(),
+            };
+            for (double bad_t : bad_clocks) {
+                ObstacleRelocalizer r_bad;
+                r_bad.reset(Pose2D{0.0, 0.0, 0.0});
+                ObstacleRelocResult rb{};
+                for (int k = 1; k <= 3; ++k) {
+                    LegOdomState od_bad = make_healthy_odom(0.0, 0.0, 0.0);
+                    od_bad.sim_time_s = bad_t;
+                    ObstacleRelocObservation ob{};
+                    ob.sim_time_s = 0.01 * k;
+                    ob.landmark_id = 2;
+                    ob.dof_mode = RelocDofMode::kFull3Dof;
+                    ob.feature_odom = Pose2D{0.80, 0.0, 0.0};
+                    ob.prior_map = Pose2D{1.00, 0.0, 0.0};
+                    ob.det_confidence = 0.95;
+                    check(r_bad.observe(ob, od_bad, rb) == Status::kOk &&
+                              rb.status == RelocStatus::kRejectedOdomUnhealthy && !rb.applied,
+                          "Reloc Gate 0 rejects zero/negative/non-finite odom timestamp");
+                }
+                check(r_bad.applied_count() == 0 && std::abs(r_bad.T_map_odom().x) < 1e-12,
+                      "Reloc Gate 0 bad odom clock leaves applied_count and T_map_odom unchanged");
+
+                // Bad observation timestamp with valid positive odom clock
+                r_bad.reset(Pose2D{0.0, 0.0, 0.0});
+                LegOdomState od_pos = make_healthy_odom(0.0, 0.0, 0.0);
+                od_pos.sim_time_s = 1.0;
+                ObstacleRelocObservation ob_bad{};
+                ob_bad.sim_time_s = bad_t;
+                ob_bad.landmark_id = 2;
+                ob_bad.dof_mode = RelocDofMode::kFull3Dof;
+                ob_bad.feature_odom = Pose2D{0.80, 0.0, 0.0};
+                ob_bad.prior_map = Pose2D{1.00, 0.0, 0.0};
+                ob_bad.det_confidence = 0.95;
+                check(r_bad.observe(ob_bad, od_pos, rb) == Status::kOk &&
+                          rb.status == RelocStatus::kRejectedDuplicateStamp && !rb.applied,
+                      "Reloc Gate 0 rejects zero/negative/non-finite observation timestamp");
+                check(r_bad.applied_count() == 0 && std::abs(r_bad.T_map_odom().x) < 1e-12,
+                      "Reloc Gate 0 bad obs clock leaves applied_count and T_map_odom unchanged");
+            }
         }
 
         for (int k = 0; k < 5; ++k) {

@@ -230,7 +230,7 @@ Status ObstacleRelocalizer::observe(
     out.required_votes = cfg_.min_consistent_votes;
     out.T_map_odom = T_map_odom_;
 
-    if (!std::isfinite(obs.sim_time_s) || !std::isfinite(obs.det_confidence) ||
+    if (!std::isfinite(obs.det_confidence) ||
         !std::isfinite(obs.fit_rms_m) ||
         !is_finite_pose(obs.feature_odom) || !is_finite_pose(obs.prior_map)) {
         return Status::kNonFiniteValue;
@@ -244,17 +244,23 @@ Status ObstacleRelocalizer::observe(
     out.map_body = body_old;
     out.pending_votes = static_cast<int32_t>(votes_.size());
 
-    // Gate 0: Duplicate & synthetic future-timestamp guard (same landmark on same depth frame
-    // or synthetic timestamps ahead of odom_state.sim_time_s must never double-vote)
-    if (obs.landmark_id == last_obs_landmark_id_ &&
-        last_obs_time_s_ >= 0.0 &&
-        obs.sim_time_s <= last_obs_time_s_ + 1e-9) {
+    // Gate 0: Strict positive finite timestamp & duplicate/future-stamp guard.
+    // Unconditionally reject zero, negative, or non-finite odom/observation clocks BEFORE any voting.
+    if (!std::isfinite(odom_state.sim_time_s) || odom_state.sim_time_s <= 0.0) {
+        out.status = RelocStatus::kRejectedOdomUnhealthy;
+        return Status::kOk;
+    }
+    if (!std::isfinite(obs.sim_time_s) || obs.sim_time_s <= 0.0) {
         out.status = RelocStatus::kRejectedDuplicateStamp;
         return Status::kOk;
     }
-    if (std::isfinite(odom_state.sim_time_s) &&
-        odom_state.sim_time_s > 0.0 &&
-        obs.sim_time_s > odom_state.sim_time_s + 1e-6) {
+    if (obs.sim_time_s > odom_state.sim_time_s + 1e-6) {
+        out.status = RelocStatus::kRejectedDuplicateStamp;
+        return Status::kOk;
+    }
+    if (obs.landmark_id == last_obs_landmark_id_ &&
+        last_obs_time_s_ >= 0.0 &&
+        obs.sim_time_s <= last_obs_time_s_ + 1e-9) {
         out.status = RelocStatus::kRejectedDuplicateStamp;
         return Status::kOk;
     }

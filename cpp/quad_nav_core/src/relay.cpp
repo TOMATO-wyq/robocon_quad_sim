@@ -57,6 +57,12 @@ void Manager::stop(const char* why) {
     reason_=why;
     change(Phase::Hold);
 }
+void Manager::clear_pending_lock() {
+    pending_lock_=false;
+    pending_since_=-1.;
+    pending_depth_frames_=0;
+    pending_short_odom_.clear();
+}
 void Manager::clear_observations() {
     current_posts_={};
     history_.reset(); views_.clear(); pole_tracks_.clear(); poles_.reset(); coverage_={};
@@ -69,6 +75,7 @@ void Manager::clear_observations() {
     blocked_since_=-1.;
     healthy_=0;
     scan_started_=false;
+    clear_pending_lock();
     approach_moved_=false;
     approach_abort_=false;
     approach_short_odom_.clear();
@@ -313,8 +320,10 @@ void Manager::observe_poles(double stamp, const Pose& at) {
         // zero-mean / oscillatory D435i radial jitter on static 3 m posts cleanly confirmed.
         bool radial_sustained_mover = false;
         bool radial_drift_suspect = false;
+        tr.radial_drift_suspect = false;
+        tr.radial_ramp_suspect = false;
         const double span_t = stamp - tr.pts.front().first;
-        if (tr.pts.size() >= 5 && span_t >= 0.155) {
+        if (tr.pts.size() >= 4 && span_t >= 0.115) {
             const std::size_t n_pts = tr.pts.size();
             const double t0 = tr.pts.front().first;
             std::vector<double> ts(n_pts), rs(n_pts);
@@ -361,6 +370,26 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                 out_dr_half = std::abs(median_dbl(r_late) - median_dbl(r_early));
             };
 
+            // 4-point monotonic startup ramp detector: defers pre-commit map publication by 1-2
+            // frames without poisoning static tracks, catching delayed radial takeoff up to
+            // 0.12 s before commit so 5/6-point tail checks can cleanly abort before map write.
+            if (n_pts >= 4) {
+                double sp_4 = 0.0, vr_4 = 0.0, r2_4 = 0.0, rms_4 = 0.0, dr_end_4 = 0.0, dr_half_4 = 0.0;
+                eval_radial_window(n_pts - 4, n_pts, sp_4, vr_4, r2_4, rms_4, dr_end_4, dr_half_4);
+                const double r0 = rs[n_pts - 4];
+                const double r1 = rs[n_pts - 3];
+                const double r2v = rs[n_pts - 2];
+                const double r3 = rs[n_pts - 1];
+                const double sgn = (r3 >= r0) ? 1.0 : -1.0;
+                const bool mono_3 = (sgn * (r1 - r0) > 0.002) &&
+                                    (sgn * (r2v - r1) > 0.002) &&
+                                    (sgn * (r3 - r2v) > 0.002);
+                if (mono_3 && sp_4 >= 0.115 && std::abs(vr_4) >= 0.18 && dr_end_4 >= 0.022 &&
+                    r2_4 >= 0.88 && rms_4 <= 0.008) {
+                    tr.radial_ramp_suspect = true;
+                }
+            }
+
             if (n_pts >= 6 && span_t >= 0.195) {
                 double sp_f = 0.0, vr_f = 0.0, r2_f = 0.0, rms_f = 0.0, dr_end_f = 0.0, dr_half_f = 0.0;
                 eval_radial_window(0, n_pts, sp_f, vr_f, r2_f, rms_f, dr_end_f, dr_half_f);
@@ -378,7 +407,7 @@ void Manager::observe_poles(double stamp, const Pose& at) {
             }
 
             // Recent-tail monotonic startup check (catches delayed radial takeoff after static dwell
-            // before a 3-vote lock can ever commit map->odom or enter APPROACH).
+            // before a candidate lock can ever commit map->odom or enter APPROACH).
             if (n_pts >= 5) {
                 double sp_t = 0.0, vr_t = 0.0, r2_t = 0.0, rms_t = 0.0, dr_end_t = 0.0, dr_half_t = 0.0;
                 eval_radial_window(n_pts - 5, n_pts, sp_t, vr_t, r2_t, rms_t, dr_end_t, dr_half_t);
@@ -396,6 +425,7 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                 }
             }
         }
+        tr.radial_drift_suspect = radial_drift_suspect;
 
         const bool was_dynamic = tr.dynamic;
         // Aligned static-confirmation and dynamic-revocation thresholds:
@@ -459,8 +489,8 @@ void Manager::observe_poles(double stamp, const Pose& at) {
             eff_spread_r = dev_r[q_idx];
         }
 
-        const int req_static_hits = (range_m > 1.8) ? 10 : 7;
-        const double req_static_span = (range_m > 1.8) ? 0.355 : 0.235;
+        const int req_static_hits = 7;
+        const double req_static_span = 0.235;
         if (tr.dynamic) {
             if (!was_dynamic) {
                 matches_ = 0;
@@ -944,6 +974,7 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
                 matches_=0;
                 stable_lock_=false;
                 last_match_=-1.;
+                clear_pending_lock();
                 change(Phase::Observe);
                 scan_started_=false;
                 scan_start_=now_;
@@ -953,36 +984,136 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
         return;
     }
     if (phase_==Phase::Observe) {
-        if (stable_lock_ && now_-last_match_<.09) {
-            if (speed_>.08 || std::abs(rate_)>.12) return;
-            correction_=(candidate_.to_parent(pose_.xy)-body_.xy).norm();
-            if (correction_>.24) { stop("layout_conflict"); return; }
-            pre_lock_map_=map_;
-            yaw_var_at_lock_=od.pose_cov_6x6[35];
-            map_=candidate_;
-            body_=compose(map_,pose_);
-            applied_=true;
-            if (!route_.open(body_.xy,.43,true)) { stop("unsafe_relocalization"); return; }
-            approach_start_xy_=body_.xy;
-            approach_moved_=false;
-            approach_abort_=false;
-            approach_short_odom_.clear();
-            for (const auto& tr : pole_tracks_) {
-                if (tr.dynamic || !tr.confirmed_static || tr.pts.empty()) continue;
-                const XY mp = map_.to_parent(tr.robust_xy);
-                if ((mp - route_.poles[4]).norm() < 0.25 || (mp - route_.poles[5]).norm() < 0.25) {
-                    approach_short_odom_.push_back(tr.robust_xy);
+        if (pending_lock_) {
+            if (mode_==2 && (elapsed>route_.search_seconds || total_turn_>route_.scan_limit)) {
+                clear_pending_lock();
+                recover("search_budget");
+                return;
+            }
+            if (speed_>.10 || std::abs(rate_)>.15) {
+                clear_pending_lock();
+                return;
+            }
+            if (depth!=nullptr && last_depth_healthy_) {
+                bool any_dynamic_or_drift = false;
+                bool any_ramp_suspect = false;
+                bool any_unconfirmed_glitch = false;
+                std::vector<XY> live_short;
+                live_short.reserve(pending_short_odom_.size());
+                for (const auto& sp : pending_short_odom_) {
+                    const PoleTrack* best_tr = nullptr;
+                    double best_d = 0.22;
+                    for (const auto& tr : pole_tracks_) {
+                        if (tr.pts.empty()) continue;
+                        if ((tr.dynamic || tr.radial_drift_suspect) &&
+                            ((tr.anchor_xy - sp).norm() <= 0.22 || (tr.pts.back().second - sp).norm() <= 0.22)) {
+                            any_dynamic_or_drift = true;
+                            break;
+                        }
+                        if (!tr.dynamic && (now_ - tr.last_t) <= 0.09) {
+                            const double d = (tr.pts.back().second - sp).norm();
+                            if (d <= best_d) {
+                                best_d = d;
+                                best_tr = &tr;
+                            }
+                        }
+                    }
+                    if (any_dynamic_or_drift) break;
+                    if (best_tr != nullptr) {
+                        if (best_tr->radial_drift_suspect) {
+                            any_dynamic_or_drift = true;
+                            break;
+                        }
+                        if (best_tr->radial_ramp_suspect) {
+                            any_ramp_suspect = true;
+                        }
+                        if (!best_tr->confirmed_static) {
+                            any_unconfirmed_glitch = true;
+                        }
+                        live_short.push_back(best_tr->robust_xy);
+                    }
+                }
+                if (any_dynamic_or_drift || live_short.empty()) {
+                    clear_pending_lock();
+                    stable_lock_=false;
+                    matches_=0;
+                    last_match_=-1.;
+                    return;
+                }
+                ++pending_depth_frames_;
+                // Refresh staged candidate with the latest consistent multi-frame fit (still unpublished)
+                if (stable_lock_ && now_-last_match_<=.09 &&
+                    (candidate_.to_parent(pose_.xy) - pending_map_.to_parent(pose_.xy)).norm() <= 0.06 &&
+                    std::abs(wrap(candidate_.yaw - pending_map_.yaw)) <= 0.03) {
+                    pending_map_ = candidate_;
+                }
+                const double pending_elapsed = now_ - pending_since_;
+                if (pending_elapsed >= 0.235 && pending_depth_frames_ >= 6) {
+                    if (any_ramp_suspect || any_unconfirmed_glitch) {
+                        if (pending_elapsed >= 0.45) {
+                            clear_pending_lock();
+                            stable_lock_=false;
+                            matches_=0;
+                            last_match_=-1.;
+                        }
+                        return;
+                    }
+                    const double corr = (pending_map_.to_parent(pose_.xy) - body_.xy).norm();
+                    if (corr > 0.24) {
+                        clear_pending_lock();
+                        stop("layout_conflict");
+                        return;
+                    }
+                    const Pose cand_body = compose(pending_map_, pose_);
+                    if (!route_.open(cand_body.xy, .43, true)) {
+                        clear_pending_lock();
+                        stop("unsafe_relocalization");
+                        return;
+                    }
+                    // Atomic map->odom publication and Phase::Approach transition AFTER full pre-commit verification
+                    pre_lock_map_ = map_;
+                    yaw_var_at_lock_ = od.pose_cov_6x6[35];
+                    correction_ = corr;
+                    map_ = pending_map_;
+                    body_ = cand_body;
+                    applied_ = true;
+                    approach_start_xy_ = body_.xy;
+                    approach_moved_ = false;
+                    approach_abort_ = false;
+                    approach_short_odom_ = std::move(live_short);
+                    clear_pending_lock();
+                    change(Phase::Approach);
+                    return;
                 }
             }
-            if (approach_short_odom_.empty()) {
-                map_=pre_lock_map_;
-                body_=compose(map_,pose_);
-                applied_=false;
+            // Hold strictly stationary during pre-commit candidate verification (map_ untouched!)
+            return;
+        }
+        if (stable_lock_ && now_-last_match_<.09) {
+            if (speed_>.08 || std::abs(rate_)>.12) return;
+            const double corr=(candidate_.to_parent(pose_.xy)-body_.xy).norm();
+            if (corr>.24) { stop("layout_conflict"); return; }
+            const Pose cand_body=compose(candidate_,pose_);
+            if (!route_.open(cand_body.xy,.43,true)) { stop("unsafe_relocalization"); return; }
+            std::vector<XY> cand_short;
+            for (const auto& tr : pole_tracks_) {
+                if (tr.dynamic || !tr.confirmed_static || tr.pts.empty()) continue;
+                const XY mp = candidate_.to_parent(tr.robust_xy);
+                if ((mp - route_.poles[4]).norm() < 0.25 || (mp - route_.poles[5]).norm() < 0.25) {
+                    cand_short.push_back(tr.robust_xy);
+                }
+            }
+            if (cand_short.empty()) {
                 stable_lock_=false;
                 matches_=0;
                 return;
             }
-            change(Phase::Approach);
+            // Stage candidate without mutating map_ or entering Phase::Approach until 0.24 s pre-commit verification passes
+            pending_lock_=true;
+            pending_since_=now_;
+            pending_map_=candidate_;
+            pending_depth_frames_=0;
+            pending_short_odom_=std::move(cand_short);
             return;
         }
         if (mode_!=2) {
@@ -998,7 +1129,7 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
         double predicted=wrap(body_.yaw+bearing(body_,visible));
         if (!scan_started_) { target_yaw_=predicted; scan_started_=true; }
         if (turn(wrap(target_yaw_-body_.yaw),out)) {
-            const int dwell_frames = (seen_>=2 || matches_>0) ? 18 : 4;
+            const int dwell_frames = (seen_>=2 || matches_>0) ? 16 : 4;
             if (depth && ++settled_>=dwell_frames) {
                 target_yaw_=coverage_.next(predicted,half_fov_,direction_);
                 settled_=0;
@@ -1019,13 +1150,11 @@ void Manager::run(const LegOdomState& od,const std::array<double,12>& q,
         }
         // Hard invariant guard: never allow planar translation or latch approach_moved_
         // if an unmoved Approach lost its live short-arm verification evidence or lock.
+        // Note: the 0.24 s stationary pre-motion hold already completed in Observe before
+        // publishing map_ and entering Approach, so Approach begins its in-place turn toward
+        // staging immediately while keeping unmoved-Approach rollback active until translation.
         if (!approach_moved_ && (!applied_ || approach_short_odom_.empty())) {
             rollback_unmoved_approach("approach_missing_short_arm_evidence");
-            return;
-        }
-        // Hold stationary briefly right after lock so observe_poles() confirms locked short-arm
-        // stability before turning away from the L-poles.
-        if (!approach_moved_ && elapsed < 0.24) {
             return;
         }
         // Brake short of staging along the incoming tangent. The final turn
