@@ -40,7 +40,7 @@ from quad_nav import (
     ProprioPacket,
     VelocityCmd,
 )
-from quad_nav.adapters import SimSensorAdapter
+from quad_nav.adapters import D435iNoiseConfig, SimSensorAdapter, make_sensor_adapter
 from quad_nav.eval import TruthLogger, is_robot_fallen
 from quad_nav.eval.mission_metrics import arena_exit_reached, arena_feet, foot_snapshot
 from quad_sim.runner import MuJoCoSim2SimRunner
@@ -514,6 +514,8 @@ def run_fsm_bench(
     seed: int = 202706,
     capture_trap_dir: Path | None = None,
     max_trap_shots: int = 2,
+    spawn_x_center: float = -4.02,
+    noise_preset: str = "ideal",
 ) -> dict[str, Any]:
     """Full RoughPit vision + C++ RoughPitSkillFSM closed-loop benchmark (exact Stage 6 protocol)."""
     cam_cfg = CameraConfig.from_yaml(CAMERA_YAML)
@@ -523,17 +525,24 @@ def run_fsm_bench(
         camera_cfg=cam_cfg,
         enable_camera=True,
     )
-    adapter = SimSensorAdapter(runner, include_rgb_for_vis=False)
     truth = TruthLogger(purpose="evaluation_only")
     trials = []
     trap_shots_saved = 0
+    t0_penetrations = 0
     try:
         for tid in range(n_trials):
+            if noise_preset == "ideal":
+                adapter = make_sensor_adapter(runner, None, include_rgb_for_vis=False)
+            else:
+                ncfg = D435iNoiseConfig.from_preset(
+                    noise_preset, seed=seed, scenario_id=9, trial_id=tid
+                )
+                adapter = make_sensor_adapter(runner, ncfg, include_rgb_for_vis=False)
             rng = np.random.default_rng(seed + tid * 97 + int(ObstacleType.ROUGH_PIT) * 10000)
             dx = float(rng.uniform(-0.18, 0.22))
             dy = float(rng.uniform(-0.16, 0.16))
             dyaw = math.radians(float(rng.uniform(-8.0, 8.0)))
-            spawn = (-3.80 + dx, 1.95 + dy, 0.306)
+            spawn = (spawn_x_center + dx, 1.95 + dy, 0.306)
             yaw0 = math.pi + dyaw
             spec = MissionStageSpec(
                 ObstacleType.ROUGH_PIT,
@@ -547,6 +556,21 @@ def run_fsm_bench(
             mgr = CppMissionManager([spec])
             adapter.reset(spawn_pos=spawn, spawn_quat_wxyz=_yaw_quat(yaw0))
             truth.clear()
+
+            # Audit t=0 obstacle interpenetration (foot/shank vs non-floor geoms)
+            t0_obs_pen = False
+            for ci in range(int(runner.data.ncon)):
+                con = runner.data.contact[ci]
+                g1 = mujoco.mj_id2name(runner.model, mujoco.mjtObj.mjOBJ_GEOM, int(con.geom1)) or ""
+                g2 = mujoco.mj_id2name(runner.model, mujoco.mjtObj.mjOBJ_GEOM, int(con.geom2)) or ""
+                if float(con.dist) < -0.005 and "floor" not in g1 and "floor" not in g2:
+                    if ("link_collision" in g1 and "link_collision" not in g2) or (
+                        "link_collision" in g2 and "link_collision" not in g1
+                    ):
+                        t0_obs_pen = True
+                        break
+            if t0_obs_pen:
+                t0_penetrations += 1
 
             cmd = VelocityCmd()
             fell = False
@@ -616,6 +640,9 @@ def run_fsm_bench(
             trials.append(
                 {
                     "trial": tid,
+                    "spawn": [round(float(v), 4) for v in spawn],
+                    "yaw0_deg": round(math.degrees(yaw0), 2),
+                    "t0_obstacle_penetration": t0_obs_pen,
                     "passed": passed,
                     "fell": fell,
                     "completed": completed,
@@ -634,15 +661,15 @@ def run_fsm_bench(
                 }
             )
             print(
-                f"  [fsm t{tid:02d}] pass={int(passed)} fell={int(fell)} trap={int(trapped)} "
+                f"  [fsm t{tid:02d}] pass={int(passed)} fell={int(fell)} trap={int(trapped)} pen0={int(t0_obs_pen)} "
                 f"st={st_name} hr={hr_name} cminZ={trials[-1]['min_foot_z_corner_mm']}mm "
                 f"t={elapsed_s:.2f}s end={trials[-1]['final_pos']}",
                 flush=True,
             )
             mgr.close()
             odom.close()
+            adapter.close()
     finally:
-        adapter.close()
         runner.close()
 
     n_pass = sum(1 for t in trials if t["passed"])
@@ -661,6 +688,9 @@ def run_fsm_bench(
     summary = {
         "kind": "rough_pit_vision_fsm",
         "xml_path": str(xml_path),
+        "noise_preset": noise_preset,
+        "spawn_x_center": spawn_x_center,
+        "t0_obstacle_penetrations": t0_penetrations,
         "n_trials": n_trials,
         "passed": n_pass,
         "pass_rate_pct": round(100.0 * n_pass / max(1, n_trials), 1),
@@ -683,10 +713,13 @@ def record_vision_debug_video(
     mode: str = "fsm",
     seed: int = 202706,
     vx_cmd: float = 0.45,
+    spawn_x_center: float = -4.02,
 ) -> dict[str, Any]:
     """
-    Record comparison video with REAL VisionDebugProcessor overlay on depth + 3rd-person chase + top-down corner cam!
+    Record H.264 comparison video with REAL VisionDebugProcessor overlay on depth + 3rd-person chase + top-down corner cam!
     """
+    import imageio_ffmpeg
+
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     cam_cfg = CameraConfig.from_yaml(CAMERA_YAML)
     runner = MuJoCoSim2SimRunner(
@@ -700,13 +733,21 @@ def record_vision_debug_video(
     truth = TruthLogger(purpose="evaluation_only")
     odom = CppLegOdomEstimator()
 
-    # Canvas: 1280 x 720 (top-left 3rd-person 640x360, top-right corner-zoom 640x360,
-    # bottom-left REAL VisionDebug depth 640x360, bottom-right telemetry & foot-Z plot 640x360)
+    # Canvas: 1280 x 720 H.264 (yuv420p)
     W, H = 1280, 720
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(out_mp4), fourcc, 25.0, (W, H))
-    if not writer.isOpened():
-        raise RuntimeError(f"Failed to open VideoWriter: {out_mp4}")
+    writer_gen = imageio_ffmpeg.write_frames(
+        str(out_mp4),
+        (W, H),
+        fps=25.0,
+        codec="libx264",
+        pix_fmt_in="rgb24",
+        pix_fmt_out="yuv420p",
+        output_params=["-crf", "20", "-preset", "fast", "-movflags", "+faststart"],
+    )
+    writer_gen.send(None)
+
+    def _write_bgr(frame_bgr: np.ndarray) -> None:
+        writer_gen.send(np.ascontiguousarray(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)))
 
     runner.model.vis.global_.offwidth = max(int(runner.model.vis.global_.offwidth), 1280)
     runner.model.vis.global_.offheight = max(int(runner.model.vis.global_.offheight), 960)
@@ -718,7 +759,7 @@ def record_vision_debug_video(
         dx = float(rng.uniform(-0.18, 0.22))
         dy = float(rng.uniform(-0.16, 0.16))
         dyaw = math.radians(float(rng.uniform(-8.0, 8.0)))
-        spawn = (-3.80 + dx, 1.95 + dy, 0.306)
+        spawn = (spawn_x_center + dx, 1.95 + dy, 0.306)
         yaw0 = math.pi + dyaw
         spec = MissionStageSpec(
             ObstacleType.ROUGH_PIT, 1.48, 0.95, arm2_length_m=1.48, l_turn_deg=90.0, timeout_s=35.0
@@ -925,7 +966,7 @@ def record_vision_debug_video(
                     for j in range(1, len(pts_g)):
                         cv2.line(canvas, pts_g[j - 1], pts_g[j], (90, 210, 255), 2, cv2.LINE_AA)
 
-                writer.write(canvas)
+                _write_bgr(canvas)
 
             done = fell or passed
             if mgr is not None and k >= 20:
@@ -934,10 +975,10 @@ def record_vision_debug_video(
             if done:
                 # Hold 15 extra frames of end-state for readability
                 for _ in range(15):
-                    writer.write(canvas)
+                    _write_bgr(canvas)
                 break
     finally:
-        writer.release()
+        writer_gen.close()
         rend_chase.close()
         rend_corner.close()
         if mgr is not None:
@@ -984,6 +1025,8 @@ def main() -> None:
     p3.add_argument("--seed", type=int, default=202706)
     p3.add_argument("--trap-dir", type=Path, default=None)
     p3.add_argument("--out-json", type=Path, default=None)
+    p3.add_argument("--spawn-x-center", type=float, default=-4.02)
+    p3.add_argument("--noise", type=str, default="ideal", choices=["ideal", "d435i_nominal", "d435i_harsh"])
 
     p4 = sub.add_parser("record-video")
     p4.add_argument("--xml", type=Path, default=REPO_ROOT / "inputs/Robocon2027.xml")
@@ -993,6 +1036,7 @@ def main() -> None:
     p4.add_argument("--mode", choices=["fsm", "gait"], default="fsm")
     p4.add_argument("--seed", type=int, default=202706)
     p4.add_argument("--vx", type=float, default=0.45)
+    p4.add_argument("--spawn-x-center", type=float, default=-4.02)
 
     args = parser.parse_args()
     if args.cmd == "render-closeups":
@@ -1003,12 +1047,28 @@ def main() -> None:
             args.out_json.parent.mkdir(parents=True, exist_ok=True)
             args.out_json.write_text(json.dumps(res, indent=2))
     elif args.cmd == "bench-fsm":
-        res = run_fsm_bench(args.xml, args.n, args.seed, args.trap_dir)
+        res = run_fsm_bench(
+            args.xml,
+            args.n,
+            args.seed,
+            args.trap_dir,
+            spawn_x_center=args.spawn_x_center,
+            noise_preset=args.noise,
+        )
         if args.out_json:
             args.out_json.parent.mkdir(parents=True, exist_ok=True)
             args.out_json.write_text(json.dumps(res, indent=2))
     elif args.cmd == "record-video":
-        record_vision_debug_video(args.xml, args.out, args.trial, args.label, args.mode, args.seed, args.vx)
+        record_vision_debug_video(
+            args.xml,
+            args.out,
+            args.trial,
+            args.label,
+            args.mode,
+            args.seed,
+            args.vx,
+            spawn_x_center=args.spawn_x_center,
+        )
 
 
 if __name__ == "__main__":

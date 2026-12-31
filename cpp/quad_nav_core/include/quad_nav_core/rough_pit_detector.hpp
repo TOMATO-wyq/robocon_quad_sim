@@ -62,6 +62,24 @@ struct RoughPitDetectionResult {
     bool separator_detected = false;
     int32_t wall_point_count = 0;
 
+    // Live lateral corridor centerline & heading in B_g (C++-only; c_api ABI unchanged).
+    // Works both during outside approach (elevated pit silhouette or raised side walls)
+    // and inside elevated Arm-1 / Arm-2 corridors (outer cliff drop-offs).
+    bool corridor_valid = false;
+    bool corridor_dual_sided = false;
+    std::array<double, 2> corridor_point_bg = {0.0, 0.0};
+    double corridor_yaw_bg = 0.0;
+    double corridor_width_m = 0.0;
+
+    // Exact outer edge of elevated far wall before cliff drop-off onto flat arena floor
+    // (used for Arm-1 L-corner anchoring and Arm-2 exit verification).
+    bool far_dropoff_valid = false;
+    std::array<double, 2> far_dropoff_bg = {0.0, 0.0};
+
+    // True ONLY when an actual flat-floor -> elevated-pit front entrance step was directly
+    // observed in front of the robot (never true when cropped by the near-FOV boundary).
+    bool entrance_front_edge_valid = false;
+
     std::array<double, 9> R_bg_b = {
         1.0, 0.0, 0.0,
         0.0, 1.0, 0.0,

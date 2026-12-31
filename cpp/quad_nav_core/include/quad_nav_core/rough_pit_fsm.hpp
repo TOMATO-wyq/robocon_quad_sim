@@ -90,7 +90,7 @@ private:
     double compute_rear_foot_past_exit(
         const LegOdomState& odom,
         const std::array<double, kNumJoints>& q_joints) const noexcept;
-    bool build_pit_traversal_path(double rx, double ry) noexcept;
+    bool build_pit_traversal_path(double rx, double ry, bool in_place = false) noexcept;
     bool build_search_path(double rx, double ry, double ryaw) noexcept;
     void populate_output(RoughPitFsmOutput& out) const noexcept;
 
@@ -108,6 +108,8 @@ private:
     int32_t lock_votes_ = 0;
     double locked_roughness_m_ = 0.0;
     std::array<double, 3> entrance_odom_ = {0.0, 0.0, 0.0};
+    std::array<double, 2> corner_odom_ = {0.0, 0.0};
+    bool has_corner_odom_ = false;
     std::array<double, 3> exit_odom_ = {0.0, 0.0, 0.0};
     double axis_yaw_odom_ = 0.0;
     double exit_yaw_odom_ = 0.0;
@@ -122,6 +124,20 @@ private:
     double measured_edge_ = 0.0;
     bool confirmed_edge_ = false;
     double last_rear_foot_past_exit_ = -10.0;
+
+    // Live visual anchoring & dual-arm centering state
+    bool corner_anchored_ = false;
+    int32_t corner_anchor_votes_ = 0;
+    double corner_anchor_cand_ = 0.0;
+    double corner_anchor_stamp_ = -1.0;
+    bool entered_arm2_ = false;
+    double last_corridor_stamp_s_ = -1.0;
+
+    // Generic pre-entry zero-progress assist (if a rear foot hooks a curb before pit entry)
+    double pre_entry_best_ent_x_ = 1e9;
+    double pre_entry_progress_time_s_ = -1.0;
+    int32_t pre_entry_unstick_dir_ = 1;
+    double pre_entry_unstick_until_s_ = -1.0;
 };
 
 }  // namespace quad_nav_core

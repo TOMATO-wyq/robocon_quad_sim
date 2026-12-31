@@ -2009,6 +2009,97 @@ void test_stage6_detectors_skills_mission_and_abi_v8() {
         RoughPitDetectionResult r_blocked{};
         check(pit_det.detect(fv, q_id, r_blocked) == Status::kOk, "Stage6 blocked end-wall detect ok");
         check(!r_blocked.paired_wall_ends, "Stage6 perpendicular blocking end wall must NOT claim exit");
+
+        // Case 4: Elevated L-pit Arm-2 corridor (1.00 m wide elevated bed + 0.13 m cliff drop-off on
+        // both sides, offset -0.15 m laterally, terminating at x = 1.05 m) must detect BOTH live
+        // lateral corridor centerline AND zero-shadow far-wall drop-off!
+        const double z_bed = -0.303;      // robot standing ON elevated pit bed (h_rel ~ 0)
+        const double z_arena = z_bed - 0.13;  // arena floor -13 cm below bed
+        const SynthBox elev_arm2{0.65, -0.15, z_bed, 0.40, 0.50, 0.0};  // x in [0.25, 1.05], y in [-0.65, +0.35]
+        render_synthetic_scene(intr, T_bc, z_arena, {elev_arm2}, false, false, depth, mask);
+        fv.sim_time_s = 1.12;
+        fv.step_index = 4;
+        fv.depth_m = depth.data();
+        fv.valid_mask = mask.data();
+        RoughPitDetectionResult r_arm2{};
+        check(pit_det.detect(fv, q_id, r_arm2, z_bed) == Status::kOk, "Stage6 elevated Arm-2 detect ok");
+        check(r_arm2.corridor_valid && std::abs(r_arm2.corridor_point_bg[1] - (-0.15)) < 0.06 &&
+                  std::abs(r_arm2.corridor_yaw_bg) < 0.12,
+              "Stage6 elevated Arm-2 visual corridor centerline accurate within 6 cm");
+        check(r_arm2.far_dropoff_valid && std::abs(r_arm2.far_dropoff_bg[0] - 1.05) < 0.08 &&
+                  r_arm2.paired_wall_ends,
+              "Stage6 elevated Arm-2 far drop-off edge accurate within 8 cm (no shadow bias)");
+    }
+
+    // RoughPitSkillFSM L-pit: Arm-1 far-wall corner anchoring under longitudinal odom drift +
+    // Arm-2 continuous visual centerline re-centering (verifying exit_odom_ & active_path_ actually update!).
+    {
+        RoughPitFsmConfig lcfg{};
+        lcfg.arm1_length_m = 1.48;
+        lcfg.arm2_length_m = 1.48;
+        lcfg.l_turn_deg = 90.0;
+        RoughPitSkillFSM lskill(lcfg);
+        LegOdomState odom{};
+        odom.initialized = true;
+        odom.health = LegOdomHealth::kHealthy;
+        odom.active_stance_legs = 4;
+        odom.confidence = 0.92;
+        odom.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
+        const std::array<double, 12> stand = {
+            0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44};
+        RoughPitDetectionResult det{};
+        det.verdict = EvidenceStatus::kPass;
+        det.entrance_bg = {0.80, 0.0, 0.0};
+        det.entrance_front_edge_valid = true;
+        RoughPitFsmOutput out{};
+        auto step_l = [&](double x, double y, double yaw, const RoughPitDetectionResult* dptr) {
+            odom.sim_time_s += 0.04;
+            odom.pos_odom = {x, y, 0.0};
+            odom.quat_odom_body_wxyz = {std::cos(0.5 * yaw), 0.0, 0.0, std::sin(0.5 * yaw)};
+            check(lskill.step(odom.sim_time_s, odom, 0.0, stand, dptr, out) == Status::kOk,
+                  "Stage6 L-pit FSM step");
+        };
+        // Lock entrance at x = 0.80 -> nominal corner at x = 2.28
+        for (int i = 0; i < lcfg.min_lock_votes; ++i) {
+            det.sim_time_s = odom.sim_time_s + 0.04;
+            step_l(0.0, 0.0, 0.0, &det);
+        }
+        check(out.state == BridgeFsmState::kCross, "Stage6 L-pit locked into CROSS");
+        const double nominal_exit_x = out.exit_odom[0];
+        check(std::abs(nominal_exit_x - 2.28) < 0.05, "Stage6 L-pit nominal corner at 2.28");
+
+        // Simulate +0.25 m longitudinal odom slip on Arm 1: far wall is actually at x_odom = 3.03 (corner at 2.53)
+        RoughPitDetectionResult far_det{};
+        far_det.verdict = EvidenceStatus::kPass;
+        far_det.far_dropoff_valid = true;
+        for (int i = 0; i < 4; ++i) {
+            const double rx = 1.60 + 0.04 * i;
+            far_det.sim_time_s = odom.sim_time_s + 0.04;
+            far_det.far_dropoff_bg = {3.03 - rx, 0.0};
+            step_l(rx, 0.0, 0.0, &far_det);
+        }
+        check(out.exit_odom[0] > nominal_exit_x + 0.15 && std::abs(out.exit_odom[0] - 2.53) < 0.08,
+              "Stage6 Arm-1 far-wall corner anchor shifts corner_odom & exit_odom to absorb slip");
+
+        // Turn 90 deg left into Arm 2 (yaw = +pi/2) with +0.18 m lateral drift (robot at x = 2.53,
+        // true Arm-2 centerline at x = 2.35 -> in B_g facing +Y, x=2.35 is +0.18 m to the LEFT/+Y_bg!).
+        const double yaw_arm2 = 0.5 * 3.14159265358979323846;
+        step_l(2.53, 0.10, yaw_arm2, nullptr);
+        RoughPitDetectionResult arm2_det{};
+        arm2_det.verdict = EvidenceStatus::kPass;
+        arm2_det.corridor_valid = true;
+        arm2_det.corridor_dual_sided = true;
+        arm2_det.corridor_yaw_bg = 0.0;
+        arm2_det.corridor_width_m = 1.00;
+        for (int i = 0; i < 6; ++i) {
+            arm2_det.sim_time_s = odom.sim_time_s + 0.04;
+            arm2_det.corridor_point_bg = {0.80, +0.18};  // centerline is 18 cm to robot's left (x = 2.35)
+            step_l(2.53, 0.20 + 0.05 * i, yaw_arm2, &arm2_det);
+        }
+        check(std::abs(out.exit_odom[0] - 2.35) < 0.06,
+              "Stage6 Arm-2 visual corridor centering shifts exit_odom onto true Arm-2 midline");
+        check(out.vy_cmd > 0.05,
+              "Stage6 Arm-2 visual corridor centering actively commands lateral recovery toward midline");
     }
 
     // PoleSlalomSkillFSM strict ordered alternating passage enforcement:

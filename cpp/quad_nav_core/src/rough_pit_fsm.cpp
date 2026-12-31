@@ -84,6 +84,8 @@ void RoughPitSkillFSM::reset() noexcept {
     lock_votes_ = 0;
     locked_roughness_m_ = 0.0;
     entrance_odom_ = {0.0, 0.0, 0.0};
+    corner_odom_ = {0.0, 0.0};
+    has_corner_odom_ = false;
     exit_odom_ = {0.0, 0.0, 0.0};
     axis_yaw_odom_ = 0.0;
     exit_yaw_odom_ = 0.0;
@@ -98,6 +100,16 @@ void RoughPitSkillFSM::reset() noexcept {
     measured_edge_ = 0.0;
     confirmed_edge_ = false;
     last_rear_foot_past_exit_ = -10.0;
+    corner_anchored_ = false;
+    corner_anchor_votes_ = 0;
+    corner_anchor_cand_ = 0.0;
+    corner_anchor_stamp_ = -1.0;
+    entered_arm2_ = false;
+    last_corridor_stamp_s_ = -1.0;
+    pre_entry_best_ent_x_ = 1e9;
+    pre_entry_progress_time_s_ = -1.0;
+    pre_entry_unstick_dir_ = 1;
+    pre_entry_unstick_until_s_ = -1.0;
     tracker_.reset();
 }
 
@@ -142,31 +154,86 @@ double RoughPitSkillFSM::compute_rear_foot_past_exit(
     return min_past - extension;
 }
 
-bool RoughPitSkillFSM::build_pit_traversal_path(double rx, double ry) noexcept {
+bool RoughPitSkillFSM::build_pit_traversal_path(double rx, double ry, bool in_place) noexcept {
     const double ca = std::cos(axis_yaw_odom_);
     const double sa = std::sin(axis_yaw_odom_);
-    const double corner_x = entrance_odom_[0] + cfg_.arm1_length_m * ca;
-    const double corner_y = entrance_odom_[1] + cfg_.arm1_length_m * sa;
+    const bool turning = (cfg_.arm2_length_m > 0.2 && std::abs(cfg_.l_turn_deg) > 10.0);
+
+    if (!has_corner_odom_) {
+        corner_odom_ = {
+            entrance_odom_[0] + cfg_.arm1_length_m * ca,
+            entrance_odom_[1] + cfg_.arm1_length_m * sa,
+        };
+        if (turning) {
+            exit_yaw_odom_ = wrap_angle(axis_yaw_odom_ + cfg_.l_turn_deg * (kPi / 180.0));
+            const double cb = std::cos(exit_yaw_odom_);
+            const double sb = std::sin(exit_yaw_odom_);
+            exit_odom_ = {
+                corner_odom_[0] + cfg_.arm2_length_m * cb,
+                corner_odom_[1] + cfg_.arm2_length_m * sb,
+                entrance_odom_[2],
+            };
+        } else {
+            exit_yaw_odom_ = axis_yaw_odom_;
+            exit_odom_ = {corner_odom_[0], corner_odom_[1], entrance_odom_[2]};
+        }
+        has_corner_odom_ = true;
+    }
 
     Path2D p{};
-    if (cfg_.arm2_length_m > 0.2 && std::abs(cfg_.l_turn_deg) > 10.0) {
-        exit_yaw_odom_ = wrap_angle(axis_yaw_odom_ + cfg_.l_turn_deg * (kPi / 180.0));
+    if (turning && entered_arm2_) {
+        // Arm 2 visual centerline path: straight down the live-refined Arm-2 centerline!
         const double cb = std::cos(exit_yaw_odom_);
         const double sb = std::sin(exit_yaw_odom_);
-        exit_odom_ = {
-            corner_x + cfg_.arm2_length_m * cb,
-            corner_y + cfg_.arm2_length_m * sb,
-            entrance_odom_[2],
+        const double s_robot = cb * (rx - exit_odom_[0]) + sb * (ry - exit_odom_[1]);
+        const double s_start = std::min(s_robot - 0.05, 0.0);
+        const double s_end = std::max(cfg_.exit_clear_extra_m, s_start + 0.35);
+        const Eigen::Vector2d p0(exit_odom_[0] + s_start * cb, exit_odom_[1] + s_start * sb);
+        const Eigen::Vector2d p1(exit_odom_[0] + s_end * cb, exit_odom_[1] + s_end * sb);
+        if (generate_straight_path(p0, p1, cfg_.path_ds_m, p, true, exit_yaw_odom_, exit_yaw_odom_) != Status::kOk) {
+            return false;
+        }
+    } else if (turning) {
+        const double cb = std::cos(exit_yaw_odom_);
+        const double sb = std::sin(exit_yaw_odom_);
+        const double corner_x = corner_odom_[0];
+        const double corner_y = corner_odom_[1];
+        const double arm1_actual =
+            std::max(0.40, ca * (corner_x - entrance_odom_[0]) + sa * (corner_y - entrance_odom_[1]));
+        const double prog1 = ca * (rx - entrance_odom_[0]) + sa * (ry - entrance_odom_[1]);
+
+        // Build strictly forward monotonic waypoints along Arm 1 -> corner -> Arm 2.
+        // Include a pre-entry centerline alignment point 0.25 m before entrance when outside
+        // so the robot squares up before climbing the 150 mm entrance wall!
+        std::vector<Eigen::Vector2d> wps;
+        wps.reserve(8);
+        auto push_if_far = [&](const Eigen::Vector2d& pt) {
+            if (wps.empty() || (pt - wps.back()).norm() >= 0.08) {
+                wps.push_back(pt);
+            }
         };
-        // L-pit: go straight down arm 1 centerline to corner, blend heading at corner, straight out arm 2!
-        std::vector<Eigen::Vector2d> wps = {
-            Eigen::Vector2d(rx, ry),
-            Eigen::Vector2d(entrance_odom_[0], entrance_odom_[1]),
-            Eigen::Vector2d(entrance_odom_[0] + 0.55 * cfg_.arm1_length_m * ca, entrance_odom_[1] + 0.55 * cfg_.arm1_length_m * sa),
-            Eigen::Vector2d(corner_x, corner_y),
-            Eigen::Vector2d(corner_x + 0.50 * cfg_.arm2_length_m * cb, corner_y + 0.50 * cfg_.arm2_length_m * sb),
-            Eigen::Vector2d(exit_odom_[0] + cfg_.exit_clear_extra_m * cb, exit_odom_[1] + cfg_.exit_clear_extra_m * sb),
-        };
+        if (prog1 < -0.35) {
+            // Pre-entry: start at robot, align to centerline 0.25 m before entrance, then enter square!
+            push_if_far(Eigen::Vector2d(rx, ry));
+            push_if_far(Eigen::Vector2d(entrance_odom_[0] - 0.25 * ca, entrance_odom_[1] - 0.25 * sa));
+            push_if_far(Eigen::Vector2d(entrance_odom_[0], entrance_odom_[1]));
+        } else if (prog1 < -0.05) {
+            push_if_far(Eigen::Vector2d(rx, ry));
+            push_if_far(Eigen::Vector2d(entrance_odom_[0], entrance_odom_[1]));
+        } else {
+            // Already inside Arm 1: start on the visually-corrected centerline at current progress
+            // so tracker cross-track PD pulls the robot cleanly onto centerline!
+            const double s0 = std::clamp(prog1, 0.0, std::max(0.0, arm1_actual - 0.12));
+            push_if_far(Eigen::Vector2d(entrance_odom_[0] + s0 * ca, entrance_odom_[1] + s0 * sa));
+        }
+        const double mid_s = std::max(prog1 + 0.28, 0.55 * arm1_actual);
+        if (mid_s < arm1_actual - 0.14) {
+            push_if_far(Eigen::Vector2d(entrance_odom_[0] + mid_s * ca, entrance_odom_[1] + mid_s * sa));
+        }
+        push_if_far(Eigen::Vector2d(corner_x, corner_y));
+        push_if_far(Eigen::Vector2d(corner_x + 0.50 * cfg_.arm2_length_m * cb, corner_y + 0.50 * cfg_.arm2_length_m * sb));
+        push_if_far(Eigen::Vector2d(exit_odom_[0] + cfg_.exit_clear_extra_m * cb, exit_odom_[1] + cfg_.exit_clear_extra_m * sb));
+
         if (generate_catmull_rom_path(wps, cfg_.path_ds_m, p, false, axis_yaw_odom_, 0.5) != Status::kOk) {
             return false;
         }
@@ -183,12 +250,19 @@ bool RoughPitSkillFSM::build_pit_traversal_path(double rx, double ry) noexcept {
             pt.heading_yaw = wrap_angle(axis_yaw_odom_ + alpha * dyaw);
         }
     } else {
-        exit_yaw_odom_ = axis_yaw_odom_;
-        exit_odom_ = {corner_x, corner_y, entrance_odom_[2]};
+        // Straight rough pit: preserve nominal run-out to exit_odom_ + exit_clear_extra_m
+        const double prog = ca * (rx - entrance_odom_[0]) + sa * (ry - entrance_odom_[1]);
         const double gx = exit_odom_[0] + cfg_.exit_clear_extra_m * ca;
         const double gy = exit_odom_[1] + cfg_.exit_clear_extra_m * sa;
+        Eigen::Vector2d p0(rx, ry);
+        if (in_place && prog >= 0.0) {
+            p0 = Eigen::Vector2d(entrance_odom_[0] + prog * ca, entrance_odom_[1] + prog * sa);
+        }
+        if ((Eigen::Vector2d(gx, gy) - p0).norm() < 0.05) {
+            return true;
+        }
         if (generate_straight_path(
-                Eigen::Vector2d(rx, ry), Eigen::Vector2d(gx, gy), cfg_.path_ds_m, p, true, axis_yaw_odom_, exit_yaw_odom_) !=
+                p0, Eigen::Vector2d(gx, gy), cfg_.path_ds_m, p, true, axis_yaw_odom_, exit_yaw_odom_) !=
             Status::kOk) {
             return false;
         }
@@ -196,14 +270,18 @@ bool RoughPitSkillFSM::build_pit_traversal_path(double rx, double ry) noexcept {
 
     active_path_ = std::move(p);
     has_active_path_ = true;
-    PathTrackerConfig tcfg = cfg_.tracker;
-    tcfg.cruise_speed_m_s = cfg_.cross_speed_m_s;
-    tcfg.min_confidence = cfg_.min_odom_confidence;
-    tcfg.max_tilt_stop_rad = cfg_.max_tilt_stop_rad;
-    tcfg.max_tilt_slow_rad = std::max(0.42, cfg_.max_tilt_stop_rad - 0.14);
-    tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, 5.0);
-    tracker_.configure(tcfg);
-    tracker_.set_path(active_path_);
+    if (in_place) {
+        tracker_.update_path_in_place(active_path_);
+    } else {
+        PathTrackerConfig tcfg = cfg_.tracker;
+        tcfg.cruise_speed_m_s = cfg_.cross_speed_m_s;
+        tcfg.min_confidence = cfg_.min_odom_confidence;
+        tcfg.max_tilt_stop_rad = cfg_.max_tilt_stop_rad;
+        tcfg.max_tilt_slow_rad = std::max(0.42, cfg_.max_tilt_stop_rad - 0.14);
+        tcfg.max_ax_m_s2 = std::max(tcfg.max_ax_m_s2, 5.0);
+        tracker_.configure(tcfg);
+        tracker_.set_path(active_path_);
+    }
     return true;
 }
 
@@ -366,20 +444,42 @@ Status RoughPitSkillFSM::step(
     }
 
     if (state_ == BridgeFsmState::kCross) {
-        // Carbon P1: keep live pit visual feedback during CROSS to gently correct lateral centerline drift
-        // and confirm the real paired-wall exit line!
+        const bool turning = (cfg_.arm2_length_m > 0.2 && std::abs(cfg_.l_turn_deg) > 10.0);
+        const double ca = std::cos(axis_yaw_odom_);
+        const double sa = std::sin(axis_yaw_odom_);
+        const double prog1 = ca * (rx - entrance_odom_[0]) + sa * (ry - entrance_odom_[1]);
+        const double yaw_err1 = wrap_angle(ryaw - axis_yaw_odom_);
+        const double arm1_actual =
+            std::max(0.40, ca * (corner_odom_[0] - entrance_odom_[0]) + sa * (corner_odom_[1] - entrance_odom_[1]));
+
+        // Detect transition into Arm 2 once 90-deg turn completes near the L-corner
+        if (turning && !entered_arm2_ &&
+            prog1 >= arm1_actual - 0.35 &&
+            std::abs(wrap_angle(ryaw - exit_yaw_odom_)) < 0.35) {
+            entered_arm2_ = true;
+            build_pit_traversal_path(rx, ry, true);
+        }
+
+        // Live visual feedback during CROSS:
+        // 1) Exit wall-end / drop-off confirmation (strictly required for kNext),
+        // 2) Pre-entry continuous entrance re-anchoring (eliminates pre-entry slip drift),
+        // 3) Arm-1 far-wall corner anchoring (eliminates gravel longitudinal slip drift),
+        // 4) Dual-arm (Arm 1 + Arm 2) active visual corridor centerline & yaw closed-loop control!
+        bool need_replan = false;
         if (det_opt != nullptr && !det_opt->is_duplicate_frame) {
             const double cy = std::cos(ryaw);
             const double sy = std::sin(ryaw);
+
+            // 1) Confirmed paired exit wall / elevated exit drop-off along exit_yaw_odom_
             if (det_opt->paired_wall_ends && det_opt->sim_time_s > edge_stamp_ &&
-                std::abs(wrap_angle(ryaw + det_opt->axis_yaw_bg - exit_yaw_odom_)) < 0.24) {
+                std::abs(wrap_angle(ryaw + det_opt->axis_yaw_bg - exit_yaw_odom_)) < 0.28) {
                 const auto& e = det_opt->far_edge_bg;
                 const double a = std::cos(exit_yaw_odom_);
                 const double b = std::sin(exit_yaw_odom_);
                 const double edge = a * (rx + cy * e[0] - sy * e[1]) + b * (ry + sy * e[0] + cy * e[1]);
-                if (std::abs(edge - a * exit_odom_[0] - b * exit_odom_[1]) < 0.45) {
+                if (std::abs(edge - a * exit_odom_[0] - b * exit_odom_[1]) < 0.55) {
                     if (edge_stamp_ >= 0.0 &&
-                        (det_opt->sim_time_s - edge_stamp_ > 0.20 || std::abs(candidate_edge_ - edge) > 0.08)) {
+                        (det_opt->sim_time_s - edge_stamp_ > 0.25 || std::abs(candidate_edge_ - edge) > 0.09)) {
                         edge_votes_ = 0;
                     }
                     candidate_edge_ = edge;
@@ -391,25 +491,166 @@ Status RoughPitSkillFSM::step(
                     }
                 }
             }
-            if (det_opt->verdict == EvidenceStatus::kPass) {
-                const double cx_o = rx + cy * det_opt->rough_center_bg[0] - sy * det_opt->rough_center_bg[1];
-                const double cy_o = ry + sy * det_opt->rough_center_bg[0] + cy * det_opt->rough_center_bg[1];
-                const double ca = std::cos(axis_yaw_odom_);
-                const double sa = std::sin(axis_yaw_odom_);
-                // Only apply lateral centerline correction along arm 1 before turning into arm 2
-                const double prog = ca * (rx - entrance_odom_[0]) + sa * (ry - entrance_odom_[1]);
-                if (prog >= -0.20 && prog <= 0.70 * cfg_.arm1_length_m) {
-                    const double lat_err = -sa * (cx_o - entrance_odom_[0]) + ca * (cy_o - entrance_odom_[1]);
-                    if (std::abs(lat_err) <= 0.14) {
-                        const double shift = 0.12 * lat_err;
-                        entrance_odom_[0] += -sa * shift;
-                        entrance_odom_[1] += ca * shift;
-                        exit_odom_[0] += -sa * shift;
-                        exit_odom_[1] += ca * shift;
+
+            // 2) Pre-entry continuous visual re-anchoring while robot is still outside entrance
+            // CRITICAL: Only re-anchor longitudinally when an actual low-floor -> elevated-curb
+            // front entrance step is directly observed (entrance_front_edge_valid), never on FOV crop!
+            if (!entered_arm2_ && prog1 < -0.35 &&
+                det_opt->verdict == EvidenceStatus::kPass &&
+                det_opt->entrance_front_edge_valid &&
+                det_opt->entrance_bg[0] >= 0.48 && det_opt->entrance_bg[0] <= 2.20) {
+                // Track physical forward progress toward entrance for generic stall-unstick detection
+                if (pre_entry_progress_time_s_ < 0.0 ||
+                    det_opt->entrance_bg[0] < pre_entry_best_ent_x_ - 0.06) {
+                    pre_entry_best_ent_x_ = det_opt->entrance_bg[0];
+                    pre_entry_progress_time_s_ = sim_time_s;
+                } else if (sim_time_s - pre_entry_progress_time_s_ > 1.60 &&
+                           sim_time_s > pre_entry_unstick_until_s_ + 0.60) {
+                    pre_entry_unstick_until_s_ = sim_time_s + 0.60;
+                    pre_entry_unstick_dir_ = -pre_entry_unstick_dir_;
+                    pre_entry_progress_time_s_ = sim_time_s;
+                }
+
+                const double ex_o = rx + cy * det_opt->entrance_bg[0] - sy * det_opt->entrance_bg[1];
+                const double ey_o = ry + sy * det_opt->entrance_bg[0] + cy * det_opt->entrance_bg[1];
+                const double yaw_o = wrap_angle(ryaw + det_opt->axis_yaw_bg);
+                const double dpos = std::hypot(ex_o - entrance_odom_[0], ey_o - entrance_odom_[1]);
+                const double dyaw = std::abs(wrap_angle(yaw_o - axis_yaw_odom_));
+                if (dpos <= 0.85 && dyaw <= 0.32) {
+                    const double alpha = det_opt->corridor_dual_sided ? 0.35 : 0.20;
+                    entrance_odom_[0] = (1.0 - alpha) * entrance_odom_[0] + alpha * ex_o;
+                    entrance_odom_[1] = (1.0 - alpha) * entrance_odom_[1] + alpha * ey_o;
+                    axis_yaw_odom_ = wrap_angle(axis_yaw_odom_ + alpha * wrap_angle(yaw_o - axis_yaw_odom_));
+                    const double ca2 = std::cos(axis_yaw_odom_);
+                    const double sa2 = std::sin(axis_yaw_odom_);
+                    corner_odom_ = {
+                        entrance_odom_[0] + cfg_.arm1_length_m * ca2,
+                        entrance_odom_[1] + cfg_.arm1_length_m * sa2,
+                    };
+                    if (turning) {
+                        exit_yaw_odom_ = wrap_angle(axis_yaw_odom_ + cfg_.l_turn_deg * (kPi / 180.0));
+                        const double cb2 = std::cos(exit_yaw_odom_);
+                        const double sb2 = std::sin(exit_yaw_odom_);
+                        exit_odom_ = {
+                            corner_odom_[0] + cfg_.arm2_length_m * cb2,
+                            corner_odom_[1] + cfg_.arm2_length_m * sb2,
+                            entrance_odom_[2],
+                        };
+                    } else {
+                        exit_yaw_odom_ = axis_yaw_odom_;
+                        exit_odom_ = {corner_odom_[0], corner_odom_[1], entrance_odom_[2]};
+                    }
+                    need_replan = true;
+                }
+            }
+
+            // 3) Arm-1 far-wall corner anchoring (pins 90-deg L-turn to true far wall regardless of slip!)
+            if (turning && !entered_arm2_ &&
+                prog1 >= 0.15 &&
+                std::abs(yaw_err1) < 0.32 &&
+                det_opt->far_dropoff_valid &&
+                det_opt->far_dropoff_bg[0] >= 0.48 && det_opt->far_dropoff_bg[0] <= 1.65 &&
+                det_opt->sim_time_s > corner_anchor_stamp_) {
+                const double fx = det_opt->far_dropoff_bg[0];
+                const double fy = det_opt->far_dropoff_bg[1];
+                const double fw_x = rx + cy * fx - sy * fy;
+                const double fw_y = ry + sy * fx + cy * fy;
+                const double fw_s = ca * fw_x + sa * fw_y;
+                // L-corner center lies 0.5*nominal_inner_width + wall_thickness (0.50 m) before outer far-wall face
+                const double corner_s_meas = fw_s - 0.50;
+                const double corner_s_curr = ca * corner_odom_[0] + sa * corner_odom_[1];
+                if (std::abs(corner_s_meas - corner_s_curr) <= 0.70) {
+                    if (corner_anchor_stamp_ >= 0.0 &&
+                        (det_opt->sim_time_s - corner_anchor_stamp_ > 0.30 ||
+                         std::abs(corner_anchor_cand_ - corner_s_meas) > 0.09)) {
+                        corner_anchor_votes_ = 0;
+                    }
+                    corner_anchor_cand_ = corner_s_meas;
+                    corner_anchor_stamp_ = det_opt->sim_time_s;
+                    if (++corner_anchor_votes_ >= 2) {
+                        const double ds_raw = corner_s_meas - corner_s_curr;
+                        const double gain = corner_anchored_ ? 0.35 : 0.70;
+                        const double ds = std::clamp(gain * ds_raw, -0.25, 0.25);
+                        corner_odom_[0] += ca * ds;
+                        corner_odom_[1] += sa * ds;
+                        exit_odom_[0] += ca * ds;
+                        exit_odom_[1] += sa * ds;
+                        corner_anchored_ = true;
+                        need_replan = true;
+                    }
+                }
+            }
+
+            // 4) Active visual corridor centerline & heading closed-loop control (Arm 1 AND Arm 2!)
+            if (det_opt->corridor_valid && det_opt->sim_time_s > last_corridor_stamp_s_) {
+                last_corridor_stamp_s_ = det_opt->sim_time_s;
+                const double px_o = rx + cy * det_opt->corridor_point_bg[0] - sy * det_opt->corridor_point_bg[1];
+                const double py_o = ry + sy * det_opt->corridor_point_bg[0] + cy * det_opt->corridor_point_bg[1];
+                const double yaw_obs = wrap_angle(ryaw + det_opt->corridor_yaw_bg);
+
+                if (turning && entered_arm2_) {
+                    // Arm 2 (south wood arm): continuously center between pit_wall_left & pit_wall_right_bot!
+                    const double cb = std::cos(exit_yaw_odom_);
+                    const double sb = std::sin(exit_yaw_odom_);
+                    const double lat_shift = -sb * (px_o - exit_odom_[0]) + cb * (py_o - exit_odom_[1]);
+                    const double dyaw_obs = wrap_angle(yaw_obs - exit_yaw_odom_);
+                    if (std::abs(lat_shift) <= 0.35 && std::abs(dyaw_obs) <= 0.28) {
+                        const double a_lat = det_opt->corridor_dual_sided ? 0.35 : 0.22;
+                        const double a_yaw = det_opt->corridor_dual_sided ? 0.25 : 0.14;
+                        const double d_lat = std::clamp(a_lat * lat_shift, -0.07, 0.07);
+                        const double d_yaw = std::clamp(a_yaw * dyaw_obs, -0.05, 0.05);
+                        // Shift Arm-2 centerline laterally and gently refine Arm-2 heading about current progress
+                        const double s_rem = cb * (exit_odom_[0] - rx) + sb * (exit_odom_[1] - ry);
+                        corner_odom_[0] += -sb * d_lat;
+                        corner_odom_[1] += cb * d_lat;
+                        exit_odom_[0] += -sb * d_lat;
+                        exit_odom_[1] += cb * d_lat;
+                        if (std::abs(d_yaw) > 1e-4) {
+                            exit_yaw_odom_ = wrap_angle(exit_yaw_odom_ + d_yaw);
+                            const double cb_n = std::cos(exit_yaw_odom_);
+                            const double sb_n = std::sin(exit_yaw_odom_);
+                            // Rotate exit_odom_ around current centerline projection so exit distance stays invariant
+                            const double lat_r = -sb * (rx - exit_odom_[0]) + cb * (ry - exit_odom_[1]);
+                            const double proj_x = rx - (-sb) * lat_r;
+                            const double proj_y = ry - cb * lat_r;
+                            exit_odom_[0] = proj_x + s_rem * cb_n;
+                            exit_odom_[1] = proj_y + s_rem * sb_n;
+                        }
+                        need_replan = true;
+                    }
+                } else if (!entered_arm2_ && prog1 >= -0.40 && prog1 <= arm1_actual - 0.35 &&
+                           std::abs(yaw_err1) < 0.30) {
+                    // Arm 1 (or straight pit): active lateral centerline + yaw correction
+                    const double lat_shift = -sa * (px_o - entrance_odom_[0]) + ca * (py_o - entrance_odom_[1]);
+                    const double dyaw_obs = wrap_angle(yaw_obs - axis_yaw_odom_);
+                    if (std::abs(lat_shift) <= 0.25 && std::abs(dyaw_obs) <= 0.24) {
+                        const double a_lat = det_opt->corridor_dual_sided ? 0.28 : 0.18;
+                        const double d_lat = std::clamp(a_lat * lat_shift, -0.05, 0.05);
+                        entrance_odom_[0] += -sa * d_lat;
+                        entrance_odom_[1] += ca * d_lat;
+                        corner_odom_[0] += -sa * d_lat;
+                        corner_odom_[1] += ca * d_lat;
+                        exit_odom_[0] += -sa * d_lat;
+                        exit_odom_[1] += ca * d_lat;
+                        if (det_opt->corridor_dual_sided) {
+                            const double d_yaw = std::clamp(0.15 * dyaw_obs, -0.03, 0.03);
+                            axis_yaw_odom_ = wrap_angle(axis_yaw_odom_ + d_yaw);
+                            if (turning) {
+                                exit_yaw_odom_ = wrap_angle(axis_yaw_odom_ + cfg_.l_turn_deg * (kPi / 180.0));
+                            } else {
+                                exit_yaw_odom_ = axis_yaw_odom_;
+                            }
+                        }
+                        need_replan = true;
                     }
                 }
             }
         }
+
+        if (need_replan) {
+            build_pit_traversal_path(rx, ry, true);
+        }
+
         last_rear_foot_past_exit_ = compute_rear_foot_past_exit(odom_state, q_joints);
         TrackerOutput tout{};
         tracker_.track(odom_state, dt, tout, odom_age_s);
@@ -418,11 +659,30 @@ Status RoughPitSkillFSM::step(
         out.vy_cmd = tout.vy_cmd;
         out.wz_cmd = tout.wz_cmd;
 
+        // Pre-entry alignment gate: finish centering & squaring yaw before climbing the 150 mm entrance lip
+        if (!entered_arm2_ && prog1 >= -0.55 && prog1 <= -0.06) {
+            const double ca_now = std::cos(axis_yaw_odom_);
+            const double sa_now = std::sin(axis_yaw_odom_);
+            const double lat_now = -sa_now * (rx - entrance_odom_[0]) + ca_now * (ry - entrance_odom_[1]);
+            const double yaw_now = wrap_angle(ryaw - axis_yaw_odom_);
+            if (std::abs(lat_now) > 0.085 || std::abs(yaw_now) > 0.13) {
+                const double vx_cap = (prog1 > -0.30) ? 0.06 : 0.16;
+                out.vx_cmd = std::min(out.vx_cmd, vx_cap);
+            }
+        }
+        // Generic pre-entry zero-progress assist if a rear foot is hooked on an obstacle lip behind
+        if (!entered_arm2_ && prog1 < -0.25 && sim_time_s < pre_entry_unstick_until_s_) {
+            out.vx_cmd = std::max(out.vx_cmd, 0.24);
+            out.vy_cmd = std::clamp(
+                out.vy_cmd + 0.18 * static_cast<double>(pre_entry_unstick_dir_),
+                -cfg_.tracker.max_vy_m_s,
+                cfg_.tracker.max_vy_m_s);
+        }
+
         // Loose footing can advance FK odometry while the body is still in the pit.
         // On a straight traversal, keep the planned run-out up to the tracker goal.
         // A turn uses the second arm's exit line, which can move with wall observations.
-        const bool turning = cfg_.arm2_length_m > 0.2 && std::abs(cfg_.l_turn_deg) > 10.0;
-        if (tout.reached || (turning && last_rear_foot_past_exit_ >= cfg_.rear_foot_clear_margin_m)) {
+        if (tout.reached || (turning && entered_arm2_ && last_rear_foot_past_exit_ >= cfg_.rear_foot_clear_margin_m)) {
             state_ = BridgeFsmState::kVerify;
             verify_settled_ticks_ = 0;
         }
@@ -437,7 +697,7 @@ Status RoughPitSkillFSM::step(
         if (last_rear_foot_past_exit_ < clear_req) {
             out.vx_cmd = 0.22;
             out.vy_cmd = 0.0;
-            out.wz_cmd = 0.0;
+            out.wz_cmd = std::clamp(1.5 * wrap_angle(exit_yaw_odom_ - ryaw), -0.35, 0.35);
             verify_settled_ticks_ = 0;
         } else {
             out.vx_cmd = 0.0;

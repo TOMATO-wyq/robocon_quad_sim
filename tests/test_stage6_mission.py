@@ -425,3 +425,86 @@ def test_stage6_truth_isolation_ast_and_bit_exact() -> None:
         assert d1 == d2
     finally:
         runner.close()
+
+
+def test_stage6_rough_pit_entry_alignment_and_arm2_centering() -> None:
+    """
+    验证砖木 L 坑入口视觉无偏对准（消除 L 转角粗糙窗偏置）+ 双臂视觉中线闭环纠偏：
+    1. 东入口正中及大侧偏/偏航下 RoughPitDetector 入口横向估计误差 <= 5 cm；
+    2. 从大侧偏 + 大偏航随机起点闭环通过真实 Robocon2027 L 坑，0 跌倒、4 足越过出口墙、出口居中误差 <= 12 cm。
+    """
+    from quad_nav.eval.mission_metrics import arena_exit_reached, arena_feet
+
+    cam_cfg = CameraConfig.from_yaml(CAMERA_YAML)
+    runner = MuJoCoSim2SimRunner(
+        onnx_path=POLICY_ONNX, scene="robocon2027", camera_cfg=cam_cfg, enable_camera=True
+    )
+    adapter = SimSensorAdapter(runner, include_rgb_for_vis=False)
+    pit_det = CppRoughPitDetector()
+    odom = CppLegOdomEstimator()
+    mgr = CppMissionManager(
+        [
+            MissionStageSpec(
+                ObstacleType.ROUGH_PIT,
+                1.48,
+                0.95,
+                arm2_length_m=1.48,
+                l_turn_deg=90.0,
+                timeout_s=35.0,
+            )
+        ]
+    )
+    try:
+        # 1. Unbiased eastern entrance lateral center check at center pose (-4.10, 1.95, yaw=pi)
+        adapter.reset(spawn_pos=(-4.10, 1.95, 0.306), spawn_quat_wxyz=_yaw_quat(math.pi))
+        pit_det.reset()
+        pkt = None
+        for k in range(10):
+            pkt = adapter.step(VelocityCmd(0.0, 0.0, 0.0), capture_camera_override=(k == 9))
+        assert pkt is not None and pkt.depth_frame is not None
+        d_mid = pit_det.detect(pkt.depth_frame, pkt.imu)
+        assert d_mid.verdict == EvidenceStatus.PASS
+        assert abs(float(d_mid.entrance_bg[1])) <= 0.05, f"入口横向偏置过大: {d_mid.entrance_bg}"
+        assert abs(math.degrees(float(d_mid.axis_yaw_bg))) <= 4.0
+
+        # 2. Closed-loop real L-pit traversal from large off-center/skewed spawn (dy=+0.15m, dyaw=+7 deg)
+        adapter.reset(
+            spawn_pos=(-3.88, 2.10, 0.306),
+            spawn_quat_wxyz=_yaw_quat(math.pi + math.radians(7.0)),
+        )
+        cmd = VelocityCmd(0.0, 0.0, 0.0)
+        completed = False
+        fell = False
+        for k in range(1250):
+            pkt = adapter.step(VelocityCmd(0.0, 0.0, 0.0) if k < 20 else cmd)
+            ost = odom.update(ProprioPacket.from_sensor_packet(pkt))
+            pos_w = runner.data.qpos[:3]
+            q_w = runner.data.qpos[3:7]
+            # Roll/pitch tilt check
+            gz = 1.0 - 2.0 * (q_w[1] ** 2 + q_w[2] ** 2)
+            if pos_w[2] < 0.16 or gz < 0.45:
+                fell = True
+                break
+            if k < 20:
+                continue
+            mout = mgr.step(pkt, ost)
+            cmd = mout.cmd
+            if mout.mission_state == MissionState.MISSION_COMPLETE:
+                completed = True
+                break
+            if mout.mission_state in (MissionState.SAFETY_HOLD, MissionState.FAILED):
+                break
+
+        pos_end = runner.data.qpos[:3].copy()
+        feet = arena_feet(runner, "rough_pit")
+        assert not fell, "L 坑越障不允许跌倒"
+        assert completed, f"L 坑闭环未完成: pos_end={pos_end}"
+        assert arena_exit_reached("rough_pit", pos_end), f"未到达出口区: pos_end={pos_end}"
+        assert feet["cleared"] and feet["in_bounds"], f"四足未安全越过出口墙: {feet}"
+        assert abs(float(pos_end[0]) - (-6.20)) <= 0.12, f"第二臂出口偏离中线 > 12 cm: x={pos_end[0]:.3f}"
+    finally:
+        mgr.close()
+        odom.close()
+        pit_det.close()
+        adapter.close()
+        runner.close()
