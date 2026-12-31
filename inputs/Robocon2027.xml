@@ -288,6 +288,55 @@
 <geom name="pit_wall_right_bot" type="box" pos="-5.7125 0.9500 0.0750" size="0.0125 0.5000 0.0750" rgba="0.2 0.5 0.2 1"/>
 <geom name="pit_wall_bot" type="box" pos="-6.2000 0.4625 0.0750" size="0.5000 0.0125 0.0750" rgba="0.2 0.5 0.2 1"/>
 <geom name="pit_separator" type="box" pos="-6.2000 1.9500 0.0750" size="0.7071 0.0125 0.0750" euler="0 0 -0.785398" rgba="0.2 0.5 0.2 1"/>
+    <!-- Minimal corner-seam fillers along pit_separator (preserves all official gravel/wood blocks & walls 100%) -->
+    <geom name="pit_seam_gravel_01" type="box" pos="-6.5908 2.3895 0.0505" size="0.0280 0.0220 0.0505" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_02" type="box" pos="-6.5457 2.3555 0.0505" size="0.0280 0.0297 0.0505" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_03" type="box" pos="-6.5062 2.3160 0.0510" size="0.0280 0.0297 0.0510" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_04" type="box" pos="-6.4667 2.2764 0.0513" size="0.0280 0.0297 0.0513" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_05" type="box" pos="-6.4271 2.2369 0.0513" size="0.0280 0.0297 0.0513" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_06" type="box" pos="-6.3876 2.1973 0.0548" size="0.0280 0.0297 0.0548" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_07" type="box" pos="-6.3481 2.1578 0.0510" size="0.0280 0.0297 0.0510" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_08" type="box" pos="-6.3085 2.1183 0.0510" size="0.0280 0.0297 0.0510" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_09" type="box" pos="-6.2690 2.0787 0.0512" size="0.0280 0.0297 0.0512" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_10" type="box" pos="-6.2294 2.0392 0.0512" size="0.0280 0.0297 0.0512" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_11" type="box" pos="-6.1899 1.9996 0.0544" size="0.0280 0.0297 0.0544" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_12" type="box" pos="-6.1504 1.9601 0.0544" size="0.0280 0.0297 0.0544" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_13" type="box" pos="-6.1108 1.9206 0.0508" size="0.0280 0.0297 0.0508" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_14" type="box" pos="-6.0713 1.8810 0.0508" size="0.0280 0.0297 0.0508" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_15" type="box" pos="-6.0317 1.8415 0.0556" size="0.0280 0.0297 0.0556" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_16" type="box" pos="-5.9922 1.8019 0.0505" size="0.0280 0.0297 0.0505" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_17" type="box" pos="-5.9527 1.7624 0.0500" size="0.0280 0.0297 0.0500" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_18" type="box" pos="-5.9131 1.7229 0.0561" size="0.0280 0.0297 0.0561" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_19" type="box" pos="-5.8736 1.6833 0.0561" size="0.0280 0.0297 0.0561" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_20" type="box" pos="-5.8340 1.6438 0.0517" size="0.0280 0.0297 0.0517" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_21" type="box" pos="-5.7945 1.6043 0.0502" size="0.0280 0.0297 0.0502" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_22" type="box" pos="-5.7550 1.5647 0.0510" size="0.0280 0.0297 0.0510" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_gravel_23" type="box" pos="-5.7154 1.5252 0.0510" size="0.0280 0.0297 0.0510" euler="0 0 -0.785398" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_wood_01" type="box" pos="-6.6359 2.3336 0.0570" size="0.0305 0.0245 0.0570" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_02" type="box" pos="-6.6029 2.2804 0.0570" size="0.0305 0.0387 0.0570" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_03" type="box" pos="-6.5597 2.2373 0.0570" size="0.0305 0.0387 0.0570" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_04" type="box" pos="-6.5166 2.1941 0.0585" size="0.0305 0.0387 0.0585" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_05" type="box" pos="-6.4735 2.1510 0.0560" size="0.0305 0.0387 0.0560" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_06" type="box" pos="-6.4303 2.1079 0.0560" size="0.0305 0.0387 0.0560" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_07" type="box" pos="-6.3872 2.0647 0.0560" size="0.0305 0.0387 0.0560" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_08" type="box" pos="-6.3441 2.0216 0.0565" size="0.0305 0.0387 0.0565" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_09" type="box" pos="-6.3009 1.9785 0.0599" size="0.0305 0.0387 0.0599" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_10" type="box" pos="-6.2578 1.9353 0.0599" size="0.0305 0.0387 0.0599" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_11" type="box" pos="-6.2147 1.8922 0.0604" size="0.0305 0.0387 0.0604" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_12" type="box" pos="-6.1715 1.8491 0.0585" size="0.0305 0.0387 0.0585" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_13" type="box" pos="-6.1284 1.8059 0.0573" size="0.0305 0.0387 0.0573" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_14" type="box" pos="-6.0853 1.7628 0.0573" size="0.0305 0.0387 0.0573" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_15" type="box" pos="-6.0421 1.7197 0.0644" size="0.0305 0.0387 0.0644" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_16" type="box" pos="-5.9990 1.6765 0.0650" size="0.0305 0.0387 0.0650" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_17" type="box" pos="-5.9559 1.6334 0.0650" size="0.0305 0.0387 0.0650" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_18" type="box" pos="-5.9127 1.5903 0.0650" size="0.0305 0.0387 0.0650" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_19" type="box" pos="-5.8696 1.5471 0.0560" size="0.0305 0.0387 0.0560" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_20" type="box" pos="-5.8265 1.5040 0.0560" size="0.0305 0.0387 0.0560" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_wood_21" type="box" pos="-5.7833 1.4609 0.0650" size="0.0305 0.0387 0.0650" euler="0 0 -0.785398" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_nw_gravel" type="box" pos="-6.6050 2.4000 0.0508" size="0.0350 0.0250 0.0508" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_nw_wood" type="box" pos="-6.6450 2.3520 0.0580" size="0.0300 0.0460 0.0580" rgba="0.5 0.4 0.3 1"/>
+    <geom name="pit_seam_se_gravel" type="box" pos="-5.7000 1.5000 0.0512" size="0.0250 0.0250 0.0512" rgba="0.6 0.6 0.6 1"/>
+    <geom name="pit_seam_se_wood" type="box" pos="-5.7480 1.4550 0.0590" size="0.0230 0.0200 0.0590" rgba="0.5 0.4 0.3 1"/>
     <geom name="gravel_0125_1925" type="box" pos="-6.5500 2.4000 0.0508" size="0.0250 0.0250 0.0508" rgba="0.6 0.6 0.6 1"/>
     <geom name="gravel_0175_1875" type="box" pos="-6.5000 2.3500 0.0513" size="0.0250 0.0250 0.0513" rgba="0.6 0.6 0.6 1"/>
     <geom name="gravel_0175_1925" type="box" pos="-6.5000 2.4000 0.0561" size="0.0250 0.0250 0.0561" rgba="0.6 0.6 0.6 1"/>
