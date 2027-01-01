@@ -571,6 +571,9 @@ class FullLoopController:
         self._hw_crossed = False
         self._hw_front_clear_m = 0.0
         self._hw_backup_start_s = 0.0
+        self._hw_clamped_x = 9.9
+        self._hw_prev_map_x = 9.9
+        self._hw_cam_x: float | None = None
 
         # Event log (for debugging / report)
         self.events: list[dict[str, Any]] = []
@@ -1302,6 +1305,9 @@ class FullLoopController:
                         self._hw_last_progress_s = t
                         self._hw_crossed = False
                         self._hw_front_clear_m = 0.0
+                        self._hw_clamped_x = float(self.map_body.x)
+                        self._hw_prev_map_x = float(self.map_body.x)
+                        self._hw_cam_x = None
                         self._log_event(t, f"Fast-launching {st.get('attempt_speed_m_s', 0.80):.2f} m/s sprint over high_wall_00")
                         return VelocityCmd(float(st.get("attempt_speed_m_s", 0.80)), 0.0, 0.0)
                 ok, cmd = self._fine_align_pose(
@@ -1316,6 +1322,9 @@ class FullLoopController:
                     self._hw_last_progress_s = t
                     self._hw_crossed = False
                     self._hw_front_clear_m = 0.0
+                    self._hw_clamped_x = float(self.map_body.x)
+                    self._hw_prev_map_x = float(self.map_body.x)
+                    self._hw_cam_x = None
                     self._log_event(t, f"Launching {st.get('attempt_speed_m_s', 0.80):.2f} m/s sprint over high_wall_00")
                 return cmd
 
@@ -1335,6 +1344,15 @@ class FullLoopController:
                     self._hw_best_x = self.map_body.x
                     self._hw_last_progress_s = t
 
+                if self._rolling_reloc:
+                    # Anti-airborne leg-odom spike filter: during a 30 cm high-wall vault, airborne
+                    # ticks (stance_legs == 0) can spike leg odom velocity > 2 m/s and inflate
+                    # estimated forward progress by 30-45 cm while the body is still over the wall.
+                    dx_step = self._hw_prev_map_x - self.map_body.x
+                    self._hw_prev_map_x = self.map_body.x
+                    max_step = 0.020 if ost.active_stance_legs >= 1 else 0.011
+                    self._hw_clamped_x -= max(-0.020, min(max_step, dx_step))
+
                 if new_depth and pkt.depth_frame is not None:
                     df = pkt.depth_frame
                     h_img, w_img = df.depth_m.shape
@@ -1342,12 +1360,29 @@ class FullLoopController:
                     roi_m = df.valid_mask[h_img // 3 : 2 * h_img // 3, w_img // 3 : 2 * w_img // 3]
                     vals = roi_d[roi_m]
                     self._hw_front_clear_m = float(np.median(vals)) if vals.size >= 50 else 0.0
+                    # Pure-sensor downstream distance cross-check: when platform_04 (x=-0.50 m) is
+                    # visibly locked ahead during race_60s sprint exit, confirm true camera-measured X
+                    # has cleared the wall before braking into seg7.
+                    if self._rolling_reloc and self.map_body.x <= clear_x + 0.35:
+                        bdet = self._bridge_det.detect(df, pkt.imu)
+                        if bdet.verdict == EvidenceStatus.PASS and float(bdet.entrance_bg[0]) > 0.45:
+                            self._hw_cam_x = -0.50 + float(bdet.entrance_bg[0])
 
                 tilt_deg_now = math.degrees(quat_to_tilt(ost.quat_odom_body_wxyz))
                 pitch_blocked = (self.map_body.x > 1.15 and tilt_deg_now >= max_pitch_deg)
 
-                # Pure sensor-side clearance check: past wall x_map <= clear_x + front open + level + grounded
-                if (self.map_body.x <= clear_x and
+                # Pure sensor-side clearance check: past wall x_map <= clear_x + front open + level + grounded.
+                # In race_60s, cross-check against downstream platform_04 camera distance (x=-0.50 + d_cam)
+                # when visible so airborne odom spikes cannot brake the robot on top of high_wall_00;
+                # fall back to spike-clamped progress if platform_04 is temporarily unseen.
+                if self._rolling_reloc:
+                    if self._hw_cam_x is not None:
+                        hw_pos_clear = (self.map_body.x <= clear_x) and (self._hw_cam_x <= 0.85)
+                    else:
+                        hw_pos_clear = (max(self.map_body.x, self._hw_clamped_x) <= clear_x)
+                else:
+                    hw_pos_clear = (self.map_body.x <= clear_x)
+                if (hw_pos_clear and
                         self._hw_front_clear_m >= 0.85 and
                         quat_to_tilt(ost.quat_odom_body_wxyz) <= 0.25 and
                         ost.active_stance_legs >= 2):
@@ -1819,20 +1854,30 @@ def run_episode(
             oc.abnormal_contacts = int(seg_abn_contacts[i])
             oc.abnormal_contact_geoms = seg_abn_geoms[i]
 
-        # Exact 200 Hz bypass collision audit (any robot geom vs any non-floor obstacle during bypass segments)
+        # Exact 200 Hz full-lap collision audit:
+        # 1) any robot geom vs any non-floor obstacle during bypass segments;
+        # 2) base_link_collision vs high_wall_00 across the ENTIRE episode (all stages + hold),
+        #    preventing missed belly contacts after a premature stage handover.
         robot_all_gids = {gi for gi in range(runner.model.ngeom) if "collision" in (runner.model.geom(gi).name or "")}
+        high_wall_gids = {gi for gi, nm in obstacle_gids.items() if nm == "high_wall_00"}
         rep_byp = mujoco.MjData(runner.model)
         mujoco.mj_copyData(rep_byp, runner.model, replay._initial)
         bypass_200hz_contacts = 0
         bypass_200hz_geoms: dict[str, int] = {}
+        high_wall_base_200hz_contacts = 0
         for t_i, ctrl_arr in enumerate(replay._controls):
             rep_byp.ctrl[:] = ctrl_arr
             chk = (t_i < len(tick_in_bypass) and tick_in_bypass[t_i])
             for _ in range(runner.control_decimation):
                 mujoco.mj_step(runner.model, rep_byp)
-                if chk:
-                    for ci in range(rep_byp.ncon):
-                        c = rep_byp.contact[ci]
+                for ci in range(rep_byp.ncon):
+                    c = rep_byp.contact[ci]
+                    if (
+                        (c.geom1 in robot_base_gids and c.geom2 in high_wall_gids)
+                        or (c.geom2 in robot_base_gids and c.geom1 in high_wall_gids)
+                    ):
+                        high_wall_base_200hz_contacts += 1
+                    if chk:
                         if c.geom1 in robot_all_gids and c.geom2 in obstacle_gids:
                             bypass_200hz_contacts += 1
                             on = obstacle_gids[c.geom2]
@@ -1841,6 +1886,7 @@ def run_episode(
                             bypass_200hz_contacts += 1
                             on = obstacle_gids[c.geom1]
                             bypass_200hz_geoms[on] = bypass_200hz_geoms.get(on, 0) + 1
+        high_wall_base_contacts = high_wall_base_200hz_contacts
 
         # Goal verification on platform_09 (start_zone_2)
         final_feet = foot_snapshot(runner)
@@ -1867,12 +1913,13 @@ def run_episode(
             if slalom_score is not None and slalom_score.get("disk")
             else None
         )
-        max_acb_mm = (
-            round(max(slalom_score["passages"]["closest_acb_m"]) * 1000.0, 2)
+        max_acb_m = (
+            max(slalom_score["passages"]["closest_acb_m"])
             if slalom_score is not None and slalom_score.get("passages")
             else None
         )
-        acb_within_115mm = bool(max_acb_mm is not None and max_acb_mm <= 115.0)
+        max_acb_mm = round(max_acb_m * 1000.0, 2) if max_acb_m is not None else None
+        acb_within_115mm = bool(max_acb_m is not None and max_acb_m <= 0.115)
         slalom_clean = bool(
             slalom_score is not None
             and slalom_score["contact_steps"] == 0

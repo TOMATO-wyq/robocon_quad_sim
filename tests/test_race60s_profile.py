@@ -311,4 +311,30 @@ def test_v3_abi12_short_entry_and_slalom_clean_metrics() -> None:
     assert "goal_hold_ok = False" in src
     assert '"projection_clear": projection_clear' in src
     assert '"acb_within_115mm": acb_within_115mm' in src
+    assert "high_wall_base_200hz_contacts" in src
 
+
+def test_race60s_d435i_nominal_trial1_high_wall_clearance_and_completion() -> None:
+    """Permanent regression for Codex V3 audit finding: race_60s d435i_nominal seed=202729 t=1
+    must clear high_wall_00 cleanly (zero full-lap 200 Hz base_link_collision contacts) and finish
+    the full 9-segment loop with 10 s zero-velocity goal hold."""
+    mod = _load_full_loop_module()
+    raw_cfg = yaml.safe_load(COURSE_YAML.read_text(encoding="utf-8"))
+    res = mod.run_episode(
+        raw_cfg,
+        policy_path=mod.DEFAULT_POLICY,
+        seed=202729,
+        trial=1,
+        profile="race_60s",
+        d435i_noise_preset="d435i_nominal",
+        hold_goal_s=10.0,
+    )
+    assert res["loop_completed"] is True, f"t=1 failed: {res.get('fail_reason')}"
+    assert res["in_goal_zone"] is True
+    assert res["goal_hold_ok"] is True
+    assert res["fell"] is False
+    assert res["high_wall_base_contacts"] == 0, f"high_wall 200Hz belly contacts: {res['high_wall_base_contacts']}"
+    assert res["bypass_200hz_contacts"] == 0
+    assert res["slalom_score"] is not None
+    assert res["slalom_score"]["contact_steps"] == 0
+    assert res["projection_clear"] is True
