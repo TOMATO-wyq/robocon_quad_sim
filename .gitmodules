@@ -1,0 +1,4 @@
+[submodule "third_party/Nazarite-mjlab"]
+	path = third_party/Nazarite-mjlab
+	url = https://github.com/HAOZI2007/Nazarite-mjlab.git
+	branch = main

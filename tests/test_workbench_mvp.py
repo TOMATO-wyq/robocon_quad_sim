@@ -436,3 +436,60 @@ def test_full_loop_dual_presets_and_global_pole_slots(workbench_server: Workbenc
         assert 0 <= int(pl["slot_id"]) <= 5
         assert pl["label"] == (f"P{pl['slot_id']}*" if pl["slot_id"] == 3 else f"P{pl['slot_id']}")
     assert "visible_pole_slots" in vd_sl["extra_metrics"]
+
+
+def test_workbench_policy_api_and_dynamic_switching(workbench_server: WorkbenchServer, tmp_path: Path) -> None:
+    import urllib.error
+    from tests.test_quad_sim import _write_synthetic_supermimic_moe_onnx
+
+    base = workbench_server.url.rstrip("/")
+
+    # 1. Default policy metadata & UI elements exposed
+    status, raw_pol, _ = _http_get(base + "/api/policy")
+    assert status == 200
+    pol_resp = json.loads(raw_pol)
+    assert pol_resp["policy"]["name"] == "policy.onnx"
+    assert pol_resp["policy"]["display_type"] == "HIMLoco V1"
+    assert pol_resp["policy"]["solver"] == "NEWTON"
+    assert len(pol_resp["policy_presets"]) >= 1
+
+    # 2. Update teleop speed limits without reloading model
+    r_lim = _http_post_json(base + "/api/policy", {"max_vx": 1.8, "max_vy": 1.1, "max_wz": 1.8})
+    assert r_lim["reloaded"] is False
+    assert r_lim["policy"]["teleop_limits"]["max_vx"] == pytest.approx(1.8)
+    _http_post_json(base + "/api/mode", {"mode": "manual"})
+    r_tel = _http_post_json(base + "/api/teleop", {"vx": 1.5, "vy": 0.0, "wz": 0.0})
+    assert r_tel["cmd"][0] == pytest.approx(1.5)
+
+    # 3. Dynamically switch to SuperMimic-MoE ONNX -> activates CG + ccd=50 + +-15 rad/s + 2.0 m/s limits
+    moe_onnx = _write_synthetic_supermimic_moe_onnx(tmp_path / "wb_test_moe.onnx")
+    r_sw = _http_post_json(base + "/api/policy", {"onnx_path": str(moe_onnx)})
+    assert r_sw["ok"] is True and r_sw["reloaded"] is True
+    assert r_sw["policy"]["name"] == "wb_test_moe.onnx"
+    assert r_sw["policy"]["display_type"] == "SuperMimic-MoE v1"
+    assert r_sw["policy"]["solver"] == "CG"
+    assert r_sw["policy"]["ccd_iterations"] == 50
+    assert r_sw["policy"]["joint_velocity_limit_rad_s"] == pytest.approx(15.0)
+    assert r_sw["policy"]["teleop_limits"]["max_vx"] == pytest.approx(2.0)
+    _http_post_json(base + "/api/control", {"action": "step"})
+
+    # 4. Invalid ONNX path returns HTTP 400 without breaking running sim
+    req = urllib.request.Request(
+        base + "/api/policy",
+        data=json.dumps({"onnx_path": str(tmp_path / "nonexistent.onnx")}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(req, timeout=5.0)
+    assert exc_info.value.code == 400
+    st_still = json.loads(_http_get(base + "/api/state")[1])
+    assert st_still["policy"]["name"] == "wb_test_moe.onnx"
+
+    # 5. Switch cleanly back to default inputs/policy.onnx (restores HIMLoco V1 + NEWTON)
+    r_back = _http_post_json(base + "/api/policy", {"onnx_path": "inputs/policy.onnx"})
+    assert r_back["ok"] is True and r_back["reloaded"] is True
+    assert r_back["policy"]["name"] == "policy.onnx"
+    assert r_back["policy"]["display_type"] == "HIMLoco V1"
+    assert r_back["policy"]["solver"] == "NEWTON"
+    assert r_back["policy"]["teleop_limits"]["max_vx"] == pytest.approx(1.0)

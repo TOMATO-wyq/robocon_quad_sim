@@ -191,6 +191,13 @@ class _WorkbenchRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._send_json(self.engine.get_state())
             return
+        if path == "/api/policy":
+            self._send_json({
+                "ok": True,
+                "policy": self.engine.get_policy_info(),
+                "policy_presets": self.engine.get_static_arena_info().get("policy_presets", []),
+            })
+            return
         if path == "/api/stream":
             self._handle_sse_stream()
             return
@@ -267,6 +274,15 @@ class _WorkbenchRequestHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json(res)
                 return
+            if path == "/api/policy":
+                res = self.engine.switch_policy(
+                    onnx_path=body.get("onnx_path") or body.get("path"),
+                    max_vx=body.get("max_vx"),
+                    max_vy=body.get("max_vy"),
+                    max_wz=body.get("max_wz") if body.get("max_wz") is not None else body.get("max_yaw"),
+                )
+                self._send_json(res)
+                return
             if path == "/api/faults":
                 res = self.engine.set_fault(body)
                 self._send_json(res)
@@ -316,6 +332,9 @@ class WorkbenchServer:
         initial_preset: str = "start_zone_1",
         start_paused: bool = False,
         policy_onnx: Path | None = None,
+        max_vx: float | None = None,
+        max_vy: float | None = None,
+        max_yaw: float | None = None,
     ) -> None:
         self.host = str(host)
         self.port = int(port)
@@ -325,6 +344,12 @@ class WorkbenchServer:
         }
         if policy_onnx is not None:
             kwargs["policy_onnx"] = policy_onnx
+        if max_vx is not None:
+            kwargs["max_vx"] = max_vx
+        if max_vy is not None:
+            kwargs["max_vy"] = max_vy
+        if max_yaw is not None:
+            kwargs["max_yaw"] = max_yaw
         self.engine = WorkbenchSimEngine(**kwargs)
         self.rviz = RvizBridge()
         self.httpd = ThreadingWorkbenchHTTPServer((self.host, self.port), self.engine, self.rviz)

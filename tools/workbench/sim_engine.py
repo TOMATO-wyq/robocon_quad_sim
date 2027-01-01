@@ -66,6 +66,8 @@ from quad_nav.adapters import (
 )
 from quad_nav.core_bindings import _QncMissionCourseConfig, get_core_lib
 from quad_nav.eval import TruthLogger, is_robot_fallen
+from quad_sim.control import MotionController
+from quad_sim.policy import detect_policy_format
 from quad_sim.runner import MuJoCoSim2SimRunner
 from quad_sim.vision import CameraConfig, CameraFrame
 
@@ -206,6 +208,9 @@ class WorkbenchSimEngine:
         initial_preset: str = "start_zone_1",
         start_paused: bool = False,
         video_dir: Path = DEFAULT_VIDEO_DIR,
+        max_vx: float | None = None,
+        max_vy: float | None = None,
+        max_yaw: float | None = None,
     ) -> None:
         self.policy_onnx = Path(policy_onnx).expanduser().resolve()
         self.video_dir = Path(video_dir)
@@ -213,6 +218,10 @@ class WorkbenchSimEngine:
 
         self._initial_preset = initial_preset if initial_preset in TP_PRESET_MAP else "start_zone_1"
         self._start_paused = bool(start_paused)
+        init_fmt = detect_policy_format(self.policy_onnx)
+        self._teleop_max_vx: float = float(max_vx) if max_vx is not None else (2.0 if init_fmt == "supermimic_moe_v1" else 1.0)
+        self._teleop_max_vy: float = float(max_vy) if max_vy is not None else (1.2 if init_fmt == "supermimic_moe_v1" else 1.0)
+        self._teleop_max_wz: float = float(max_yaw) if max_yaw is not None else (2.0 if init_fmt == "supermimic_moe_v1" else 1.0)
 
         self._cmd_q: queue.Queue[_CommandItem] = queue.Queue()
         self._stop_evt = threading.Event()
@@ -355,6 +364,83 @@ class WorkbenchSimEngine:
             raise RuntimeError(item.error)
         return item.result or {"ok": True}
 
+    def _discover_policy_presets(self) -> list[dict[str, str]]:
+        candidates = [
+            ("inputs/policy.onnx (HIMLoco V1 默认)", REPO_ROOT / "inputs" / "policy.onnx"),
+            ("inputs/xz2_him.onnx (HIMLoco V1)", REPO_ROOT / "inputs" / "xz2_him.onnx"),
+            (
+                "policy_70000.onnx (SuperMimic-MoE v1)",
+                Path("/home/tomato/文档/xwechat_files/wxid_fp3e5bkumovs22_6351/msg/file/2027-01/policy_70000.onnx"),
+            ),
+        ]
+        presets: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for label, p in candidates:
+            rp = p.expanduser().resolve()
+            if rp.is_file() and str(rp) not in seen:
+                seen.add(str(rp))
+                try:
+                    fmt = detect_policy_format(rp)
+                except Exception:
+                    fmt = "unknown"
+                presets.append({"label": label, "path": str(rp), "name": rp.name, "policy_type": fmt})
+        cur = str(self.policy_onnx)
+        if cur not in seen and self.policy_onnx.is_file():
+            presets.append({
+                "label": f"{self.policy_onnx.name} (当前)",
+                "path": cur,
+                "name": self.policy_onnx.name,
+                "policy_type": self._policy_info_dict().get("policy_type", "unknown"),
+            })
+        return presets
+
+    def _policy_info_dict(self) -> dict[str, Any]:
+        if self._runner is not None:
+            info = dict(self._runner.policy_info)
+        else:
+            info = {
+                "path": str(self.policy_onnx),
+                "name": self.policy_onnx.name,
+                "policy_type": "unknown",
+                "display_type": "Unknown",
+                "using_upstream": False,
+                "solver": "NEWTON",
+                "ccd_iterations": 0,
+                "joint_velocity_limit_rad_s": None,
+            }
+        info["teleop_limits"] = {
+            "max_vx": round(float(self._teleop_max_vx), 3),
+            "max_vy": round(float(self._teleop_max_vy), 3),
+            "max_wz": round(float(self._teleop_max_wz), 3),
+        }
+        return info
+
+    def get_policy_info(self) -> dict[str, Any]:
+        with self._lock:
+            snap = self._state_snapshot.get("policy")
+            if isinstance(snap, dict):
+                return dict(snap)
+            return self._policy_info_dict()
+
+    def switch_policy(
+        self,
+        *,
+        onnx_path: str | Path | None = None,
+        max_vx: float | None = None,
+        max_vy: float | None = None,
+        max_wz: float | None = None,
+    ) -> dict[str, Any]:
+        return self._submit(
+            "policy",
+            {
+                "onnx_path": str(onnx_path) if onnx_path is not None else None,
+                "max_vx": max_vx,
+                "max_vy": max_vy,
+                "max_wz": max_wz,
+            },
+            timeout=25.0,
+        )
+
     def get_static_arena_info(self) -> dict[str, Any]:
         return {
             "geometry": self.arena_geometry,
@@ -364,6 +450,8 @@ class WorkbenchSimEngine:
             "slalom_curve_modes": list(VALID_SLALOM_CURVE_MODES),
             "d435i_noise_presets": list(VALID_D435I_NOISE_PRESETS),
             "default_params": default_params().to_dict(),
+            "policy": self.get_policy_info(),
+            "policy_presets": self._discover_policy_presets(),
             "views": list(VALID_VIEWS),
             "modes": list(VALID_MODES),
         }
@@ -473,23 +561,13 @@ class WorkbenchSimEngine:
     # Sim thread lifecycle & main loop
     # ------------------------------------------------------------------
 
-    def _init_sim_resources(self) -> None:
-        cam_cfg = CameraConfig.from_yaml(DEFAULT_CAMERA_YAML)
-        self._runner = MuJoCoSim2SimRunner(
-            onnx_path=self.policy_onnx,
-            scene="robocon2027",
-            camera_cfg=cam_cfg,
-            enable_camera=True,
-            enable_gt_evaluation=True,
-        )
-        self._adapter = self._build_sensor_adapter()
-        self._odom = CppLegOdomEstimator()
-        self._truth = TruthLogger(purpose="evaluation_only")
-        self._ext_renderer = mujoco.Renderer(self._runner.model, height=288, width=448)
-        self._vision_dbg = VisionDebugProcessor(DEFAULT_BRIDGE_DET_YAML)
-        self._reloc = ArenaObstacleRelocalizer()
-
-        # Index robot & pole geoms once
+    def _index_robot_geoms(self) -> None:
+        assert self._runner is not None
+        self._foot_geom_ids.clear()
+        self._shank_geom_ids.clear()
+        self._robot_non_foot_geom_ids.clear()
+        self._robot_all_geom_ids.clear()
+        self._pole_geom_ids.clear()
         m = self._runner.model
         for i in range(m.ngeom):
             gname = m.geom(i).name
@@ -511,6 +589,38 @@ class WorkbenchSimEngine:
             ):
                 self._robot_all_geom_ids.add(i)
                 self._robot_non_foot_geom_ids.add(i)
+
+    def _sync_runner_controller_limits(self) -> None:
+        if self._runner is None:
+            return
+        self._runner.controller.set_limits(
+            max_vx=max(self._teleop_max_vx, self._params.vx_max),
+            max_vy=max(self._teleop_max_vy, self._params.vy_max),
+            max_yaw=max(self._teleop_max_wz, self._params.wz_max),
+        )
+
+    def _init_sim_resources(self) -> None:
+        cam_cfg = CameraConfig.from_yaml(DEFAULT_CAMERA_YAML)
+        ctrl = MotionController(
+            max_vx=max(self._teleop_max_vx, self._params.vx_max),
+            max_vy=max(self._teleop_max_vy, self._params.vy_max),
+            max_yaw=max(self._teleop_max_wz, self._params.wz_max),
+        )
+        self._runner = MuJoCoSim2SimRunner(
+            onnx_path=self.policy_onnx,
+            scene="robocon2027",
+            controller=ctrl,
+            camera_cfg=cam_cfg,
+            enable_camera=True,
+            enable_gt_evaluation=True,
+        )
+        self._adapter = self._build_sensor_adapter()
+        self._odom = CppLegOdomEstimator()
+        self._truth = TruthLogger(purpose="evaluation_only")
+        self._ext_renderer = mujoco.Renderer(self._runner.model, height=288, width=448)
+        self._vision_dbg = VisionDebugProcessor(DEFAULT_BRIDGE_DET_YAML)
+        self._reloc = ArenaObstacleRelocalizer()
+        self._index_robot_geoms()
 
         self._do_teleport(self._initial_preset, random_perturb=False, custom_pose=None, auto_switch_mode=False)
         # Render all 5 views once on startup so every snapshot/MJPEG endpoint is immediately warm
@@ -700,9 +810,12 @@ class WorkbenchSimEngine:
             vx = float(payload.get("vx", 0.0))
             vy = float(payload.get("vy", 0.0))
             wz = float(payload.get("wz", 0.0))
-            vx = max(-self._params.vx_max, min(self._params.vx_max, vx))
-            vy = max(-self._params.vy_max, min(self._params.vy_max, vy))
-            wz = max(-self._params.wz_max, min(self._params.wz_max, wz))
+            vx_lim = max(self._teleop_max_vx, self._params.vx_max)
+            vy_lim = max(self._teleop_max_vy, self._params.vy_max)
+            wz_lim = max(self._teleop_max_wz, self._params.wz_max)
+            vx = max(-vx_lim, min(vx_lim, vx))
+            vy = max(-vy_lim, min(vy_lim, vy))
+            wz = max(-wz_lim, min(wz_lim, wz))
             self._manual_cmd = VelocityCmd(vx, vy, wz)
             self._publish_state()
             return {"ok": True, "cmd": [vx, vy, wz]}
@@ -760,15 +873,22 @@ class WorkbenchSimEngine:
             if isinstance(payload.get("params"), dict) and payload["params"]:
                 self._params = self._params.update_from_dict(payload["params"])
             # Clamp manual cmd immediately to new limits
+            vx_lim = max(self._teleop_max_vx, self._params.vx_max)
+            vy_lim = max(self._teleop_max_vy, self._params.vy_max)
+            wz_lim = max(self._teleop_max_wz, self._params.wz_max)
+            self._sync_runner_controller_limits()
             self._manual_cmd = VelocityCmd(
-                max(-self._params.vx_max, min(self._params.vx_max, self._manual_cmd.vx)),
-                max(-self._params.vy_max, min(self._params.vy_max, self._manual_cmd.vy)),
-                max(-self._params.wz_max, min(self._params.wz_max, self._manual_cmd.wz)),
+                max(-vx_lim, min(vx_lim, self._manual_cmd.vx)),
+                max(-vy_lim, min(vy_lim, self._manual_cmd.vy)),
+                max(-wz_lim, min(wz_lim, self._manual_cmd.wz)),
             )
             if self._mode != "manual":
                 self._rebuild_active_controller()
             self._publish_state()
             return {"ok": True, "params": self._params.to_dict()}
+
+        if op == "policy":
+            return self._do_switch_policy(payload)
 
         if op == "fault":
             res = self._apply_fault(payload)
@@ -802,6 +922,96 @@ class WorkbenchSimEngine:
             raise ValueError(f"未知 record 动作: {act}")
 
         raise ValueError(f"未知指令: {op}")
+
+    def _do_switch_policy(self, payload: dict[str, Any]) -> dict[str, Any]:
+        raw_path = payload.get("onnx_path")
+        max_vx = payload.get("max_vx")
+        max_vy = payload.get("max_vy")
+        max_wz = payload.get("max_wz")
+
+        new_path: Path | None = None
+        new_fmt: str | None = None
+        if raw_path is not None and str(raw_path).strip():
+            cand = Path(str(raw_path).strip()).expanduser()
+            if not cand.is_absolute():
+                cand = (REPO_ROOT / cand).resolve()
+            else:
+                cand = cand.resolve()
+            new_fmt = detect_policy_format(cand)  # raises FileNotFoundError / ValueError before mutating state
+            new_path = cand
+
+        def _parse_lim(val: Any, name: str, upper: float = 3.5) -> float:
+            fv = float(val)
+            if not math.isfinite(fv) or fv <= 0.05 or fv > upper:
+                raise ValueError(f"{name} 必须在 (0.05, {upper}] 范围内，收到: {val}")
+            return fv
+
+        reloaded = False
+        if new_path is not None and new_path != self.policy_onnx:
+            # Auto-select reasonable teleop defaults when switching models unless explicitly provided
+            next_vx = _parse_lim(max_vx, "max_vx") if max_vx is not None else (2.0 if new_fmt == "supermimic_moe_v1" else 1.0)
+            next_vy = _parse_lim(max_vy, "max_vy", 2.0) if max_vy is not None else (1.2 if new_fmt == "supermimic_moe_v1" else 1.0)
+            next_wz = _parse_lim(max_wz, "max_wz", 3.5) if max_wz is not None else (2.0 if new_fmt == "supermimic_moe_v1" else 1.0)
+
+            cam_cfg = CameraConfig.from_yaml(DEFAULT_CAMERA_YAML)
+            ctrl = MotionController(
+                max_vx=max(next_vx, self._params.vx_max),
+                max_vy=max(next_vy, self._params.vy_max),
+                max_yaw=max(next_wz, self._params.wz_max),
+            )
+            # Construct new runner first so any ONNX/contract error leaves current sim untouched
+            new_runner = MuJoCoSim2SimRunner(
+                onnx_path=new_path,
+                scene="robocon2027",
+                controller=ctrl,
+                camera_cfg=cam_cfg,
+                enable_camera=True,
+                enable_gt_evaluation=True,
+            )
+            self._stop_recording_internal()
+            if self._ext_renderer is not None:
+                self._ext_renderer.close()
+                self._ext_renderer = None
+            if self._adapter is not None:
+                self._adapter.close()
+                self._adapter = None
+            if self._runner is not None:
+                self._runner.close()
+            self._runner = new_runner
+            self.policy_onnx = new_path
+            self._teleop_max_vx = next_vx
+            self._teleop_max_vy = next_vy
+            self._teleop_max_wz = next_wz
+            self._adapter = self._build_sensor_adapter()
+            self._ext_renderer = mujoco.Renderer(self._runner.model, height=288, width=448)
+            self._index_robot_geoms()
+            self._reset_at_current_spawn()
+            self._render_all_views(force_all=True)
+            reloaded = True
+        else:
+            if max_vx is not None:
+                self._teleop_max_vx = _parse_lim(max_vx, "max_vx")
+            if max_vy is not None:
+                self._teleop_max_vy = _parse_lim(max_vy, "max_vy", 2.0)
+            if max_wz is not None:
+                self._teleop_max_wz = _parse_lim(max_wz, "max_wz", 3.5)
+            self._sync_runner_controller_limits()
+            vx_lim = max(self._teleop_max_vx, self._params.vx_max)
+            vy_lim = max(self._teleop_max_vy, self._params.vy_max)
+            wz_lim = max(self._teleop_max_wz, self._params.wz_max)
+            self._manual_cmd = VelocityCmd(
+                max(-vx_lim, min(vx_lim, self._manual_cmd.vx)),
+                max(-vy_lim, min(vy_lim, self._manual_cmd.vy)),
+                max(-wz_lim, min(wz_lim, self._manual_cmd.wz)),
+            )
+            self._publish_state()
+
+        return {
+            "ok": True,
+            "reloaded": reloaded,
+            "policy": self._policy_info_dict(),
+            "policy_presets": self._discover_policy_presets(),
+        }
 
     def _update_course_stages(self, stages_in: list[dict[str, Any]]) -> None:
         by_idx = {int(s["index"]): s for s in stages_in if "index" in s}
@@ -1822,6 +2032,7 @@ class WorkbenchSimEngine:
                 "wz": round(float(self._last_cmd.wz), 3),
             }
             base["params"] = self._params.to_dict()
+            base["policy"] = self._policy_info_dict()
             base["full_loop_profile"] = self._params.full_loop_profile
             base["full_loop_elapsed_s"] = round(float(self._full_loop_elapsed_s), 2)
             base["faults"] = self._faults_dict()

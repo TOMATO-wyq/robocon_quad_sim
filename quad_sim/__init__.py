@@ -10,7 +10,17 @@ ROBOCON 四足机器人 MuJoCo Sim2Sim 部署包（A 方案）。
 """
 
 from .control import KeyboardTeleop, MotionController, VelocityCommand
-from .policy import GaitPhaseClock, HIMLocoPolicy, OnnxPolicyMetadata
+from .policy import (
+    GaitPhaseClock,
+    HIMLocoPolicy,
+    OnnxPolicyMetadata,
+    PolicyPhysicsContract,
+    SuperMimicMoEAdapter,
+    SuperMimicMoEMetadata,
+    describe_policy,
+    detect_policy_format,
+    load_policy,
+)
 from .runner import MuJoCoSim2SimRunner
 from .scene_manager import SceneComposer, list_available_scenes, list_terrain_extensions
 from .vision import (
@@ -37,8 +47,14 @@ __all__ = [
     "MotionController",
     "MuJoCoSim2SimRunner",
     "OnnxPolicyMetadata",
+    "PolicyPhysicsContract",
     "SceneComposer",
+    "SuperMimicMoEAdapter",
+    "SuperMimicMoEMetadata",
     "VelocityCommand",
+    "describe_policy",
+    "detect_policy_format",
     "list_available_scenes",
     "list_terrain_extensions",
+    "load_policy",
 ]

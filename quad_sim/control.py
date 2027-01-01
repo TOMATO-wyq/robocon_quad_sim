@@ -41,10 +41,25 @@ class MotionController:
         vy_range: tuple[float, float] = (-1.0, 1.0),
         wz_range: tuple[float, float] = (-1.0, 1.0),
         deadband: float = 0.0,
+        *,
+        max_vx: float | None = None,
+        max_vy: float | None = None,
+        max_yaw: float | None = None,
+        max_wz: float | None = None,
     ) -> None:
+        if max_vx is not None:
+            lim = self._validate_positive_limit(max_vx, "max_vx")
+            vx_range = (-lim, lim)
+        if max_vy is not None:
+            lim = self._validate_positive_limit(max_vy, "max_vy")
+            vy_range = (-lim, lim)
+        eff_yaw = max_yaw if max_yaw is not None else max_wz
+        if eff_yaw is not None:
+            lim = self._validate_positive_limit(eff_yaw, "max_yaw")
+            wz_range = (-lim, lim)
         for low, high in (vx_range, vy_range, wz_range):
-            if not -1.0 <= low <= 0 <= high <= 1.0:
-                raise ValueError("速度范围必须包含零且不超出 XZ2 HIM 的 [-1, 1]")
+            if not (math.isfinite(low) and math.isfinite(high) and low <= 0.0 <= high):
+                raise ValueError(f"速度范围必须为有限实数且包含零，收到: ({low}, {high})")
         self.vx_range = (float(vx_range[0]), float(vx_range[1]))
         self.vy_range = (float(vy_range[0]), float(vy_range[1]))
         self.wz_range = (float(wz_range[0]), float(wz_range[1]))
@@ -54,6 +69,36 @@ class MotionController:
         self._cmd = VelocityCommand(0.0, 0.0, 0.0)
         self._was_clamped = False
         self._reset_requested = False
+
+    @staticmethod
+    def _validate_positive_limit(val: float, name: str) -> float:
+        fval = float(val)
+        if not math.isfinite(fval) or fval <= 0.0:
+            raise ValueError(f"速度上限 {name} 必须为正有限实数，收到: {val}")
+        return fval
+
+    def set_limits(
+        self,
+        *,
+        max_vx: float | None = None,
+        max_vy: float | None = None,
+        max_yaw: float | None = None,
+        max_wz: float | None = None,
+    ) -> None:
+        """线程安全地在线调整三轴对称速度上限，并立即对当前指令重新限幅。"""
+        with self._lock:
+            if max_vx is not None:
+                lim = self._validate_positive_limit(max_vx, "max_vx")
+                self.vx_range = (-lim, lim)
+            if max_vy is not None:
+                lim = self._validate_positive_limit(max_vy, "max_vy")
+                self.vy_range = (-lim, lim)
+            eff_yaw = max_yaw if max_yaw is not None else max_wz
+            if eff_yaw is not None:
+                lim = self._validate_positive_limit(eff_yaw, "max_yaw")
+                self.wz_range = (-lim, lim)
+            cur = self._cmd
+            self.set_command(cur.vx, cur.vy, cur.wz)
 
     def _sanitize_axis(self, val: float, bounds: tuple[float, float], name: str) -> tuple[float, bool]:
         fval = float(val)

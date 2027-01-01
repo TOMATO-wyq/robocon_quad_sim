@@ -28,10 +28,15 @@ from quad_sim.control import KeyboardTeleop, MotionController
 from quad_sim.policy import (
     XZ2_EXACT_ACTION_OFFSET,
     XZ2_EXACT_DEFAULT_JOINT_POS,
+    XZ2_JOINT_NAMES,
     FrameMajorHistoryBuffer,
     GaitPhaseClock,
     HIMLocoPolicy,
     OnnxPolicyMetadata,
+    SuperMimicMoEAdapter,
+    describe_policy,
+    detect_policy_format,
+    load_policy,
 )
 from quad_sim.runner import MuJoCoSim2SimRunner
 from quad_sim.scene_manager import DEFAULT_XZ2_XML, SceneComposer, list_available_scenes, list_terrain_extensions
@@ -113,6 +118,10 @@ def test_bit_exact_parity_with_nazarite_native_xz2_sim2sim(weight, monkeypatch) 
     from sim2sim.xz2.him.main import CONTROL_DT, JOINT_NAMES, XZ2IO
 
     native_io = XZ2IO(ROBOCON_XML, (0.0, 0.0, 0.306), 0.0)
+    # 上游 main 已为新训练权重移除 STANCE_PRECOMPENSATION；旧基线权重 inputs/policy.onnx
+    # 仍基于原静态重力预补偿训练，故在此对齐旧权重偏置以检验完整物理与观测逐拍等价性。
+    native_io.action_offset = XZ2_EXACT_ACTION_OFFSET.copy()
+    native_io.reset()
     native_policy = HIMPolicy(weight, joint_names=JOINT_NAMES)
     native_builder = HIMObservationBuilder()
 
@@ -367,8 +376,11 @@ def test_training_source_literals_and_deployment_yaml():
         assert meta.joint_stiffness[i] == robot[f"XZ2_{joint}_STIFFNESS"]
         assert meta.joint_damping[i] == robot[f"XZ2_{joint}_DAMPING"]
         assert cfg["actuator"]["default_joint_pos"][i] == init["joint_pos"][name]
-        offset = init["joint_pos"][name] + task["XZ2_HIM_STANCE_PRECOMPENSATION"][name]
-        assert cfg["actuator"]["action_offset"][i] == pytest.approx(offset, abs=1e-9)
+        if "XZ2_HIM_STANCE_PRECOMPENSATION" in task:
+            offset = init["joint_pos"][name] + task["XZ2_HIM_STANCE_PRECOMPENSATION"][name]
+            assert cfg["actuator"]["action_offset"][i] == pytest.approx(offset, abs=1e-9)
+        else:
+            assert cfg["actuator"]["action_offset"][i] == pytest.approx(float(XZ2_EXACT_ACTION_OFFSET[i]), abs=1e-6)
 
 
 def test_repeated_terrain_geometry():
@@ -656,7 +668,189 @@ def test_camera_rejects_nonfinite_params_and_cli_args(bad: float) -> None:
         "--cam-roll", "--cam-pitch", "--cam-yaw",
         "--cam-fovy", "--cam-min-depth",
         "--vx", "--vy", "--wz",
+        "--max-vx", "--max-vy", "--max-yaw",
     ):
         with pytest.raises(SystemExit) as exc_info:
             parse_args([flag, bad_str])
         assert exc_info.value.code != 0
+
+
+def _write_synthetic_supermimic_moe_onnx(out_path: Path) -> Path:
+    """构造自完备的 235->12 SuperMimic-MoE v1 测试 ONNX（零外部权重依赖）。"""
+    import json
+    import onnx
+    from onnx import TensorProto, helper
+
+    w = np.zeros((235, 12), dtype=np.float32)
+    # 轻微比例反馈：由最新帧 joint_pos_offset (cols 4*47+6 .. 4*47+18) 驱动小幅动作
+    for j in range(12):
+        w[4 * 47 + 6 + j, j] = -0.15
+    b = np.full((12,), 0.05, dtype=np.float32)
+    w_init = helper.make_tensor("W", TensorProto.FLOAT, [235, 12], w.flatten().tolist())
+    b_init = helper.make_tensor("B", TensorProto.FLOAT, [12], b.tolist())
+    node_mm = helper.make_node("MatMul", ["obs_history", "W"], ["mm_out"])
+    node_add = helper.make_node("Add", ["mm_out", "B"], ["actions"])
+    graph = helper.make_graph(
+        [node_mm, node_add],
+        "synthetic_supermimic_moe",
+        [helper.make_tensor_value_info("obs_history", TensorProto.FLOAT, ["batch", 235])],
+        [helper.make_tensor_value_info("actions", TensorProto.FLOAT, ["batch", 12])],
+        initializer=[w_init, b_init],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    model.ir_version = 9
+    layout = [
+        {"name": "base_angular_velocity_body", "width": 3},
+        {"name": "projected_gravity_body", "width": 3},
+        {"name": "joint_position_offset_with_encoder_bias", "width": 12},
+        {"name": "joint_velocity", "width": 12},
+        {"name": "previous_unscaled_action", "width": 12},
+        {"name": "velocity_command_body_xy_world_yaw", "width": 3},
+        {"name": "gait_phase_sin_cos", "width": 2},
+    ]
+    meta = {
+        "format": json.dumps("supermimic_moe_velocity_policy_v1"),
+        "algorithm": json.dumps("moe_history_encoder"),
+        "iteration": json.dumps(12345),
+        "history_length": json.dumps(5),
+        "history_order": json.dumps("frame_major_oldest_first"),
+        "observation_dim": json.dumps(47),
+        "observation_layout": json.dumps(layout),
+        "joint_names": json.dumps(list(XZ2_JOINT_NAMES)),
+        "default_joint_positions": json.dumps([float(x) for x in XZ2_EXACT_DEFAULT_JOINT_POS]),
+        "action_scales": json.dumps([0.25, 0.5, 0.5] * 4),
+        "joint_stiffness": json.dumps([32.5, 32.5, 35.5] * 4),
+        "joint_damping": json.dumps([1.9, 1.9, 1.8] * 4),
+        "joint_armature": json.dumps([0.025392063] * 12),
+        "joint_effort_limit": json.dumps([31.7] * 12),
+        "joint_velocity_limit_rad_s": json.dumps(15.0),
+        "joint_target_lower": json.dumps(
+            [-0.523599, -1.570796, -2.722714, -1.047198, -1.570796, -2.722714,
+             -1.047198, -1.570796, -2.722714, -0.523599, -1.570796, -2.722714]
+        ),
+        "joint_target_upper": json.dumps(
+            [1.047198, 1.570796, -0.689405, 0.523599, 1.570796, -0.689405,
+             0.523599, 2.617994, -0.689405, 1.047198, 2.617994, -0.689405]
+        ),
+        "gait_phase": json.dumps({"period_seconds": 0.6, "standing_command_threshold": 0.1}),
+    }
+    for k, v in meta.items():
+        p = model.metadata_props.add()
+        p.key = k
+        p.value = v
+    onnx.save(model, str(out_path))
+    return out_path
+
+
+def test_motion_controller_configurable_high_speed_limits() -> None:
+    # 默认保持 [-1, 1] 向后兼容
+    ctrl_def = MotionController()
+    assert ctrl_def.vx_range == (-1.0, 1.0)
+    assert ctrl_def.set_command(1.8, -1.5, 2.0) == (1.0, -1.0, 1.0) or (
+        ctrl_def.get_command().vx == 1.0 and ctrl_def.get_command().vy == -1.0 and ctrl_def.get_command().wz == 1.0
+    )
+
+    # 参数放开高速上限
+    ctrl_hi = MotionController(max_vx=2.2, max_vy=1.2, max_yaw=2.0)
+    cmd = ctrl_hi.set_command(2.0, -1.1, 1.8)
+    assert (cmd.vx, cmd.vy, cmd.wz) == pytest.approx((2.0, -1.1, 1.8))
+    cmd_c = ctrl_hi.set_command(3.0, 0.0, 0.0)
+    assert cmd_c.vx == pytest.approx(2.2)
+    assert ctrl_hi.was_clamped is True
+
+    # 在线调整上限立即重限幅当前指令
+    ctrl_hi.set_limits(max_vx=1.5)
+    assert ctrl_hi.get_command().vx == pytest.approx(1.5)
+
+    with pytest.raises(ValueError):
+        MotionController(max_vx=-1.0)
+
+    args = parse_args(["--policy", str(POLICY_ONNX), "--max-vx", "2.0", "--max-vy", "1.2", "--max-yaw", "2.0"])
+    assert args.onnx == POLICY_ONNX
+    assert args.max_vx == pytest.approx(2.0)
+    assert args.max_vy == pytest.approx(1.2)
+    assert args.max_yaw == pytest.approx(2.0)
+    with pytest.raises(SystemExit):
+        parse_args(["--max-vx", "0"])
+
+
+def test_policy_auto_routing_upstream_supermimic_moe_and_physics_contract(tmp_path: Path, monkeypatch) -> None:
+    # 1. 旧版 HIMLoco V1 路由与物理求解器 100% 零改动
+    assert detect_policy_format(POLICY_ONNX) == "himloco_v1"
+    pol_old = load_policy(POLICY_ONNX)
+    assert isinstance(pol_old, HIMLocoPolicy)
+    assert describe_policy(pol_old)["display_type"] == "HIMLoco V1"
+    r_old = MuJoCoSim2SimRunner(onnx_path=POLICY_ONNX, scene="flat", enable_camera=False)
+    try:
+        assert r_old.model.opt.solver == mujoco.mjtSolver.mjSOL_NEWTON
+        assert r_old._physics_contract is None
+    finally:
+        r_old.close()
+
+    # 2. 新版 SuperMimic-MoE 自动路由、直接复用上游 SuperMimicMoEPolicy、并与回退实现逐比特一致
+    moe_onnx = _write_synthetic_supermimic_moe_onnx(tmp_path / "synthetic_moe.onnx")
+    assert detect_policy_format(moe_onnx) == "supermimic_moe_v1"
+    pol_up = load_policy(moe_onnx)
+    pol_fb = SuperMimicMoEAdapter(moe_onnx, force_fallback=True)
+    assert isinstance(pol_up, SuperMimicMoEAdapter)
+    assert pol_up.using_upstream_policy is True
+    assert pol_fb.using_upstream_policy is False
+    assert describe_policy(pol_up)["display_type"] == "SuperMimic-MoE v1"
+    np.testing.assert_array_equal(pol_up.action_offset, pol_up.default_joint_pos)
+
+    for step_idx in range(10):
+        cmd = np.array([0.0, 0.0, 0.0] if step_idx < 2 else [1.5, -0.2, 0.3], dtype=np.float32)
+        q = XZ2_EXACT_DEFAULT_JOINT_POS + np.float32(0.02 * step_idx)
+        dq = np.full(12, 0.1 * step_idx, dtype=np.float32)
+        t1, a1, f1 = pol_up.step(np.zeros(3, np.float32), np.array([0, 0, -1], np.float32), cmd, 0.02, q, dq)
+        t2, a2, f2 = pol_fb.step(np.zeros(3, np.float32), np.array([0, 0, -1], np.float32), cmd, 0.02, q, dq)
+        np.testing.assert_array_equal(f1, f2)
+        np.testing.assert_array_equal(a1, a2)
+        np.testing.assert_array_equal(t1, t2)
+
+    # 3. 与上游 SuperMimicXZ2IO 物理契约 (mjSOL_CG + ccd=50 + +-15 rad/s 子步限速) 逐拍完全等价
+    monkeypatch.syspath_prepend(str(NAZARITE_TRAIN_DIR))
+    from sim2sim.xz2.him.main import JOINT_NAMES
+    from sim2sim.xz2.supermimic_moe.main import SuperMimicXZ2IO, build_observation
+    from sim2sim.xz2.supermimic_moe.policy import SuperMimicMoEPolicy
+
+    native_io = SuperMimicXZ2IO(ROBOCON_XML, (0.0, 0.0, 0.306), 0.0)
+    native_pol = SuperMimicMoEPolicy(moe_onnx, joint_names=JOINT_NAMES)
+    native_io.configure_policy(native_pol)
+
+    runner = MuJoCoSim2SimRunner(
+        onnx_path=moe_onnx,
+        scene="robocon2027",
+        controller=MotionController(max_vx=2.0, max_vy=1.2, max_yaw=2.0),
+        enable_camera=False,
+    )
+    try:
+        assert runner.model.opt.solver == mujoco.mjtSolver.mjSOL_CG
+        assert runner.model.opt.ccd_iterations == 50
+        assert runner._physics_contract is not None
+        assert runner._physics_contract.joint_velocity_limit_rad_s == pytest.approx(15.0)
+        np.testing.assert_array_equal(runner.model.actuator_gainprm, native_io.model.actuator_gainprm)
+        np.testing.assert_array_equal(runner.model.actuator_biasprm, native_io.model.actuator_biasprm)
+        np.testing.assert_array_equal(runner.model.actuator_forcerange, native_io.model.actuator_forcerange)
+        np.testing.assert_array_equal(runner.model.dof_armature, native_io.model.dof_armature)
+
+        for i in range(40):
+            c = np.array([1.2, 0.0, 0.1] if i >= 5 else [0.0, 0.0, 0.0], dtype=np.float32)
+            runner.controller.set_command(*c)
+            frame = build_observation(
+                native_io, c, native_pol.last_action,
+                episode_step=native_pol.episode_step,
+                period=native_pol.period,
+                threshold=native_pol.threshold,
+            )
+            act = native_pol.step(frame)
+            native_io.send_target(native_io.action_offset + native_io.action_scale * act)
+            native_io.step()
+
+            runner.step_control()
+            np.testing.assert_array_equal(runner.data.ctrl, native_io.data.ctrl)
+            np.testing.assert_array_equal(runner.data.qpos, native_io.data.qpos)
+            np.testing.assert_array_equal(runner.data.qvel, native_io.data.qvel)
+            assert float(np.max(np.abs(runner.data.qvel[runner._jnt_dof_idx]))) <= 15.0 + 1e-9
+    finally:
+        runner.close()

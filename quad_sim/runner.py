@@ -24,7 +24,14 @@ import mujoco
 import numpy as np
 
 from .control import KeyboardTeleop, MotionController, VelocityCommand
-from .policy import GaitPhaseClock, HIMLocoPolicy
+from .policy import (
+    GaitPhaseClock,
+    HIMLocoPolicy,
+    PolicyPhysicsContract,
+    SuperMimicMoEAdapter,
+    describe_policy,
+    load_policy,
+)
 from .scene_manager import DEFAULT_XZ2_XML, ActuatorContractCfg, ComposedSceneResult, SceneComposer
 from .vision import (
     CameraConfig,
@@ -156,12 +163,15 @@ class MuJoCoSim2SimRunner:
         self.spawn_quat_wxyz = np.asarray(spawn_quat_wxyz, dtype=np.float64).reshape(4)
         self.spawn_quat_wxyz /= max(1e-12, float(np.linalg.norm(self.spawn_quat_wxyz)))
 
-        # 1. 加载 ONNX 策略与 XZ2 标定偏置
-        self.policy = HIMLocoPolicy(
+        # 1. 加载 ONNX 策略（自动路由旧版 HIMLoco V1 与新版 SuperMimic-MoE v1）
+        self.policy = load_policy(
             onnx_path=onnx_path,
             phase_clock=phase_clock,
             default_joint_pos_override=default_joint_pos_override,
             action_offset_override=action_offset_override,
+        )
+        self._physics_contract: PolicyPhysicsContract | None = getattr(
+            self.policy, "physics_contract", None
         )
 
         # 2. 按 ONNX metadata + 训练电机契约构建独立组合场景
@@ -200,6 +210,11 @@ class MuJoCoSim2SimRunner:
             self._jnt_dof_idx,
             self._act_idx,
         ) = self._build_name_aligned_mapping()
+
+        # 3b. 仅当策略声明物理契约（如 SuperMimic-MoE）时激活官方 solver/CCD/元数据同步；
+        #     旧 HIMLoco V1 策略 _physics_contract 为 None，保持原模型参数 100% 逐字节不变！
+        if self._physics_contract is not None:
+            self._apply_physics_contract(self._physics_contract)
 
         # 4. 初始化运动控制器、机载 IMU、独立深度相机与隔离的真值评估器
         self.controller = controller if controller is not None else MotionController()
@@ -246,6 +261,59 @@ class MuJoCoSim2SimRunner:
             np.asarray(dof_indices, dtype=np.int32),
             np.asarray(act_indices, dtype=np.int32),
         )
+
+    def _apply_physics_contract(self, contract: PolicyPhysicsContract) -> None:
+        """对齐上游 SuperMimicXZ2IO.configure_policy 物理与执行器契约。"""
+        solver_map = {
+            "CG": mujoco.mjtSolver.mjSOL_CG,
+            "NEWTON": mujoco.mjtSolver.mjSOL_NEWTON,
+            "PGS": mujoco.mjtSolver.mjSOL_PGS,
+        }
+        if contract.solver is not None:
+            key = contract.solver.upper()
+            if key not in solver_map:
+                raise ValueError(f"未知 MuJoCo 求解器: {contract.solver}")
+            self.model.opt.solver = solver_map[key]
+        if contract.ccd_iterations is not None:
+            self.model.opt.ccd_iterations = int(contract.ccd_iterations)
+        if contract.joint_stiffness is not None and contract.joint_damping is not None:
+            kp = np.asarray(contract.joint_stiffness, dtype=np.float64)
+            kd = np.asarray(contract.joint_damping, dtype=np.float64)
+            self.model.actuator_gainprm[self._act_idx, 0] = kp
+            self.model.actuator_biasprm[self._act_idx, 1] = -kp
+            self.model.actuator_biasprm[self._act_idx, 2] = -kd
+        if contract.joint_armature is not None:
+            self.model.dof_armature[self._jnt_dof_idx] = np.asarray(
+                contract.joint_armature, dtype=np.float64
+            )
+        if contract.joint_effort_limit is not None:
+            eff = np.asarray(contract.joint_effort_limit, dtype=np.float64)
+            self.model.actuator_forcerange[self._act_idx] = np.column_stack((-eff, eff))
+        if contract.joint_armature is not None or contract.joint_effort_limit is not None:
+            mujoco.mj_setConst(self.model, self.data)
+        if isinstance(self.policy, SuperMimicMoEAdapter):
+            jnt_ids = np.array(
+                [
+                    mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, name)
+                    for name in self.policy.meta.joint_names
+                ],
+                dtype=np.int32,
+            )
+            lower, upper = self.model.jnt_range[jnt_ids].T
+            self.policy.bind_model_joint_limits(lower, upper)
+
+    @property
+    def policy_info(self) -> dict[str, object]:
+        """返回当前加载策略及实时物理求解器契约摘要。"""
+        info = describe_policy(self.policy)
+        solver_names = {
+            int(mujoco.mjtSolver.mjSOL_PGS): "PGS",
+            int(mujoco.mjtSolver.mjSOL_CG): "CG",
+            int(mujoco.mjtSolver.mjSOL_NEWTON): "NEWTON",
+        }
+        info["solver"] = solver_names.get(int(self.model.opt.solver), str(int(self.model.opt.solver)))
+        info["ccd_iterations"] = int(self.model.opt.ccd_iterations)
+        return info
 
     @property
     def joint_names(self) -> tuple[str, ...]:
@@ -318,10 +386,20 @@ class MuJoCoSim2SimRunner:
             joint_vel_policy_order=dq_pre,
         )
         self._target_q_policy = target_q
-        self.data.ctrl[self._act_idx] = target_q.astype(np.float32)
+        contract = self._physics_contract
+        if contract is not None and contract.use_float64_ctrl:
+            self.data.ctrl[self._act_idx] = target_q
+        else:
+            self.data.ctrl[self._act_idx] = target_q.astype(np.float32)
 
+        vel_limit = contract.joint_velocity_limit_rad_s if contract is not None else None
         for _ in range(self.control_decimation):
             mujoco.mj_step(self.model, self.data)
+            if vel_limit is not None:
+                speed = self.data.qvel[self._jnt_dof_idx]
+                limited = np.clip(speed, -vel_limit, vel_limit)
+                self.data.qpos[self._jnt_qpos_idx] += self.model.opt.timestep * (limited - speed)
+                self.data.qvel[self._jnt_dof_idx] = limited
             self._physics_step_count += 1
 
             if (self.data.warning.number.any() or not np.isfinite(self.data.qpos).all()
@@ -377,11 +455,24 @@ class MuJoCoSim2SimRunner:
     ) -> None:
         """启动原生 MuJoCo 3D 可视化交互窗口 + 键盘遥控 (W/S/A/D/Q/E/Space/R)。"""
         teleop = KeyboardTeleop(self.controller, *keyboard_step, on_log=print)
+        pinfo = self.policy_info
         mode_note = "聚焦 MuJoCo 窗口，无修饰键单按步进调速，长按不连发"
         print("=" * 72)
         print(
-            f"[XZ2 Sim2Sim] 场地: {self.composed.scene_name} | 策略: {self.policy_hz:.0f} Hz / "
-            f"物理: {1.0 / self.sim_timestep:.0f} Hz | 键盘: {mode_note}"
+            f"[XZ2 Sim2Sim] 场地: {self.composed.scene_name} | 策略: {pinfo['name']} ({pinfo['display_type']})"
+        )
+        vel_lim_str = (
+            f" | 关节限速: ±{pinfo['joint_velocity_limit_rad_s']} rad/s"
+            if pinfo["joint_velocity_limit_rad_s"] is not None
+            else ""
+        )
+        print(
+            f"[物理契约] {self.policy_hz:.0f} Hz / {1.0 / self.sim_timestep:.0f} Hz | "
+            f"solver={pinfo['solver']} ccd={pinfo['ccd_iterations']}{vel_lim_str}"
+        )
+        print(
+            f"[遥控上限] vx={self.controller.vx_range} m/s | vy={self.controller.vy_range} m/s | "
+            f"wz={self.controller.wz_range} rad/s | 键盘: {mode_note}"
         )
         print("[键位] W/S: 前进/后退 | A/D: 左移/右移 | Q/E: 左转/右转 | Space: 停止 | R: 重置")
         print("=" * 72)

@@ -28,7 +28,7 @@ import numpy as np
 import yaml
 
 from quad_sim.control import MotionController
-from quad_sim.policy import GaitPhaseClock
+from quad_sim.policy import GaitPhaseClock, detect_policy_format
 from quad_sim.runner import MuJoCoSim2SimRunner
 from quad_sim.scene_manager import SceneComposer, list_available_scenes, list_terrain_extensions
 from quad_sim.vision import CameraConfig, CameraExtrinsics, ForwardDepthCamera
@@ -38,7 +38,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="ROBOCON XZ2 四足机器人 MuJoCo Sim2Sim 部署启动器")
     parser.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "sim2sim_xz2.yaml", help="Sim2Sim 配置文件")
     parser.add_argument("--camera-config", type=Path, default=REPO_ROOT / "configs" / "camera_d435i.yaml", help="前向深度相机配置")
-    parser.add_argument("--onnx", type=Path, default=None, help="覆盖 ONNX 策略文件路径")
+    parser.add_argument(
+        "--policy",
+        "--onnx",
+        dest="onnx",
+        type=Path,
+        default=None,
+        help="覆盖 ONNX 策略文件路径（自动识别 HIMLoco V1 / SuperMimic-MoE v1）",
+    )
     parser.add_argument("--robot", type=Path, default=None, help="覆盖机器人 MJCF (.xml) 文件路径")
     parser.add_argument(
         "--scene",
@@ -57,6 +64,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--vx", type=float, default=0.0, help="初始期望前向速度 vx (m/s)")
     parser.add_argument("--vy", type=float, default=0.0, help="初始期望横移速度 vy (m/s)")
     parser.add_argument("--wz", type=float, default=0.0, help="初始期望偏航角速度 wz (rad/s)")
+    parser.add_argument("--max-vx", type=float, default=None, help="前向遥控速度上限 (m/s；MoE 默认 2.0，HIM 默认 1.0)")
+    parser.add_argument("--max-vy", type=float, default=None, help="横移遥控速度上限 (m/s；MoE 默认 1.2，HIM 默认 1.0)")
+    parser.add_argument("--max-yaw", type=float, default=None, help="偏航遥控角速度上限 (rad/s；MoE 默认 2.0，HIM 默认 1.0)")
     parser.add_argument("--cam-width", type=int, default=None, help="覆盖深度相机宽度")
     parser.add_argument("--cam-height", type=int, default=None, help="覆盖深度相机高度")
     parser.add_argument("--cam-fovy", type=float, default=None, help="覆盖深度相机垂直 FOV (度)")
@@ -80,6 +90,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ("--vx", args.vx),
         ("--vy", args.vy),
         ("--wz", args.wz),
+        ("--max-vx", args.max_vx),
+        ("--max-vy", args.max_vy),
+        ("--max-yaw", args.max_yaw),
         ("--cam-fovy", args.cam_fovy),
         ("--cam-min-depth", args.cam_min_depth),
         ("--cam-mount-x", args.cam_mount_x),
@@ -91,6 +104,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     ):
         if val is not None and not np.isfinite(val):
             parser.error(f"{flag} 必须为有限实数，收到: {val}")
+    for flag, val in (
+        ("--max-vx", args.max_vx),
+        ("--max-vy", args.max_vy),
+        ("--max-yaw", args.max_yaw),
+    ):
+        if val is not None and val <= 0.0:
+            parser.error(f"{flag} 必须为正实数，收到: {val}")
     return args
 
 
@@ -176,11 +196,22 @@ def run_scene_only_preview(args: argparse.Namespace, cam_cfg: CameraConfig) -> i
     return 0
 
 
-def make_runner(sim_cfg: dict, scene, cam_cfg: CameraConfig | None, *,
-                onnx_path=None, robot_path=None, extra_obstacles=None) -> MuJoCoSim2SimRunner:
+def make_runner(
+    sim_cfg: dict,
+    scene,
+    cam_cfg: CameraConfig | None,
+    *,
+    onnx_path=None,
+    robot_path=None,
+    extra_obstacles=None,
+    max_vx: float | None = None,
+    max_vy: float | None = None,
+    max_yaw: float | None = None,
+) -> MuJoCoSim2SimRunner:
     """命令行与验收使用同一配置入口。"""
-    onnx_path = onnx_path or REPO_ROOT / sim_cfg["policy"]["onnx_path"]
-    robot_path = robot_path or REPO_ROOT / sim_cfg["robot"]["mjcf_path"]
+    onnx_path = Path(onnx_path).expanduser().resolve() if onnx_path else (REPO_ROOT / sim_cfg["policy"]["onnx_path"])
+    robot_path = Path(robot_path).expanduser().resolve() if robot_path else (REPO_ROOT / sim_cfg["robot"]["mjcf_path"])
+    policy_fmt = detect_policy_format(onnx_path)
     g_cfg = sim_cfg.get("gait_phase", {})
     phase_clock = GaitPhaseClock(
         period_s=float(g_cfg.get("period_s", 0.60)),
@@ -189,11 +220,17 @@ def make_runner(sim_cfg: dict, scene, cam_cfg: CameraConfig | None, *,
         stand_vel_threshold=float(g_cfg.get("stand_vel_threshold", 0.10)),
     )
     c_cfg = sim_cfg.get("command", {})
+    default_vx_range = (-2.0, 2.0) if policy_fmt == "supermimic_moe_v1" else tuple(c_cfg.get("vx_range", [-1.0, 1.0]))
+    default_vy_range = (-1.2, 1.2) if policy_fmt == "supermimic_moe_v1" else tuple(c_cfg.get("vy_range", [-1.0, 1.0]))
+    default_wz_range = (-2.0, 2.0) if policy_fmt == "supermimic_moe_v1" else tuple(c_cfg.get("wz_range", [-1.0, 1.0]))
     controller = MotionController(
-        vx_range=tuple(c_cfg.get("vx_range", [-1.0, 1.0])),
-        vy_range=tuple(c_cfg.get("vy_range", [-1.0, 1.0])),
-        wz_range=tuple(c_cfg.get("wz_range", [-1.0, 1.0])),
+        vx_range=default_vx_range,
+        vy_range=default_vy_range,
+        wz_range=default_wz_range,
         deadband=float(c_cfg.get("deadband", 0.0)),
+        max_vx=max_vx,
+        max_vy=max_vy,
+        max_yaw=max_yaw,
     )
 
     act_cfg = sim_cfg.get("actuator", {})
@@ -231,14 +268,23 @@ def main() -> int:
     if not Path(robot_path).exists():
         print(
             f"[ERROR] 未找到 XZ2 机器人模型文件: {robot_path}\n"
-            "请确认已将控制组仓库克隆至 third_party/Nazarite-mjlab:\n"
-            "  git clone https://github.com/HAOZI2007/Nazarite-mjlab.git third_party/Nazarite-mjlab",
+            "请先初始化并同步控制组 submodule third_party/Nazarite-mjlab:\n"
+            "  git submodule update --init --remote third_party/Nazarite-mjlab",
             file=sys.stderr,
         )
         return 2
 
-    runner = make_runner(sim_cfg, args.scene, cam_cfg, onnx_path=onnx_path, robot_path=robot_path,
-                         extra_obstacles=parse_extra_obstacles(args.obstacles))
+    runner = make_runner(
+        sim_cfg,
+        args.scene,
+        cam_cfg,
+        onnx_path=onnx_path,
+        robot_path=robot_path,
+        extra_obstacles=parse_extra_obstacles(args.obstacles),
+        max_vx=args.max_vx,
+        max_vy=args.max_vy,
+        max_yaw=args.max_yaw,
+    )
     try:
         runner.set_command(args.vx, args.vy, args.wz)
         if not args.headless:
@@ -268,9 +314,21 @@ def main() -> int:
                     cv2.cvtColor(panel, cv2.COLOR_RGB2BGR),
                 )
             final_pos = telem.gt_eval.pos_world_m.tolist()
+            pinfo = runner.policy_info
             summary = {
                 "scene": runner.composed.scene_name,
                 "onnx": str(Path(onnx_path).name),
+                "policy_type": pinfo["policy_type"],
+                "policy_display_type": pinfo["display_type"],
+                "using_upstream": pinfo["using_upstream"],
+                "solver": pinfo["solver"],
+                "ccd_iterations": pinfo["ccd_iterations"],
+                "joint_velocity_limit_rad_s": pinfo["joint_velocity_limit_rad_s"],
+                "speed_limits": {
+                    "vx_range": list(runner.controller.vx_range),
+                    "vy_range": list(runner.controller.vy_range),
+                    "wz_range": list(runner.controller.wz_range),
+                },
                 "command": runner.controller.get_command_array().astype(float).round(6).tolist(),
                 "control_steps": total_ctrl_steps,
                 "physics_steps": runner.control_decimation * total_ctrl_steps,

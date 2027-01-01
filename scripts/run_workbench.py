@@ -40,7 +40,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="启动时的初始 TP 点位（默认 start_zone_1）",
     )
     p.add_argument("--paused", action="store_true", help="启动时先暂停仿真，等待手动点击播放")
-    p.add_argument("--policy", type=str, default=None, help="可选覆盖 ONNX 策略文件路径")
+    p.add_argument("--policy", type=str, default=None, help="可选覆盖 ONNX 策略文件路径（自动识别 HIMLoco V1 / SuperMimic-MoE v1）")
+    p.add_argument("--max-vx", type=float, default=None, help="手动遥控前向速度上限 (m/s)")
+    p.add_argument("--max-vy", type=float, default=None, help="手动遥控横移速度上限 (m/s)")
+    p.add_argument("--max-yaw", type=float, default=None, help="手动遥控偏航角速度上限 (rad/s)")
     return p.parse_args(argv)
 
 
@@ -56,6 +59,9 @@ def main(argv: list[str] | None = None) -> int:
         initial_preset=args.preset,
         start_paused=args.paused,
         policy_onnx=policy_path,
+        max_vx=args.max_vx,
+        max_vy=args.max_vy,
+        max_yaw=args.max_yaw,
     )
 
     def _handle_signal(signum: int, _frame: object) -> None:
@@ -65,7 +71,15 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
 
+    pinfo = srv.engine.get_policy_info()
+    tlim = pinfo.get("teleop_limits", {})
     print(f"[ROBOCON Workbench MVP] 启动成功！请在浏览器打开: {srv.url}", flush=True)
+    print(
+        f"[ROBOCON Workbench MVP] 策略: {pinfo.get('name')} ({pinfo.get('display_type')}) | "
+        f"solver={pinfo.get('solver')} ccd={pinfo.get('ccd_iterations')} | "
+        f"遥控上限=({tlim.get('max_vx')}, {tlim.get('max_vy')}, {tlim.get('max_wz')})",
+        flush=True,
+    )
     print(f"[ROBOCON Workbench MVP] 初始点位: {args.preset} | 视频目录: {srv.engine.video_dir}", flush=True)
     print("[ROBOCON Workbench MVP] 按 Ctrl+C 安全退出（不残留后台端口进程）", flush=True)
     print("=" * 72, flush=True)

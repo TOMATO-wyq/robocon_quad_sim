@@ -139,6 +139,13 @@
               <span id="videoLayoutLabel">单画面</span><span class="caret" aria-hidden="true">▾</span>
             </button>
           </div>
+          <!-- 左下悬浮：当前策略名称与类型徽章（点击直达切换面板） -->
+          <div class="pane-corner corner-bl">
+            <button id="btnCamPolicyBadge" type="button" class="pill-single policy-badge-pill" title="点击打开策略模型切换与高速遥控上限设置">
+              <span id="camPolicyName" class="ellipsis">policy.onnx</span>
+              <span id="camPolicyType" class="policy-type-chip">HIMLoco V1</span>
+            </button>
+          </div>
         </section>
 
         <!-- 中央 8px 分隔条（中心线 1px，支持拖拽、双击复原 58:42、键盘左右键 2% 微调） -->
@@ -181,6 +188,13 @@
             <span id="cursorCoord" class="corner-coord tabular"></span>
             <span id="mapRelevantClear" class="corner-clear tabular">平地</span>
           </div>
+          <!-- 左下悬浮：当前策略名称与类型徽章（点击直达切换面板） -->
+          <div class="pane-corner corner-bl">
+            <button id="btnCamPolicyBadge" type="button" class="pill-single policy-badge-pill" title="点击打开策略模型切换与高速遥控上限设置">
+              <span id="camPolicyName" class="ellipsis">policy.onnx</span>
+              <span id="camPolicyType" class="policy-type-chip">HIMLoco V1</span>
+            </button>
+          </div>
         </section>
       </div>
 
@@ -196,7 +210,26 @@
         <!-- 标签 1：调参 -->
         <div id="tabTuning" class="drawer-pane active" role="tabpanel" aria-labelledby="tabBtnTuning">
           <div class="drawer-scroll" id="scrollTuning">
-            <div class="section-head">
+            <div id="policyCard" class="policy-card">
+              <div class="section-head">
+                <span>策略模型与遥控上限</span>
+                <span id="policyTypeBadge" class="inline-tag">HIMLoco V1</span>
+              </div>
+              <div id="policyMetaLine" class="vdbg-metrics tabular mt-8">policy.onnx · NEWTON</div>
+              <div id="policyPresetBtns" class="policy-preset-list mt-8"></div>
+              <div class="policy-path-row mt-8">
+                <input id="inPolicyPath" type="text" class="policy-path-input tabular" placeholder="本地 ONNX 绝对或相对路径..." autocomplete="off" />
+                <button id="btnSwitchPolicy" type="button" class="ui-btn ui-btn-accent">切换</button>
+              </div>
+              <div class="odom-inject-grid mt-8">
+                <label>max_vx<input id="inTeleopMaxVx" type="number" step="0.1" min="0.2" max="3.5" value="1.0" /></label>
+                <label>max_vy<input id="inTeleopMaxVy" type="number" step="0.1" min="0.2" max="2.0" value="1.0" /></label>
+                <label>max_yaw<input id="inTeleopMaxWz" type="number" step="0.1" min="0.2" max="3.5" value="1.0" /></label>
+                <button id="btnApplyTeleopLimits" type="button" class="ui-btn">应用上限</button>
+              </div>
+            </div>
+
+            <div class="section-head mt-12">
               <span>速度档位</span>
               <span id="paramPresetBadge" class="inline-tag">standard</span>
             </div>
@@ -213,21 +246,21 @@
                   <label for="sl_vx_max">前进上限 <span class="param-key">vx_max</span></label>
                   <span id="val_vx_max" class="slider-val tabular">0.55 m/s</span>
                 </div>
-                <input type="range" id="sl_vx_max" data-key="vx_max" min="0.15" max="0.85" step="0.01" value="0.55" />
+                <input type="range" id="sl_vx_max" data-key="vx_max" min="0.15" max="2.50" step="0.01" value="0.55" />
               </div>
               <div class="slider-item">
                 <div class="slider-row-top">
                   <label for="sl_vy_max">横移上限 <span class="param-key">vy_max</span></label>
                   <span id="val_vy_max" class="slider-val tabular">0.30 m/s</span>
                 </div>
-                <input type="range" id="sl_vy_max" data-key="vy_max" min="0.10" max="0.50" step="0.01" value="0.30" />
+                <input type="range" id="sl_vy_max" data-key="vy_max" min="0.10" max="1.50" step="0.01" value="0.30" />
               </div>
               <div class="slider-item">
                 <div class="slider-row-top">
                   <label for="sl_wz_max">转向上限 <span class="param-key">wz_max</span></label>
                   <span id="val_wz_max" class="slider-val tabular">0.55 rad/s</span>
                 </div>
-                <input type="range" id="sl_wz_max" data-key="wz_max" min="0.20" max="1.20" step="0.05" value="0.55" />
+                <input type="range" id="sl_wz_max" data-key="wz_max" min="0.20" max="2.50" step="0.05" value="0.55" />
               </div>
 
               <div class="param-group-title">支撑</div>

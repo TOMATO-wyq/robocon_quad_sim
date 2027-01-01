@@ -64,9 +64,9 @@ class TuningParams:
             flp = "safe"
         return TuningParams(
             preset_name=str(self.preset_name),
-            vx_max=max(0.15, min(0.85, float(self.vx_max))),
-            vy_max=max(0.10, min(0.50, float(self.vy_max))),
-            wz_max=max(0.20, min(1.20, float(self.wz_max))),
+            vx_max=max(0.15, min(2.50, float(self.vx_max))),
+            vy_max=max(0.10, min(1.50, float(self.vy_max))),
+            wz_max=max(0.20, min(2.50, float(self.wz_max))),
             brief_flight_max_ticks=max(0, min(3, int(round(self.brief_flight_max_ticks)))),
             brief_flight_min_speed_m_s=max(0.20, min(0.80, float(self.brief_flight_min_speed_m_s))),
             full_loop_profile=flp,

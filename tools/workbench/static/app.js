@@ -248,6 +248,7 @@
       bindEvents();
       setupResizeObservers();
       renderRvizSection(rvizInfo);
+      renderPolicyPresets(arenaData.policy_presets || [], (liveState && liveState.policy) || arenaData.policy || null);
 
       if (fitInitial) {
         setMapMode("fit");
@@ -1022,10 +1023,15 @@
     let rows = [];
 
     if (kind === "run") {
+      const pol = st.policy || {};
+      const tlim = pol.teleop_limits || {};
       title = "仿真运行详情";
       rows = [
         ["链路状态", sseConnected && !dataStale ? "SSE 在线 (15 Hz)" : "已断连（冻结）"],
         ["仿真运行", st.running ? "运行中" : "已暂停"],
+        ["当前策略", pol.name ? `${pol.name} (${pol.display_type || pol.policy_type || "—"})` : "—"],
+        ["物理契约", `${pol.solver || "NEWTON"} · ccd=${pol.ccd_iterations ?? "—"}${pol.joint_velocity_limit_rad_s ? ` · ±${pol.joint_velocity_limit_rad_s} rad/s` : ""}`],
+        ["遥控上限", tlim.max_vx ? `vx ${tlim.max_vx} · vy ${tlim.max_vy} · wz ${tlim.max_wz}` : "—"],
         ["仿真时钟", `${(st.sim_time_s || 0).toFixed(2)} s (step ${st.control_step || 0})`],
         ["控制频率", "50 Hz (+20 ms/step)"],
         ["实时倍率 / RTF", `${st.speed_scale || 1}× / ${(st.rtf || 1).toFixed(2)}×`],
@@ -1258,6 +1264,7 @@
     $("manualCard").classList.toggle("is-active", isManual);
     $("virtualJoystick").classList.toggle("is-disabled", !isManual);
     renderCourseList(st.course_stages || [], st.full_loop_profile || (st.params && st.params.full_loop_profile) || "safe", st.full_loop_elapsed_s || 0);
+    syncPolicyControls(st.policy || null);
     syncTuningSliders(st.params || {});
     syncFaultControls(st.faults || {}, st.d435i_noise || null);
     syncVisionDebugControls(st.vision_debug || null, st.reloc || null);
@@ -1350,6 +1357,105 @@
     else if (key === "slalom_lateral_offset") el.textContent = `${val.toFixed(2)} m`;
     else if (key === "wz_max") el.textContent = `${val.toFixed(2)} rad/s`;
     else el.textContent = `${val.toFixed(2)} m/s`;
+  }
+
+  let lastPolicyPathRendered = "";
+
+  function renderPolicyPresets(presets, curPol) {
+    const host = $("policyPresetBtns");
+    if (!host) return;
+    host.innerHTML = "";
+    const curPath = (curPol && curPol.path) || "";
+    for (const item of presets || []) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "policy-preset-btn" + (item.path === curPath ? " active" : "");
+      btn.dataset.policyPath = item.path;
+      btn.title = item.path;
+      btn.textContent = item.label || item.name;
+      btn.addEventListener("click", () => switchPolicy({ onnx_path: item.path }));
+      host.appendChild(btn);
+    }
+  }
+
+  function syncPolicyControls(pol) {
+    if (!pol) return;
+    const isMoe = pol.policy_type === "supermimic_moe_v1";
+    const name = pol.name || "policy.onnx";
+    const disp = pol.display_type || pol.policy_type || "HIMLoco V1";
+    if ($("camPolicyName")) $("camPolicyName").textContent = name;
+    if ($("camPolicyType")) {
+      $("camPolicyType").textContent = disp;
+      $("camPolicyType").classList.toggle("is-moe", isMoe);
+    }
+    if ($("policyTypeBadge")) {
+      $("policyTypeBadge").textContent = disp;
+      $("policyTypeBadge").classList.toggle("is-moe", isMoe);
+    }
+    if ($("policyMetaLine")) {
+      const velStr = pol.joint_velocity_limit_rad_s != null ? ` · ±${pol.joint_velocity_limit_rad_s} rad/s` : "";
+      const upStr = isMoe ? (pol.using_upstream ? " · 上游联动" : " · 内置回退") : " · V3零回归基线";
+      $("policyMetaLine").textContent = `${name} · ${pol.solver || "NEWTON"} · ccd=${pol.ccd_iterations ?? 0}${velStr}${upStr}`;
+    }
+    if ($("inPolicyPath") && document.activeElement !== $("inPolicyPath") && pol.path && pol.path !== lastPolicyPathRendered) {
+      $("inPolicyPath").value = pol.path;
+      lastPolicyPathRendered = pol.path;
+    }
+    const tlim = pol.teleop_limits || {};
+    if ($("inTeleopMaxVx") && document.activeElement !== $("inTeleopMaxVx") && tlim.max_vx != null) {
+      $("inTeleopMaxVx").value = String(tlim.max_vx);
+    }
+    if ($("inTeleopMaxVy") && document.activeElement !== $("inTeleopMaxVy") && tlim.max_vy != null) {
+      $("inTeleopMaxVy").value = String(tlim.max_vy);
+    }
+    if ($("inTeleopMaxWz") && document.activeElement !== $("inTeleopMaxWz") && tlim.max_wz != null) {
+      $("inTeleopMaxWz").value = String(tlim.max_wz);
+    }
+    if ($("policyPresetBtns")) {
+      for (const b of $("policyPresetBtns").querySelectorAll("[data-policy-path]")) {
+        b.classList.toggle("active", b.dataset.policyPath === pol.path);
+      }
+    }
+  }
+
+  async function switchPolicy(payload) {
+    try {
+      const res = await postJson("/api/policy", payload);
+      if (res && res.policy) {
+        if (liveState) liveState.policy = res.policy;
+        lastPolicyPathRendered = "";
+        syncPolicyControls(res.policy);
+      }
+      if (res && res.policy_presets) {
+        if (arenaData) arenaData.policy_presets = res.policy_presets;
+        renderPolicyPresets(res.policy_presets, res.policy);
+      }
+      if (res && res.reloaded && res.policy) {
+        const tlim = res.policy.teleop_limits || {};
+        showToast(`已切换策略：${res.policy.name} (${res.policy.display_type})`, {
+          detail: `solver=${res.policy.solver} ccd=${res.policy.ccd_iterations} | 遥控上限 (${tlim.max_vx}, ${tlim.max_vy}, ${tlim.max_wz})`,
+          duration: 4200,
+        });
+      } else if (res && res.policy) {
+        const tlim = res.policy.teleop_limits || {};
+        showToast(`遥控上限已更新：vx=${tlim.max_vx} · vy=${tlim.max_vy} · wz=${tlim.max_wz}`);
+      }
+    } catch (e) {
+      showToast(`策略/上限更新失败：${e.message}`, { duration: 4500 });
+    }
+  }
+
+  function getEffectiveTeleopLimits() {
+    const p = (liveState && liveState.params) || { vx_max: 0.55, vy_max: 0.30, wz_max: 0.55 };
+    const tl = (liveState && liveState.policy && liveState.policy.teleop_limits) || null;
+    if (tl) {
+      return {
+        vx_max: Math.max(Number(tl.max_vx) || 0.55, Number(p.vx_max) || 0.55),
+        vy_max: Math.max(Number(tl.max_vy) || 0.30, Number(p.vy_max) || 0.30),
+        wz_max: Math.max(Number(tl.max_wz) || 0.55, Number(p.wz_max) || 0.55),
+      };
+    }
+    return p;
   }
 
   function syncTuningSliders(p) {
@@ -1546,7 +1652,7 @@
     if (liveState && liveState.mode !== "manual" && pressedKeys.size > 0) {
       postJson("/api/mode", { mode: "manual" }).catch(() => {});
     }
-    const p = (liveState && liveState.params) || { vx_max: 0.55, vy_max: 0.30, wz_max: 0.55 };
+    const p = getEffectiveTeleopLimits();
     let vx = 0, vy = 0, wz = 0;
     if (pressedKeys.has("w")) vx += p.vx_max * 0.78;
     if (pressedKeys.has("s")) vx -= p.vx_max * 0.55;
@@ -1881,6 +1987,37 @@
       });
     }
 
+    // Policy Badge & Switcher Controls
+    if ($("btnCamPolicyBadge")) {
+      $("btnCamPolicyBadge").addEventListener("click", () => openDrawer("tuning", $("btnCamPolicyBadge")));
+    }
+    if ($("btnSwitchPolicy")) {
+      $("btnSwitchPolicy").addEventListener("click", () => {
+        const pth = ($("inPolicyPath")?.value || "").trim();
+        if (!pth) {
+          showToast("请输入本地 ONNX 路径");
+          return;
+        }
+        switchPolicy({ onnx_path: pth });
+      });
+    }
+    if ($("inPolicyPath")) {
+      $("inPolicyPath").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          $("btnSwitchPolicy")?.click();
+        }
+      });
+    }
+    if ($("btnApplyTeleopLimits")) {
+      $("btnApplyTeleopLimits").addEventListener("click", () => {
+        const max_vx = parseFloat($("inTeleopMaxVx")?.value || "1.0");
+        const max_vy = parseFloat($("inTeleopMaxVy")?.value || "1.0");
+        const max_wz = parseFloat($("inTeleopMaxWz")?.value || "1.0");
+        switchPolicy({ max_vx, max_vy, max_wz });
+      });
+    }
+
     // Tuning Presets & Sliders (Merged Debounce)
     for (const btn of $("speedPresetBtns").querySelectorAll("[data-preset]")) {
       btn.addEventListener("click", async () => {
@@ -1972,7 +2109,7 @@
         if (liveState && liveState.mode !== "manual") {
           postJson("/api/mode", { mode: "manual" }).catch(() => {});
         }
-        const p = (liveState && liveState.params) || { vx_max: 0.55, vy_max: 0.30, wz_max: 0.55 };
+        const p = getEffectiveTeleopLimits();
         const vx = k === "w" ? p.vx_max * 0.75 : k === "s" ? -p.vx_max * 0.55 : 0;
         const vy = k === "a" ? p.vy_max * 0.75 : k === "d" ? -p.vy_max * 0.75 : 0;
         const wz = k === "q" ? p.wz_max * 0.80 : k === "e" ? -p.wz_max * 0.80 : 0;
@@ -2005,7 +2142,7 @@
         dy = (dy / dist) * maxR;
       }
       knob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
-      const p = (liveState && liveState.params) || { vx_max: 0.55, vy_max: 0.30 };
+      const p = getEffectiveTeleopLimits();
       const vx = (-dy / maxR) * p.vx_max;
       const vy = (-dx / maxR) * p.vy_max;
       teleopActive = true;
@@ -2767,10 +2904,13 @@
     if (!drawerOpen || activeDrawerTab !== "diag") return;
     if (!liveState || !liveState.waveforms) return;
     const data = liveState.waveforms;
+    const tlim = getEffectiveTeleopLimits();
+    const velHi = Math.max(0.9, Math.ceil((tlim.vx_max + 0.1) * 5) / 5);
+    const velLo = -Math.max(0.4, Math.min(1.5, velHi * 0.5));
     drawChart("waveVel", data, [
       { key: "vx_cmd", color: "#38BDF8", dash: [4, 3] },
       { key: "vx_act", color: "#22C55E" },
-    ], -0.4, 0.9, "m/s");
+    ], velLo, velHi, "m/s");
 
     drawChart("waveRpy", data, [
       { key: "pitch_deg", color: "#F59E0B" },
