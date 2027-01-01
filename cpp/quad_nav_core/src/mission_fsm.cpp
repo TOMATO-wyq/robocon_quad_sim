@@ -1139,7 +1139,8 @@ Status MissionManager::step(
                     !candidate_passes_guards(pdet.entrance_bg[0], pdet.entrance_bg[1])) {
                     pdet.verdict = EvidenceStatus::kReject;
                 } else if (pdet.verdict == EvidenceStatus::kPass ||
-                           (rough_pit_fsm_.state() == BridgeFsmState::kCross && pdet.paired_wall_ends)) {
+                           (rough_pit_fsm_.state() == BridgeFsmState::kCross &&
+                            (pdet.paired_wall_ends || pdet.corridor_valid || pdet.far_dropoff_valid))) {
                     const double yaw_cap = quat_to_yaw(odom_at_capture.quat_odom_body_wxyz);
                     const double yaw_now = quat_to_yaw(odom_state.quat_odom_body_wxyz);
                     const double dyaw = wrap_angle(yaw_cap - yaw_now);
@@ -1156,6 +1157,21 @@ Status MissionManager::step(
                             (cn * dx_o + sn * dy_o) + cd * e[0] - sd * e[1],
                             (-sn * dx_o + cn * dy_o) + sd * e[0] + cd * e[1],
                         };
+                    }
+                    if (pdet.far_dropoff_valid) {
+                        const auto f = pdet.far_dropoff_bg;
+                        pdet.far_dropoff_bg = {
+                            (cn * dx_o + sn * dy_o) + cd * f[0] - sd * f[1],
+                            (-sn * dx_o + cn * dy_o) + sd * f[0] + cd * f[1],
+                        };
+                    }
+                    if (pdet.corridor_valid) {
+                        const auto cp = pdet.corridor_point_bg;
+                        pdet.corridor_point_bg = {
+                            (cn * dx_o + sn * dy_o) + cd * cp[0] - sd * cp[1],
+                            (-sn * dx_o + cn * dy_o) + sd * cp[0] + cd * cp[1],
+                        };
+                        pdet.corridor_yaw_bg = wrap_angle(pdet.corridor_yaw_bg + dyaw);
                     }
                     const double cx = pdet.rough_center_bg[0], cy_p = pdet.rough_center_bg[1];
                     pdet.rough_center_bg[0] = (cn * dx_o + sn * dy_o) + cd * cx - sd * cy_p;

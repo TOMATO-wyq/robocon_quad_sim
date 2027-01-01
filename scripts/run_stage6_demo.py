@@ -270,10 +270,14 @@ def _run_single_stage_chunk(args_tuple: tuple) -> list[dict]:
                 pole_centers = None
                 req_circles = None
             elif obstacle_key == "rough_pit":
+                # Clean flat runway between platform_04 (ends x=-3.50, y in [1.80, 2.20], z=0.10)
+                # and pit_wall_right_top (starts x=-4.70): center -4.02 gives [-4.20, -3.80],
+                # preserving the exact 0.40 m X / +-0.16 m Y / +-8 deg yaw spreads with zero
+                # t=0 rear-foot interpenetration into platform_04 (X_rear <= -3.55 < -3.50).
                 dx = float(rng.uniform(-0.18, 0.22))
                 dy = float(rng.uniform(-0.16, 0.16))
                 dyaw = math.radians(float(rng.uniform(-8.0, 8.0)))
-                spawn = (-3.80 + dx, 1.95 + dy, 0.306)
+                spawn = (-4.02 + dx, 1.95 + dy, 0.306)
                 yaw0 = math.pi + dyaw
                 spec = MissionStageSpec(
                     ObstacleType.ROUGH_PIT, 1.48, 0.95, arm2_length_m=1.48, l_turn_deg=90.0, timeout_s=35.0
