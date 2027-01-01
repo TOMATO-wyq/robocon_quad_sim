@@ -361,7 +361,7 @@ def generate_smooth_bypass_curve(
         v_curv = math.sqrt(a_lat / ak)
         v_yaw = (yaw_mult * max_wz) / ak
         v_prof[i] = max(v_min_curve, min(v_cruise, v_curv, v_yaw))
-    v_prof[0] = min(v_prof[0], max(0.58, v_cruise * (0.90 if policy.get("skip_redundant_bypass_stop", False) else 0.78)))
+    v_prof[0] = min(v_prof[0], max(0.58, v_cruise * 0.90) if policy.get("skip_redundant_bypass_stop", False) else 0.58)
     v_prof[-1] = min(v_prof[-1], v_end_cap)
     for i in range(1, n):
         ds_i = float(s[i] - s[i - 1])
@@ -533,12 +533,15 @@ class FullLoopController:
 
         # Unified C++17 observable-DOF obstacle relocalizer (zero GT, zero AprilTag, zero VO)
         # Strictly honor course.yaml reloc_max_yaw_innov_deg without floor override.
-        reloc_cfg = ObstacleRelocConfig(
-            max_drift_pos_m=float(self.policy.get("reloc_max_pos_innov_m", 0.65)),
-            max_drift_yaw_deg=float(self.policy.get("reloc_max_yaw_innov_deg", 22.0)),
-            max_lin_speed_m_s=self._reloc_max_spd,
-            max_ang_speed_rad_s=self._reloc_max_wz,
-        )
+        # Keep V2 default speed gates in safe mode; only widen when rolling_reloc_enabled is true.
+        reloc_kwargs: dict[str, Any] = {
+            "max_drift_pos_m": float(self.policy.get("reloc_max_pos_innov_m", 0.65)),
+            "max_drift_yaw_deg": float(self.policy.get("reloc_max_yaw_innov_deg", 22.0)),
+        }
+        if self._rolling_reloc:
+            reloc_kwargs["max_lin_speed_m_s"] = self._reloc_max_spd
+            reloc_kwargs["max_ang_speed_rad_s"] = self._reloc_max_wz
+        reloc_cfg = ObstacleRelocConfig(**reloc_kwargs)
         self.reloc = ArenaObstacleRelocalizer(config=reloc_cfg)
         self.reloc.reset(self.T_map_odom)
 
@@ -823,7 +826,8 @@ class FullLoopController:
         st_cur = self.stages[self.stage_idx]
         end_spd_lim = 0.72 if self._skip_bypass_stop else 0.18
         end_dist_tol = (0.11 if st_cur.get("id") == "seg8_rough_pit" else 0.18) if self._skip_bypass_stop else 0.11
-        if dist_end <= end_dist_tol and s_rem <= 0.35:
+        end_srem_tol = 0.35 if self._skip_bypass_stop else 0.25
+        if dist_end <= end_dist_tol and s_rem <= end_srem_tol:
             if spd <= end_spd_lim:
                 return True, VelocityCmd()
             return False, VelocityCmd()
@@ -862,12 +866,12 @@ class FullLoopController:
         wz_ff = v_ref * kappa_ff
         wz = max(-max_wz, min(max_wz, 0.80 * wz_ff + 1.30 * bearing + 0.55 * tangent_err))
         # Holonomic quadruped velocity projection along curve (maintains speed even while pre-aligning yaw!)
-        if self._skip_bypass_stop and abs(bearing) < 0.40:
-            vx = max(0.10, min(v_cruise, v_ref))
+        if self._skip_bypass_stop:
+            vx = max(0.10, min(v_cruise, v_ref if abs(bearing) < 0.40 else v_ref * math.cos(bearing)))
+            vy = max(-0.36, min(0.36, 0.75 * v_ref * math.sin(bearing) + 1.45 * cte_body))
         else:
             vx = max(0.10, min(v_cruise, v_ref * math.cos(bearing)))
-        max_vy_byp = 0.36 if self._skip_bypass_stop else 0.26
-        vy = max(-max_vy_byp, min(max_vy_byp, 0.75 * v_ref * math.sin(bearing) + 1.45 * cte_body))
+            vy = max(-0.26, min(0.26, 0.70 * v_ref * math.sin(bearing) + 1.35 * cte_body))
         return False, VelocityCmd(vx, vy, wz)
 
     def _move_to_xy(self, tx: float, ty: float, ost: LegOdomState, *, tol_m: float = 0.07, speed_cap: float | None = None) -> tuple[bool, VelocityCmd]:
@@ -909,16 +913,22 @@ class FullLoopController:
             return False, VelocityCmd()
         vx = 0.0
         if abs(ex_b) > pos_tol_x * 0.5:
-            vx_cap = 0.38 if self._rolling_reloc else 0.22
-            vx = math.copysign(max(0.12, min(vx_cap, 1.8 * abs(ex_b))), ex_b)
+            if self._rolling_reloc:
+                vx = math.copysign(max(0.12, min(0.38, 1.8 * abs(ex_b))), ex_b)
+            else:
+                vx = math.copysign(max(0.10, min(0.22, 1.3 * abs(ex_b))), ex_b)
         vy = 0.0
         if abs(ey_b) > pos_tol_y * 0.5:
-            vy_cap = 0.24 if self._rolling_reloc else 0.16
-            vy = math.copysign(max(0.10, min(vy_cap, 1.8 * abs(ey_b))), ey_b)
+            if self._rolling_reloc:
+                vy = math.copysign(max(0.10, min(0.24, 1.8 * abs(ey_b))), ey_b)
+            else:
+                vy = math.copysign(max(0.08, min(0.16, 1.4 * abs(ey_b))), ey_b)
         wz = 0.0
         if abs(eyaw) > yaw_tol * 0.5:
-            wz_cap = 0.65 if self._rolling_reloc else 0.40
-            wz = math.copysign(max(0.20, min(wz_cap, 2.0 * abs(eyaw))), eyaw)
+            if self._rolling_reloc:
+                wz = math.copysign(max(0.20, min(0.65, 2.0 * abs(eyaw))), eyaw)
+            else:
+                wz = math.copysign(max(0.18, min(0.40, 1.6 * abs(eyaw))), eyaw)
         return False, VelocityCmd(vx, vy, wz)
 
     def _finish_stage(self, status: str, t: float, reason: str = "") -> None:
@@ -1007,7 +1017,7 @@ class FullLoopController:
                     return cmd
 
                 spd = math.hypot(float(ost.vel_body[0]), float(ost.vel_body[1]))
-                reloc_spd_cap = 0.22 if (otype == "ramp") else self._reloc_max_spd
+                reloc_spd_cap = (0.22 if (otype == "ramp") else self._reloc_max_spd) if self._rolling_reloc else 0.16
                 if new_depth and not self._stage_reloc_applied and spd < reloc_spd_cap:
                     res = None
                     if otype == "narrow_bridge":
@@ -1199,7 +1209,7 @@ class FullLoopController:
 
             if self.subphase == "BYPASS_ROUTE":
                 # Passive detection during glide-through bypasses (honest sensor evidence, zero stop!)
-                if new_depth and not oc.detected:
+                if self._skip_bypass_stop and new_depth and not oc.detected:
                     if otype == "rough_pit":
                         rdet = self._pit_det.detect(pkt.depth_frame, pkt.imu)
                         if rdet.verdict == EvidenceStatus.PASS:
@@ -1762,9 +1772,10 @@ def run_episode(
                 break
 
         finish_sim_time_s = float(pkt.sim_time_s)
-        goal_hold_ok = True
+        goal_hold_ok = False
         goal_hold_max_speed = 0.0
         if hold_goal_s > 0.0 and ctrl.done and not ctrl.failed and not fell:
+            goal_hold_ok = True
             hold_ticks = int(round(hold_goal_s / runner.control_dt))
             gz = cfg["goal_zone"]
             for _ in range(hold_ticks):
@@ -1848,12 +1859,29 @@ def run_episode(
         bypassed_list = [oc.seg_id for oc in ctrl.outcomes if oc.status == "BYPASSED"]
         failed_list = [oc.seg_id for oc in ctrl.outcomes if oc.status == "FAILED"]
         loop_completed = bool(ctrl.done and not ctrl.failed and not fell and in_goal_zone)
+        if hold_goal_s <= 0.0:
+            goal_hold_ok = loop_completed
+        projection_clear = bool(slalom_score is not None and slalom_score.get("projection_clear", False))
+        min_proj_gap_mm = (
+            round(min(v["gap_m_capped_at_100mm"] for v in slalom_score["disk"]) * 1000.0, 3)
+            if slalom_score is not None and slalom_score.get("disk")
+            else None
+        )
+        max_acb_mm = (
+            round(max(slalom_score["passages"]["closest_acb_m"]) * 1000.0, 2)
+            if slalom_score is not None and slalom_score.get("passages")
+            else None
+        )
+        acb_within_115mm = bool(max_acb_mm is not None and max_acb_mm <= 115.0)
         slalom_clean = bool(
             slalom_score is not None
             and slalom_score["contact_steps"] == 0
+            and sum(slalom_score.get("mesh_above_post_centre_steps", [])) == 0
+            and projection_clear
             and slalom_score["passages"]["ordered"]
             and slalom_score["passages"]["alternating"]
             and slalom_score["passages"]["legacy_350mm"]
+            and (acb_within_115mm if ctrl.profile == "race_60s" else True)
         )
 
         saved_video = str(recorder.close()) if recorder is not None else None
@@ -1881,6 +1909,10 @@ def run_episode(
             "bypassed": bypassed_list,
             "failed_segments": failed_list,
             "slalom_clean": slalom_clean,
+            "projection_clear": projection_clear,
+            "min_proj_gap_mm": min_proj_gap_mm,
+            "acb_within_115mm": acb_within_115mm,
+            "max_acb_mm": max_acb_mm,
             "slalom_score": slalom_score,
             "bypass_200hz_contacts": bypass_200hz_contacts,
             "bypass_200hz_geoms": bypass_200hz_geoms,

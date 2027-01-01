@@ -1098,8 +1098,12 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
                 // Keep B2.y >= y0 so control polygon lateral coordinates are monotonically non-decreasing!
                 max_d2 = std::min(max_d2, (y3 - y0) / ty);
             }
-            const double d2 = std::clamp(0.36 * L, 0.03, std::max(0.03, max_d2));
-            const double d1 = std::clamp(0.38 * L, 0.04, 0.45 * L);
+            const double d2_hi = std::max(0.0, max_d2);
+            const double d2_lo = std::min(0.03, d2_hi);
+            const double d2 = std::clamp(0.36 * L, d2_lo, d2_hi);
+            const double d1_hi = std::max(0.0, 0.45 * L);
+            const double d1_lo = std::min(0.04, d1_hi);
+            const double d1 = std::clamp(0.38 * L, d1_lo, d1_hi);
             const Eigen::Vector2d b0 = p_start;
             const Eigen::Vector2d b1 = p_start + d1 * u_long;
             const Eigen::Vector2d b2 = ca_eff - d2 * u_t0;

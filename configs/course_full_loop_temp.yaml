@@ -223,6 +223,14 @@ profiles:
       high_wall_post_settle_s: 0.0
       high_wall_post_max_speed_m_s: 0.85
     stage_overrides:
+      seg3_limit_frame:
+        bypass_corridor:
+          side: north
+          clearance_m: 0.64
+          fillet_radius_m: 0.70
+          smooth_sigma_m: 0.20
+          min_safe_clearance_m: 0.58
+          exit_pose: [2.26, -1.94, 0.0]
       seg5_stepping_stones:
         bypass_corridor:
           side: south
@@ -245,30 +253,30 @@ profiles:
     mission_overrides:
       pole_fsm_overrides:
         curve_mode: tight_tangent
-        search_speed_m_s: 0.68
-        tight_pole_radius_m: 0.384
-        tight_corner_radius_m: 0.410
-        tight_circle_a_ecc_m: 0.085
+        search_speed_m_s: 0.74
+        tight_pole_radius_m: 0.406
+        tight_corner_radius_m: 0.424
+        tight_circle_a_ecc_m: 0.074
         tight_circle_b_ecc_m: 0.070
         tight_monotone_entry: true
-        tight_xy_smooth_sigma_m: 0.07
+        tight_xy_smooth_sigma_m: 0.052
         tight_yaw_smooth_sigma_m: 0.09
         tight_heading_gain: 0.80
         tight_heading_max_dev_deg: 58.0
-        tight_cruise_speed_m_s: 0.98
+        tight_cruise_speed_m_s: 1.00
         tight_max_vx_fwd_m_s: 1.00
         tight_max_vy_ff_m_s: 0.28
         tight_max_vy_m_s: 0.40
         tight_max_wz_ff_rad_s: 0.98
         tight_max_wz_rad_s: 1.00
-        tight_max_lat_accel_m_s2: 0.98
-        tight_max_ax_m_s2: 3.00
-        tight_decel_m_s2: 2.00
+        tight_max_lat_accel_m_s2: 0.91
+        tight_max_ax_m_s2: 3.15
+        tight_decel_m_s2: 2.15
         tight_max_awz_plan_rad_s2: 4.15
         tight_max_awz_rad_s2: 4.55
         tight_exit_clear_p5_dist_m: 0.60
         tight_exit_realign_enabled: false
-        tight_exit_speed_m_s: 0.68
+        tight_exit_speed_m_s: 0.78
         verify_settle_ticks: 1
         tracker:
           brief_flight_max_ticks: 2

@@ -241,3 +241,74 @@ def test_vision_debug_global_pole_slot_ids_remain_stable_across_fov_shifts() -> 
         assert slots_f3 == [4, 5]
     finally:
         vdbg.close()
+
+
+def test_v3_abi12_short_entry_and_slalom_clean_metrics() -> None:
+    from quad_nav.core_bindings import EXPECTED_ABI_VERSION, verify_core_abi
+
+    lib = get_core_lib()
+    verify_core_abi(lib)
+    assert EXPECTED_ABI_VERSION == 12
+    assert int(lib.quad_nav_abi_version()) == 12
+
+    # Short-entry boundary (0.08 < L < 0.08889 m) must not abort/UB via inverted std::clamp bounds
+    cfg = _QncPoleSlalomFsmConfig()
+    lib.qnc_default_pole_slalom_fsm_config(ctypes.byref(cfg))
+    cfg.curve_mode = 1
+    cfg.tight_monotone_entry = 1
+    cfg.tight_pole_radius_m = 0.404
+    cfg.tight_corner_radius_m = 0.415
+    cfg.tight_exit_realign_enabled = 0
+    fsm = lib.qnc_pole_slalom_fsm_create(ctypes.byref(cfg))
+    assert fsm
+    try:
+        odom = _QncLegOdomState()
+        odom.struct_size = ctypes.sizeof(_QncLegOdomState)
+        odom.initialized = 1
+        odom.health = 1
+        odom.confidence = 0.95
+        odom.pos_odom[0] = -0.085
+        odom.pos_odom[1] = 0.050
+        odom.pos_odom[2] = 0.30
+        odom.quat_odom_body_wxyz[0] = 1.0
+        odom.active_stance_legs = 4
+
+        det = _QncPoleSlalomDetection()
+        det.struct_size = ctypes.sizeof(_QncPoleSlalomDetection)
+        det.verdict = 1
+        det.num_poles = 4
+        for i, px in enumerate((0.45, 1.35, 2.25, 3.15)):
+            det.pole_centers_bg[2 * i] = px + 0.085
+            det.pole_centers_bg[2 * i + 1] = -0.050
+            det.pole_radii_m[i] = 0.05
+            det.pole_heights_m[i] = 0.25
+        det.l_graph_valid = 1
+        det.confidence = 0.95
+
+        q_zero = (ctypes.c_double * 12)()
+        out = _QncPoleSlalomFsmOutput()
+        out.struct_size = ctypes.sizeof(_QncPoleSlalomFsmOutput)
+        for k in range(2):
+            t_s = 0.02 * (k + 1)
+            odom.sim_time_s = t_s
+            det.sim_time_s = t_s
+            det.is_duplicate_frame = 0
+            assert lib.qnc_pole_slalom_fsm_step(
+                fsm, t_s, ctypes.byref(odom), 0.0, q_zero, ctypes.byref(det), ctypes.byref(out)
+            ) == 0
+        assert out.state == 3
+        assert math.isfinite(float(out.vx_cmd)) and math.isfinite(float(out.wz_cmd))
+    finally:
+        lib.qnc_pole_slalom_fsm_destroy(fsm)
+
+    # Check race_60s tightened P2 clearance config & run_full_loop_demo strict metrics
+    mod = _load_full_loop_module()
+    raw_cfg = yaml.safe_load(COURSE_YAML.read_text(encoding="utf-8"))
+    _, race_ov = mod.apply_course_profile(raw_cfg, "race_60s")
+    assert float(race_ov["pole_fsm_overrides"]["tight_pole_radius_m"]) >= 0.40
+
+    src = (REPO_ROOT / "scripts" / "run_full_loop_demo.py").read_text(encoding="utf-8")
+    assert "goal_hold_ok = False" in src
+    assert '"projection_clear": projection_clear' in src
+    assert '"acb_within_115mm": acb_within_115mm' in src
+

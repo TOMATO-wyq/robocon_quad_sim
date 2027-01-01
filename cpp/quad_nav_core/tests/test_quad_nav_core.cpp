@@ -2175,8 +2175,8 @@ void test_stage6_detectors_skills_mission_and_abi_v8() {
     }
 
 #ifdef QUAD_NAV_CORE_HAS_C_API
-    // 3. Strict C ABI v11 version, struct_size (0 / wrong), and 9-entry K checks
-    check(quad_nav_abi_version() == 11U, "C ABI version upgraded to 11");
+    // 3. Strict C ABI v12 version, struct_size (0 / wrong), and 9-entry K checks
+    check(quad_nav_abi_version() == 12U, "C ABI version upgraded to 12");
     check(quad_nav_pole_slalom_detector_config_size() == sizeof(qnc_pole_slalom_detector_config_t),
           "ABI v8 pole det cfg size");
     check(quad_nav_pole_slalom_detection_size() == sizeof(qnc_pole_slalom_detection_t),
@@ -3306,9 +3306,153 @@ void test_obstacle_relocalizer_observable_dofs_and_gates() {
 #endif
 }
 
+void test_v3_hardening_regressions() {
+    // 1. PoleSlalomSkillFSM monotone Bezier short-entry clamp guard (0.08 < L < 0.08889 m)
+    // Previously caused std::clamp(0.38*L, 0.04, 0.45*L) lo > hi UB (SIGABRT with _GLIBCXX_ASSERTIONS).
+    {
+        const std::array<std::pair<double, double>, 3> cases = {{
+            {0.085, 0.050},
+            {0.081, 0.080},
+            {0.0805, -0.060},
+        }};
+        for (const auto& c : cases) {
+            PoleSlalomFsmConfig cfg{};
+            cfg.curve_mode = PoleSlalomCurveMode::kTightTangent;
+            cfg.tight_monotone_entry = true;
+            cfg.tight_circle_a_ecc_m = 0.085;
+            cfg.tight_circle_b_ecc_m = 0.085;
+            cfg.tight_pole_radius_m = 0.404;
+            cfg.tight_corner_radius_m = 0.415;
+            cfg.tight_exit_realign_enabled = false;
+            PoleSlalomSkillFSM fsm;
+            check(fsm.configure(cfg) == Status::kOk, "V3 short-entry pole FSM configure ok");
+
+            LegOdomState odom{};
+            odom.initialized = true;
+            odom.health = LegOdomHealth::kHealthy;
+            odom.confidence = 0.95;
+            odom.active_stance_legs = 4;
+            odom.pos_odom = {-c.first, c.second, 0.30};
+            odom.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
+
+            PoleSlalomDetectionResult det{};
+            det.verdict = EvidenceStatus::kPass;
+            det.num_poles = 4;
+            det.l_graph_valid = true;
+            det.confidence = 0.95;
+            const std::array<double, 4> px_map = {0.45, 1.35, 2.25, 3.15};
+            for (int i = 0; i < 4; ++i) {
+                auto& pole = det.poles[static_cast<std::size_t>(i)];
+                pole.valid = true;
+                pole.center_bg = {px_map[static_cast<std::size_t>(i)] + c.first, -c.second};
+                pole.radius_m = 0.05;
+                pole.height_m = 0.25;
+            }
+            const std::array<double, kNumJoints> q_stand = {
+                0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44};
+            PoleSlalomFsmOutput out{};
+            for (int k = 0; k < 2; ++k) {
+                const double t_s = 0.02 * static_cast<double>(k + 1);
+                odom.sim_time_s = t_s;
+                det.sim_time_s = t_s;
+                det.is_duplicate_frame = false;
+                check(fsm.step(t_s, odom, 0.0, q_stand, &det, out) == Status::kOk,
+                      "V3 short-entry monotone Bezier step succeeds without clamp UB");
+            }
+            check(out.state == BridgeFsmState::kCross && fsm.has_active_path() &&
+                      fsm.active_path().points.size() >= 10,
+                  "V3 short-entry builds valid monotone cross path");
+            check(std::isfinite(out.vx_cmd) && std::isfinite(out.vy_cmd) && std::isfinite(out.wz_cmd),
+                  "V3 short-entry outputs finite commands");
+        }
+    }
+
+    // 2. RampStairsSkillFSM elevated deck-end overshoot guard (prevents creeping off platform_09 edge
+    // when crest_leveled_ latches late after upstream drift).
+    {
+        RampStairsFsmConfig rcfg{};
+        rcfg.target_type = ObstacleType::kRamp;
+        rcfg.expect_descending = false;
+        rcfg.min_lock_votes = 2;
+        rcfg.nominal_length_m = 1.60;
+        rcfg.exit_clear_extra_m = 0.52;
+        RampStairsSkillFSM rfsm;
+        check(rfsm.configure(rcfg) == Status::kOk, "V3 ramp deck-end guard configure ok");
+
+        const std::array<double, kNumJoints> q_stand = {
+            0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44, 0.0, 0.72, -1.44};
+        LegOdomState odom{};
+        odom.initialized = true;
+        odom.health = LegOdomHealth::kHealthy;
+        odom.confidence = 0.95;
+        odom.active_stance_legs = 4;
+        odom.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
+
+        RampStairsDetectionResult det{};
+        det.verdict = EvidenceStatus::kPass;
+        det.detected_type = ObstacleType::kRamp;
+        det.is_descending = false;
+        det.confidence = 0.95;
+        det.slope_deg = 20.0;
+        det.axis_yaw_bg = 0.0;
+        det.entrance_bg = {0.55, 0.0, 0.0};
+        det.visible_length_m = 1.60;
+
+        RampStairsFsmOutput out{};
+        double t_s = 0.02;
+        // Lock ramp at x=0.0
+        for (int k = 0; k < 2; ++k) {
+            odom.sim_time_s = t_s;
+            odom.pos_odom = {0.0, 0.0, 0.30};
+            det.sim_time_s = t_s;
+            det.is_duplicate_frame = false;
+            check(rfsm.step(t_s, odom, 0.0, q_stand, &det, out) == Status::kOk, "V3 ramp lock step ok");
+            t_s += 0.02;
+        }
+        // Advance through approach/align into climbing ramp (nose up => pitch = -0.25 rad)
+        const double pitch_up = -0.25;
+        for (int k = 0; k < 30; ++k) {
+            odom.sim_time_s = t_s;
+            const double x = 0.25 + 0.07 * static_cast<double>(k);
+            odom.pos_odom = {x, 0.0, 0.30 + std::max(0.0, x - 0.55) * 0.32};
+            if (x > 0.70 && x < 2.10) {
+                odom.quat_odom_body_wxyz = {std::cos(0.5 * pitch_up), 0.0, std::sin(0.5 * pitch_up), 0.0};
+            } else {
+                odom.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
+            }
+            check(rfsm.step(t_s, odom, 0.0, q_stand, nullptr, out) == Status::kOk, "V3 ramp climb step ok");
+            t_s += 0.02;
+            if (out.state == BridgeFsmState::kCross && x >= 2.05) {
+                break;
+            }
+        }
+        // Level out at crest (x=2.45) so crest_leveled_ latches, then advance 0.28 m flat on deck
+        // (past V2 0.27 m post-crest threshold): must command exact zero velocity and settle safely.
+        odom.quat_odom_body_wxyz = {1.0, 0.0, 0.0, 0.0};
+        odom.vel_body = {0.20, 0.0, 0.0};
+        odom.pos_odom = {2.45, 0.0, 0.90};
+        for (int k = 0; k < 3; ++k) {
+            odom.sim_time_s = t_s;
+            check(rfsm.step(t_s, odom, 0.0, q_stand, nullptr, out) == Status::kOk, "V3 ramp crest level ok");
+            t_s += 0.02;
+        }
+        odom.vel_body = {0.0, 0.0, 0.0};
+        odom.pos_odom = {2.73, 0.0, 0.90};  // +0.28 m past crest_level_s_ (>= 0.27 m V2 stop)
+        for (int k = 0; k < 8; ++k) {
+            odom.sim_time_s = t_s;
+            check(rfsm.step(t_s, odom, 0.0, q_stand, nullptr, out) == Status::kOk, "V3 ramp deck stop step ok");
+            t_s += 0.02;
+        }
+        check(out.vx_cmd == 0.0 && out.vy_cmd == 0.0 && out.wz_cmd == 0.0,
+              "V3 ramp post-crest V2 stop commands zero velocity before cliff");
+        check(out.skill_completed, "V3 ramp post-crest V2 stop completes safely on elevated deck");
+    }
+}
+
 }  // namespace
 
 int main() {
+    test_v3_hardening_regressions();
     test_stage7_relay_and_anticrowd();
     test_obstacle_relocalizer_observable_dofs_and_gates();
     test_validation_and_stream_monotonicity();
