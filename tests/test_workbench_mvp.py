@@ -179,12 +179,14 @@ def test_modes_params_yaml_and_faults(workbench_server: WorkbenchServer) -> None
     assert len(st0["course_stages"]) == 9
     assert any(s["obstacle_type"] == "tire_array" and s["action"] == "bypass" for s in st0["course_stages"])
     stages = [
-        {"index": s["index"], "action": "bypass" if s["obstacle_type"] in ("tire_array", "limit_frame", "stepping_stones", "rough_pit") else "traverse"}
+        {"index": s["index"], "action": "bypass" if s["obstacle_type"] in ("tire_array", "limit_frame", "stepping_stones") else "traverse"}
         for s in st0["course_stages"]
     ]
     r_course = _http_post_json(base + "/api/mode", {"mode": "full_course", "course_stages": stages})
     assert r_course["mode"] == "full_course"
-    assert any(s["action"] == "bypass" for s in r_course["course_stages"])
+    assert [s["action"] for s in r_course["course_stages"]] == [s["action"] for s in stages]
+    assert st0["course_stages"][7]["action"] == "traverse"
+    assert not st0["course_stages"][7]["has_bypass_corridor"]
     _http_post_json(base + "/api/control", {"action": "step"})
     st_fc = json.loads(_http_get(base + "/api/state")[1])
     assert st_fc["mission_state"] == "RUNNING_FULL_LOOP"
@@ -290,7 +292,7 @@ def test_mjpeg_snapshots_and_mp4_recording(workbench_server: WorkbenchServer, tm
     cap.release()
     assert ok and frame is not None
     assert frame_count >= 5
-    assert width == 960 and height > 500
+    assert (width, height) == (1280, 720)
 
 
 def test_vision_debug_overlay_and_fault_response(workbench_server: WorkbenchServer) -> None:
@@ -413,6 +415,9 @@ def test_full_loop_dual_presets_and_global_pole_slots(workbench_server: Workbenc
     _http_post_json(base + "/api/control", {"action": "step"})
     st_fc = json.loads(_http_get(base + "/api/state")[1])
     assert st_fc["full_loop_profile"] == "race_60s"
+    assert sum(s["action"] == "traverse" for s in st_fc["course_stages"]) == 6
+    assert st_fc["course_stages"][7]["action"] == "traverse"
+    assert st_fc["course_stages"][7]["arm2_length_m"] == pytest.approx(1.48)
     assert "full_loop_elapsed_s" in st_fc
     assert all("elapsed_s" in s for s in st_fc["course_stages"])
 

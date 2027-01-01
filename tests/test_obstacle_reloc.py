@@ -283,7 +283,7 @@ def test_workbench_reloc_and_seg9_ramp_done_standstill(tmp_path: Path, monkeypat
     """
     1. Workbench single-stage (bridge & stairs) snaps map_pose to GT after odom_offset injection while raw_odom stays drifted.
     2. Workbench full_course final segment (seg9_ramp_up -> platform_09) latches DONE + MISSION_COMPLETE,
-       outputs strict (0, 0, 0) velocity, and holds stable on platform_09 for >= 5.0 s without falling!
+       outputs strict (0, 0, 0) velocity, and holds stable on platform_09 for >= 10.0 s without falling!
     """
     import tools.workbench.sim_engine as sim_engine_mod
 
@@ -310,7 +310,7 @@ def test_workbench_reloc_and_seg9_ramp_done_standstill(tmp_path: Path, monkeypat
     finally:
         eng.close()
 
-    # Part B: Genuine WorkbenchSimEngine full_course running seg9_ramp_up -> platform_09 -> DONE -> 5s standstill
+    # Part B: Genuine WorkbenchSimEngine full_course running seg9_ramp_up -> platform_09 -> DONE -> 10s standstill
     cfg = yaml.safe_load(DEFAULT_COURSE_YAML.read_text(encoding="utf-8"))
     seg9_cfg = dict(cfg)
     seg9_cfg["start_nominal"] = [-6.20, -0.02, -90.0]
@@ -336,8 +336,8 @@ def test_workbench_reloc_and_seg9_ramp_done_standstill(tmp_path: Path, monkeypat
             assert st["mission_state"] != "SAFETY_HOLD", f"Unexpected hold: {st['hold_reason']}"
         assert reached_done, "Workbench full_course seg9_ramp_up did not reach DONE / MISSION_COMPLETE"
 
-        # Hold >= 5.0 s (255 ticks @ 50 Hz) after DONE and verify strict zero cmd + no fall on platform_09
-        for _ in range(255):
+        # Hold >= 10.0 s (500 ticks @ 50 Hz) after DONE and verify strict zero cmd + no fall on platform_09
+        for _ in range(500):
             eng2.control("step")
             st = eng2.get_state()
             assert st["fsm_state"] == "DONE"
@@ -558,6 +558,7 @@ def test_full_loop_no_synthetic_seg4_votes_and_honors_yaml_yaw_cap() -> None:
         ctrl._active_mgr = SimpleNamespace(
             step=lambda *args: SimpleNamespace(
                 active_target_locked=True,
+                active_skill_state=fl.BridgeFsmState.NEXT,
                 mission_state=MissionState.MISSION_COMPLETE,
                 active_anchor_odom=(2.65, -2.0, 0.0),
                 active_axis_yaw_odom=0.5 * math.pi,

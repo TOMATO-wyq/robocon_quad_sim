@@ -37,6 +37,7 @@ from .core_bindings import (
     _QncRampStairsFsmConfig,
     _QncRampStairsFsmOutput,
     _QncRoughPitDetection,
+    _QncRoughPitGeometry,
     _QncRoughPitDetectorConfig,
     _QncRoughPitFsmConfig,
     _QncRoughPitFsmOutput,
@@ -268,6 +269,12 @@ class RoughPitDetection:
     ground_z_bg: float
     confidence: float
     _raw_c: _QncRoughPitDetection | None = field(default=None, repr=False, compare=False)
+    entrance_front_edge_valid: bool = False
+    corridor_point_bg: tuple[float, float] | None = None
+    corridor_dual_sided: bool = False
+    corridor_yaw_bg: float = 0.0
+    corridor_width_m: float = 0.0
+    far_dropoff_bg: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -612,7 +619,18 @@ class CppRoughPitDetector:
             ctypes.byref(out),
         )
         _check_status(self._lib, rc, "RoughPitDetector.detect")
+        geo = _QncRoughPitGeometry()
+        geo.struct_size = ctypes.sizeof(geo)
+        if hasattr(self._lib, "qnc_rough_pit_detector_geometry"):
+            rc = self._lib.qnc_rough_pit_detector_geometry(self._handle, ctypes.byref(geo))
+            _check_status(self._lib, rc, "RoughPitDetector.geometry")
         return RoughPitDetection(
+            entrance_front_edge_valid=bool(geo.entrance_front_edge_valid),
+            corridor_point_bg=tuple(geo.corridor_point_bg) if geo.corridor_valid else None,
+            corridor_dual_sided=bool(geo.corridor_dual_sided),
+            corridor_yaw_bg=float(geo.corridor_yaw_bg),
+            corridor_width_m=float(geo.corridor_width_m),
+            far_dropoff_bg=tuple(geo.far_dropoff_bg) if geo.far_dropoff_valid else None,
             sim_time_s=float(out.sim_time_s),
             is_duplicate_frame=bool(out.is_duplicate_frame),
             verdict=EvidenceStatus(int(out.verdict)),

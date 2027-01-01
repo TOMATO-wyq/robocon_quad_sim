@@ -95,6 +95,12 @@ ARENA_GATES = {
 }
 
 
+def in_pit_corner_seam_band(x: float, y: float) -> bool:
+    """11 cm band about the diagonal divider in the Robocon 2027 L-pit."""
+    return (-6.675 <= x <= -5.65 and 1.42 <= y <= 2.425
+            and abs((x + y + 4.25) / math.sqrt(2.0)) <= 0.11)
+
+
 def foot_snapshot(runner):
     """Recompute contacts on a copy at the switch, after the last integration."""
     model = runner.model

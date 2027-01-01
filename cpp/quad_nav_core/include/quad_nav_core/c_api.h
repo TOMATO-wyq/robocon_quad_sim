@@ -1368,6 +1368,22 @@ int32_t qnc_rough_pit_detector_detect(
     double foot_support_z_bg_override,
     qnc_rough_pit_detection_t* out_det);
 
+/* Optional diagnostics of the last successful detect. All coordinates in B_g.
+ * Kept separate so ABI 12 callers retain their original detection layout. */
+typedef struct qnc_rough_pit_geometry_t {
+    uint32_t struct_size;
+    int32_t entrance_front_edge_valid;
+    int32_t corridor_valid;
+    int32_t corridor_dual_sided;
+    double corridor_point_bg[2];
+    double corridor_yaw_bg;
+    double corridor_width_m;
+    int32_t far_dropoff_valid;
+    double far_dropoff_bg[2];
+} qnc_rough_pit_geometry_t;
+int32_t qnc_rough_pit_detector_geometry(
+    const qnc_rough_pit_detector_t* det, qnc_rough_pit_geometry_t* geometry);
+
 void qnc_default_rough_pit_fsm_config(qnc_rough_pit_fsm_config_t* out_cfg);
 qnc_rough_pit_fsm_t* qnc_rough_pit_fsm_create(const qnc_rough_pit_fsm_config_t* cfg);
 void qnc_rough_pit_fsm_destroy(qnc_rough_pit_fsm_t* fsm);

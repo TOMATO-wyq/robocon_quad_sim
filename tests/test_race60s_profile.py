@@ -49,12 +49,23 @@ def test_dual_profiles_safe_compat_and_race60s_config() -> None:
     safe_cfg, safe_ov = mod.apply_course_profile(raw_cfg, "safe")
     assert safe_cfg["active_profile"] == "safe"
     assert safe_cfg["odom_policy"] == raw_cfg["odom_policy"]
-    assert safe_ov == {}
 
     race_cfg, race_ov = mod.apply_course_profile(raw_cfg, "race_60s")
     assert race_cfg["active_profile"] == "race_60s"
     assert race_cfg["odom_policy"]["bypass_merge_seg2_seg3"] is True
     assert race_cfg["odom_policy"]["rolling_reloc_enabled"] is True
+    for overrides in (safe_ov, race_ov):
+        ramp = overrides["ramp_fsm_overrides"]
+        assert ramp["verify_max_tilt_rad"] <= 0.09
+        assert ramp["verify_max_speed_m_s"] <= 0.18
+        assert ramp["verify_settle_ticks"] >= 5
+    for course in (safe_cfg, race_cfg):
+        assert [st["obstacle_type"] for st in course["stages"] if st["mode"] == "bypass"] == [
+            "tire_array", "limit_frame", "stepping_stones",
+        ]
+        pit = course["stages"][7]
+        assert pit["mode"] == "traverse" and pit["id"] == "seg8_rough_pit"
+        assert pit["arm2_length_m"] == 1.48 and pit["l_turn_deg"] == 90.0
     pf = race_ov["pole_fsm_overrides"]
     assert pf["curve_mode"] == "tight_tangent"
     assert pf["tight_monotone_entry"] is True
@@ -314,22 +325,38 @@ def test_v3_abi12_short_entry_and_slalom_clean_metrics() -> None:
     assert "high_wall_base_200hz_contacts" in src
 
 
-def test_race60s_d435i_nominal_trial1_high_wall_clearance_and_completion() -> None:
-    """Permanent regression for Codex V3 audit finding: race_60s d435i_nominal seed=202729 t=1
-    must clear high_wall_00 cleanly (zero full-lap 200 Hz base_link_collision contacts) and finish
-    the full 9-segment loop with 10 s zero-velocity goal hold."""
+@pytest.mark.parametrize(("profile", "noise", "trial"), [
+    ("safe", "ideal", -1),
+    ("race_60s", "ideal", 4),  # Transient crest leveling with rear feet still on the ramp
+    ("race_60s", "d435i_nominal", 1),  # V3 high-wall belly contact regression
+])
+def test_full_loop_l_pit_traversal_and_goal_hold(profile: str, noise: str, trial: int) -> None:
+    """Exercise the entire approach, physical L turn, four-foot exit and ramp handover."""
     mod = _load_full_loop_module()
     raw_cfg = yaml.safe_load(COURSE_YAML.read_text(encoding="utf-8"))
     res = mod.run_episode(
         raw_cfg,
         policy_path=mod.DEFAULT_POLICY,
         seed=202729,
-        trial=1,
-        profile="race_60s",
-        d435i_noise_preset="d435i_nominal",
+        trial=trial,
+        profile=profile,
+        d435i_noise_preset=noise,
         hold_goal_s=10.0,
     )
-    assert res["loop_completed"] is True, f"t=1 failed: {res.get('fail_reason')}"
+    assert res["loop_completed"] is True, res["fail_reason"]
+    assert res["traversed_passed_count"] == 6
+    assert res["bypassed"] == ["seg2_tire_array", "seg3_limit_frame", "seg5_stepping_stones"]
+    assert res["segments"][7]["seg_id"] == "seg8_rough_pit"
+    assert res["segments"][7]["status"] == "PASSED"
+    assert res["segments"][7]["detected"]
+    assert res["pit_corner_min_z_m"] is not None
+    assert res["pit_trapped"] is False
+    assert res["pit_side_200hz_contacts"] == 0
+    assert res["pit_exit_feet"]["cleared"] and res["pit_exit_feet"]["in_bounds"]
+    assert res["pit_flat_delay_s"] is not None
+    assert res["segments"][8]["relocalized"]
+    assert res["goal_hold_s"] == 10.0 and res["goal_hold_max_cmd"] == 0.0
+    assert res["goal_supported_feet"] == 4
     assert res["in_goal_zone"] is True
     assert res["goal_hold_ok"] is True
     assert res["fell"] is False

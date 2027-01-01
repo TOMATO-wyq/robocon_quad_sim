@@ -160,24 +160,16 @@ stages:
     timeout_s: 38.0
 
   - id: seg8_rough_pit
-    label: "8. Rough L-Pit (Smooth SE Curve)"
+    label: "8. Rough L-Pit (West -> South)"
     obstacle_type: rough_pit
-    mode: bypass
-    fallback: bypass
-    reason: gait_capability_gap
-    exclusion_boxes:
-      - [-6.70, 1.45, -4.70, 2.45]
-      - [-6.70, 0.45, -5.70, 1.475]
-    detect_pose: [-3.95, 2.00, 180.0]
-    bypass_corridor:
-      side: southeast
-      clearance_m: 0.52
-      fillet_radius_m: 0.70
-      smooth_sigma_m: 0.20
-      min_safe_clearance_m: 0.46
-      exit_pose: [-6.20, -0.18, -90.0]
-    exit_yaw_deg: -90.0
-    timeout_s: 28.0
+    mode: traverse
+    nominal_length_m: 1.48
+    nominal_width_m: 0.95
+    arm2_length_m: 1.48
+    l_turn_deg: 90.0
+    prior_entrance: [-4.70, 1.95, 180.0]
+    prior_exit: [-6.20, 0.45, -90.0]
+    timeout_s: 35.0
 
   - id: seg9_ramp_up
     label: "9. 20 deg Ramp Up -> Goal (platform_09)"
@@ -193,20 +185,25 @@ stages:
     timeout_s: 32.0
 
 # 双预设体系：
-#   - safe（默认，稳赛档）：与 V2 主线完全兼容、零回归（宽弧绕桩、段间停稳重定位）
+#   - safe（默认，稳赛档）：宽弧绕桩、段间停稳重定位、坡顶落平检查
 #   - race_60s（60 s 竞速档）：单调切线入桩 + 圆内偏心过 A/C/B + 高速独木桥 + 合并连续绕行 + 动态滚动重定位
 default_profile: safe
 profiles:
   safe:
     label: "稳赛档 (safe)"
-    description: "V2 基线稳赛配置，零退化默认档位"
+    description: "六障三绕稳赛配置，停稳重定位"
     odom_policy: {}
     stage_overrides: {}
-    mission_overrides: {}
+    mission_overrides:
+      # Let the rear feet finish climbing before latching DONE on platform_09.
+      ramp_fsm_overrides:
+        verify_max_tilt_rad: 0.09
+        verify_max_speed_m_s: 0.18
+        verify_settle_ticks: 5
 
   race_60s:
     label: "60s 竞速档 (race_60s)"
-    description: "全圈 <=60s 竞速优化（单调切线绕桩 + 合并连续绕行 + 飞跃对准独木桥 + 动态滚动重定位）"
+    description: "六障三绕竞速优化（单调切线绕桩 + 合并连续绕行 + 飞跃对准独木桥 + 动态滚动重定位）"
     odom_policy:
       transition_turn_speed_rad_s: 1.00
       transit_cruise_speed_m_s: 1.00
@@ -242,14 +239,6 @@ profiles:
       seg6_high_wall:
         attempt_speed_m_s: 0.92
         clear_x_thresh_m: 0.62
-      seg8_rough_pit:
-        bypass_corridor:
-          side: southeast
-          clearance_m: 0.53
-          fillet_radius_m: 0.90
-          smooth_sigma_m: 0.22
-          min_safe_clearance_m: 0.49
-          exit_pose: [-6.20, -0.14, -90.0]
     mission_overrides:
       pole_fsm_overrides:
         curve_mode: tight_tangent
@@ -315,6 +304,8 @@ profiles:
         min_lock_votes: 2
         verify_max_speed_m_s: 0.65
         verify_settle_ticks: 1
+      rough_pit_fsm_overrides:
+        cross_speed_m_s: 0.46
       ramp_fsm_overrides:
         search_speed_m_s: 0.52
         align_speed_m_s: 0.52
@@ -323,5 +314,7 @@ profiles:
         cross_speed_ascend_m_s: 0.48
         exit_clear_extra_m: 0.52
         min_lock_votes: 3
-        verify_max_speed_m_s: 0.38
-        verify_settle_ticks: 2
+        # Avoid accepting a brief level pitch while the rear feet are still uphill.
+        verify_max_tilt_rad: 0.09
+        verify_max_speed_m_s: 0.18
+        verify_settle_ticks: 5

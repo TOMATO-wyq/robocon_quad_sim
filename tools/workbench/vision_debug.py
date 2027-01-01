@@ -801,6 +801,8 @@ class VisionDebugProcessor:
 
         elif det_kind == "rough_pit" and self._pit_det is not None:
             rpit: RoughPitDetection = self._pit_det.detect(depth_frame, imu)
+            self._last_raw_det_kind = det_kind
+            self._last_raw_det = rpit
             R_bg_b = np.asarray(rpit.R_bg_b, dtype=np.float64)
             if rpit.has_ground_plane and math.isfinite(rpit.ground_z_bg):
                 ground_z_bg = float(rpit.ground_z_bg)
@@ -822,25 +824,32 @@ class VisionDebugProcessor:
                 "walls_detected": bool(rpit.walls_detected),
                 "wall_pts": int(rpit.wall_point_count),
             }
-            if rpit.verdict == EvidenceStatus.PASS and all(math.isfinite(v) for v in rpit.entrance_bg):
-                ex, ey, ez = float(rpit.entrance_bg[0]), float(rpit.entrance_bg[1]), float(rpit.entrance_bg[2])
-                yaw = float(rpit.axis_yaw_bg) if math.isfinite(rpit.axis_yaw_bg) else 0.0
-                hw = 0.5 * max(0.4, min(1.3, float(rpit.inner_width_m) if math.isfinite(rpit.inner_width_m) else 0.95))
-                ux, uy = math.cos(yaw), math.sin(yaw)
-                nx, ny = -uy, ux
-                fl = [ex + hw * nx, ey + hw * ny, ez]
-                fr = [ex - hw * nx, ey - hw * ny, ez]
-                c1 = [ex + 1.0 * ux, ey + 1.0 * uy, ez]
-                lbl = f"ROUGH_PIT W={rpit.inner_width_m:.2f}m"
-                cam_geoms.append({"type": "front_axis", "locked": True, "front": [fl, fr], "axis": [[ex, ey, ez], c1], "label": lbl})
+            # Near the turn and exit, the entrance classifier can legitimately
+            # reject while the same frame still measures a corridor or a drop.
+            extra_metrics.update(
+                entrance_visible=rpit.entrance_front_edge_valid,
+                corridor_dual_sided=rpit.corridor_dual_sided,
+                corridor_width_m=round(rpit.corridor_width_m, 3) if rpit.corridor_point_bg else None,
+                far_wall_m=round(rpit.far_dropoff_bg[0], 3) if rpit.far_dropoff_bg else None,
+                skill_state=fsm_state_name,
+            )
+
+            def pit_segment(kind: str, x: float, y: float, angle: float, half: float) -> None:
+                dx, dy = half * math.cos(angle), half * math.sin(angle)
+                pts = [[x - dx, y - dy, ground_z_bg], [x + dx, y + dy, ground_z_bg]]
+                cam_geoms.append({"type": kind, "points": pts})
                 map_geoms.append({
-                    "type": "front_axis",
-                    "locked": True,
-                    "status": status,
-                    "front": [_bg_to_map_xy(fl[0], fl[1], ox_m, oy_m, oyaw_m), _bg_to_map_xy(fr[0], fr[1], ox_m, oy_m, oyaw_m)],
-                    "axis": [_bg_to_map_xy(ex, ey, ox_m, oy_m, oyaw_m), _bg_to_map_xy(c1[0], c1[1], ox_m, oy_m, oyaw_m)],
-                    "label": lbl,
+                    "type": kind,
+                    "points": [_bg_to_map_xy(px, py, ox_m, oy_m, oyaw_m) for px, py, _ in pts],
                 })
+
+            if rpit.verdict == EvidenceStatus.PASS and rpit.entrance_front_edge_valid:
+                pit_segment("pit_entrance", *rpit.entrance_bg[:2], rpit.axis_yaw_bg + math.pi / 2,
+                            rpit.inner_width_m / 2)
+            if rpit.corridor_point_bg:
+                pit_segment("pit_center", *rpit.corridor_point_bg, rpit.corridor_yaw_bg, 0.55)
+            if rpit.far_dropoff_bg:
+                pit_segment("pit_far_wall", *rpit.far_dropoff_bg, math.pi / 2, 0.32)
 
         elif det_kind == "ext" and self._ext_det is not None:
             edet: ExtObstacleDetection = self._ext_det.detect(target_otype, depth_frame, imu)
@@ -1167,6 +1176,10 @@ class VisionDebugProcessor:
                         uv_c = self._project_opt_pt(self._bg_to_opt([ci["x"], ci["y"], ci["z"] + 0.02]))
                         if uv_c and 4 <= uv_c[0] < W - 14 and 38 <= uv_c[1] < H - 20:
                             cv2.putText(out, ci["name"], uv_c, cv2.FONT_HERSHEY_SIMPLEX, 0.42, (244, 114, 182), 1, cv2.LINE_AA)
+                elif gtype in ("pit_entrance", "pit_center", "pit_far_wall"):
+                    color = {"pit_entrance": (56, 232, 255), "pit_center": (132, 245, 76),
+                             "pit_far_wall": (255, 198, 42)}[gtype]
+                    self._draw_bg_segment(out, *geom["points"], color, 2)
                 elif gtype == "front_axis":
                     col = (56, 232, 255) if geom.get("locked") else (250, 204, 21)
                     self._draw_bg_segment(out, geom["front"][0], geom["front"][1], col, 2)
@@ -1202,11 +1215,18 @@ class VisionDebugProcessor:
             out[:34, :, :] = cv2.addWeighted(overlay_top, 0.80, out[:34, :, :], 0.20, 0.0)
 
             rms_txt = f" rms={rms_mm:.1f}mm" if rms_mm is not None else ""
-            line1 = f"{det_name} [{status}] conf={conf:.2f}{rms_txt}"
+            subject = "CppRoughPitDetector entry" if det_name == "CppRoughPitDetector" else det_name
+            line1 = f"{subject} [{status}] conf={conf:.2f}{rms_txt}"
             cv2.putText(out, line1[:62], (6, 13), cv2.FONT_HERSHEY_SIMPLEX, 0.37, scol, 1, cv2.LINE_AA)
 
             rej_txt = f" rej={rej}" if (rej and rej != "NONE" and status != "LOCKED") else ""
             line2 = f"valid={valid_pct:4.1f}% NaN={nan_pct:4.1f}% obs={obs_n}{rej_txt}"
+            if det_name == "CppRoughPitDetector":
+                met = st["extra_metrics"]
+                width, far = met.get("corridor_width_m"), met.get("far_wall_m")
+                width_s = f"{width:.2f}m" if width is not None else "--"
+                far_s = f"{far:.2f}m" if far is not None else "--"
+                line2 = f"{met.get('skill_state', '')}  corridor={width_s}  far wall={far_s}  valid={valid_pct:.0f}%"
             cv2.putText(out, line2[:64], (6, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (212, 222, 234), 1, cv2.LINE_AA)
 
             # Bottom compact 1-line color legend (18px tall)
@@ -1220,6 +1240,13 @@ class VisionDebugProcessor:
                 ((110, 74, 152), "NaN/OOR"),
                 ((56, 232, 255), "LockedGeom"),
             ]
+            if det_name == "CppRoughPitDetector":
+                leg_items = [
+                    ((56, 232, 255), "Entrance"),
+                    ((132, 245, 76), "Centerline"),
+                    ((255, 198, 42), "Far wall"),
+                    ((110, 74, 152), "NaN/OOR"),
+                ]
             lx = 6
             for col_l, txt_l in leg_items:
                 cv2.rectangle(out, (lx, H - 12), (lx + 7, H - 5), col_l, -1)
