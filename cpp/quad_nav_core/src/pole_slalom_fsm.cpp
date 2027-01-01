@@ -332,7 +332,8 @@ Status validate_pole_slalom_fsm_config(const PoleSlalomFsmConfig& cfg) noexcept 
         !std::isfinite(cfg.tight_max_ax_m_s2) || !std::isfinite(cfg.tight_decel_m_s2) ||
         !std::isfinite(cfg.tight_max_awz_plan_rad_s2) || !std::isfinite(cfg.tight_max_awz_rad_s2) ||
         !std::isfinite(cfg.tight_entry_preturn_dist_m) || !std::isfinite(cfg.tight_entry_align_tol_deg) ||
-        !std::isfinite(cfg.tight_exit_clear_p5_dist_m)) {
+        !std::isfinite(cfg.tight_exit_clear_p5_dist_m) || !std::isfinite(cfg.tight_circle_a_ecc_m) ||
+        !std::isfinite(cfg.tight_circle_b_ecc_m) || !std::isfinite(cfg.tight_exit_speed_m_s)) {
         return Status::kNonFiniteValue;
     }
     const bool valid_mode =
@@ -363,7 +364,10 @@ Status validate_pole_slalom_fsm_config(const PoleSlalomFsmConfig& cfg) noexcept 
           cfg.tight_max_awz_rad_s2 > 0.0 &&
           cfg.tight_entry_preturn_dist_m >= 0.15 && cfg.tight_entry_preturn_dist_m <= 1.50 &&
           cfg.tight_entry_align_tol_deg >= 1.0 && cfg.tight_entry_align_tol_deg <= 45.0 &&
-          cfg.tight_exit_clear_p5_dist_m >= 0.45 && cfg.tight_exit_clear_p5_dist_m <= 1.00)) {
+          cfg.tight_exit_clear_p5_dist_m >= 0.45 && cfg.tight_exit_clear_p5_dist_m <= 1.00 &&
+          cfg.tight_circle_a_ecc_m >= 0.0 && cfg.tight_circle_a_ecc_m <= 0.115 &&
+          cfg.tight_circle_b_ecc_m >= 0.0 && cfg.tight_circle_b_ecc_m <= 0.115 &&
+          cfg.tight_exit_speed_m_s >= 0.0 && cfg.tight_exit_speed_m_s <= 0.80)) {
         return Status::kInvalidArgument;
     }
     return Status::kOk;
@@ -425,6 +429,8 @@ void PoleSlalomSkillFSM::reset() noexcept {
     entry_start_yaw_ = 0.0;
     tight_entry_aligning_at_a_ = false;
     entry_a_heading_err_deg_ = 0.0;
+    has_monotone_entry_start_ = false;
+    monotone_entry_start_odom_ = {0.0, 0.0};
     tracker_.reset();
 }
 
@@ -860,9 +866,13 @@ bool PoleSlalomSkillFSM::track_passages(double x, double y) noexcept {
 }
 
 bool PoleSlalomSkillFSM::compute_tight_entry_heading_at_a(double& out_psi_at_a) const noexcept {
-    const Eigen::Vector2d ca(circle_a_odom_[0], circle_a_odom_[1]);
-    const Eigen::Vector2d p0(est_poles_odom_[0][0], est_poles_odom_[0][1]);
+    const Eigen::Vector2d u_long(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
+    const Eigen::Vector2d n_long(-u_long.y(), u_long.x());
     const int32_t s_long = active_turn_sign_ * cfg_.first_weave_sign;
+    const Eigen::Vector2d ca =
+        Eigen::Vector2d(circle_a_odom_[0], circle_a_odom_[1]) +
+        (static_cast<double>(s_long) * cfg_.tight_circle_a_ecc_m) * n_long;
+    const Eigen::Vector2d p0(est_poles_odom_[0][0], est_poles_odom_[0][1]);
     const int32_t spin0 = -s_long;
     Eigen::Vector2d t_in_0{};
     if (!compute_point_to_circle_tangent(ca, p0, cfg_.tight_pole_radius_m, spin0, true, t_in_0)) {
@@ -1019,6 +1029,8 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
     const LegOdomState& odom,
     bool preserve_progress) noexcept {
     const Eigen::Vector2d r_pos(odom.pos_odom[0], odom.pos_odom[1]);
+    const Eigen::Vector2d u_long(std::cos(long_arm_yaw_odom_), std::sin(long_arm_yaw_odom_));
+    const Eigen::Vector2d n_long(-u_long.y(), u_long.x());
     const Eigen::Vector2d u_short(std::cos(short_arm_yaw_odom_), std::sin(short_arm_yaw_odom_));
     const Eigen::Vector2d n_short(-u_short.y(), u_short.x());
 
@@ -1050,6 +1062,9 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
     const std::array<int32_t, 6> spins = {
         -s_long, s_long, -s_long, s_short, -s_short, s_short};
 
+    const Eigen::Vector2d ca_eff = ca + (static_cast<double>(s_long) * cfg_.tight_circle_a_ecc_m) * n_long;
+    const Eigen::Vector2d cb_eff = cb - (static_cast<double>(s_short) * cfg_.tight_circle_b_ecc_m) * n_short;
+
     auto fail_safe = [&]() noexcept -> bool {
         if (preserve_progress && has_active_path_) {
             // Keep already-validated active_path_ rather than jumping between poles!
@@ -1061,12 +1076,48 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
     // 1. Construct exact internal-bitangent + circular-arc geometry on ds_fine = 5 mm grid
     constexpr double kDsFine = 0.005;
     Eigen::Vector2d t_in_0{};
-    if (!compute_point_to_circle_tangent(ca, poles[0], radii[0], spins[0], true, t_in_0)) {
+    if (!compute_point_to_circle_tangent(ca_eff, poles[0], radii[0], spins[0], true, t_in_0)) {
         return fail_safe();
     }
     std::vector<Eigen::Vector2d> raw_pts;
-    raw_pts.reserve(2000);
-    append_segment_points(ca, t_in_0, kDsFine, raw_pts);
+    raw_pts.reserve(2200);
+    if (cfg_.tight_monotone_entry && has_monotone_entry_start_) {
+        const Eigen::Vector2d p_start(monotone_entry_start_odom_[0], monotone_entry_start_odom_[1]);
+        const double along_s = (ca_eff - p_start).dot(u_long);
+        if (along_s > 0.08) {
+            // Strictly monotone cubic Bezier from p_start -> ca_eff tangent to (t_in_0 - ca_eff):
+            // guarantees zero reverse lateral hook while arriving inside Circle A aligned with P0 tangent!
+            const Eigen::Vector2d w_dir = static_cast<double>(s_long) * n_long;
+            const Eigen::Vector2d u_t0 = (t_in_0 - ca_eff).normalized();
+            const double y0 = (p_start - ca).dot(w_dir);
+            const double y3 = (ca_eff - ca).dot(w_dir);
+            const double ty = u_t0.dot(w_dir);
+            const double L = along_s;
+            double max_d2 = 0.45 * L;
+            if (ty > 1e-3 && y3 > y0) {
+                // Keep B2.y >= y0 so control polygon lateral coordinates are monotonically non-decreasing!
+                max_d2 = std::min(max_d2, (y3 - y0) / ty);
+            }
+            const double d2 = std::clamp(0.36 * L, 0.03, std::max(0.03, max_d2));
+            const double d1 = std::clamp(0.38 * L, 0.04, 0.45 * L);
+            const Eigen::Vector2d b0 = p_start;
+            const Eigen::Vector2d b1 = p_start + d1 * u_long;
+            const Eigen::Vector2d b2 = ca_eff - d2 * u_t0;
+            const Eigen::Vector2d b3 = ca_eff;
+            const int n_bez = std::max(12, static_cast<int>(std::ceil((ca_eff - p_start).norm() / kDsFine)));
+            for (int i = 0; i <= n_bez; ++i) {
+                const double t = static_cast<double>(i) / static_cast<double>(n_bez);
+                const double mt = 1.0 - t;
+                const Eigen::Vector2d pt =
+                    (mt * mt * mt) * b0 +
+                    (3.0 * mt * mt * t) * b1 +
+                    (3.0 * mt * t * t) * b2 +
+                    (t * t * t) * b3;
+                raw_pts.push_back(pt);
+            }
+        }
+    }
+    append_segment_points(ca_eff, t_in_0, kDsFine, raw_pts);
 
     Eigen::Vector2d t_in_cur = t_in_0;
     for (int k = 0; k < 5; ++k) {
@@ -1089,28 +1140,28 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
     }
 
     Eigen::Vector2d t_out_5{};
-    if (!compute_point_to_circle_tangent(cb, poles[5], radii[5], spins[5], false, t_out_5)) {
+    if (!compute_point_to_circle_tangent(cb_eff, poles[5], radii[5], spins[5], false, t_out_5)) {
         return fail_safe();
     }
     if (!append_arc_points(poles[5], radii[5], t_in_cur, t_out_5, spins[5], kDsFine, raw_pts)) {
         return fail_safe();
     }
-    append_segment_points(t_out_5, cb, kDsFine, raw_pts);
+    append_segment_points(t_out_5, cb_eff, kDsFine, raw_pts);
 
     // Codex item 4: Delayed re-alignment past Circle B!
     // Continue straight along exit tangent through Circle B until dist(p_clear, P5) >= tight_exit_clear_p5_dist_m
     // (nominally 0.62 m, ~0.235 m past B) BEFORE turning back to short_arm_yaw_odom.
-    const Eigen::Vector2d u_exit = (cb - t_out_5).normalized();
-    const double d_along_b = (cb - poles[5]).dot(u_exit);
-    const double r_perp_sq = std::max(0.0, (cb - poles[5]).squaredNorm() - d_along_b * d_along_b);
-    const double r_clear = std::max(cfg_.tight_exit_clear_p5_dist_m, (cb - poles[5]).norm() + 0.02);
+    const Eigen::Vector2d u_exit = (cb_eff - t_out_5).normalized();
+    const double d_along_b = (cb_eff - poles[5]).dot(u_exit);
+    const double r_perp_sq = std::max(0.0, (cb_eff - poles[5]).squaredNorm() - d_along_b * d_along_b);
+    const double r_clear = std::max(cfg_.tight_exit_clear_p5_dist_m, (cb_eff - poles[5]).norm() + 0.02);
     const double d_total_clear = std::sqrt(std::max(0.0, r_clear * r_clear - r_perp_sq));
-    const double d_pullout = cfg_.tight_exit_realign_enabled
+    const double d_pullout = (cfg_.tight_exit_realign_enabled || cfg_.tight_exit_speed_m_s > 0.0)
         ? std::max(0.05, d_total_clear - d_along_b)
         : 0.0;
-    const Eigen::Vector2d p_clear = cb + d_pullout * u_exit;
+    const Eigen::Vector2d p_clear = cb_eff + d_pullout * u_exit;
     if (d_pullout > 1e-3) {
-        append_segment_points(cb, p_clear, kDsFine, raw_pts);
+        append_segment_points(cb_eff, p_clear, kDsFine, raw_pts);
     }
 
     // 2. Resample uniformly at 5 mm and apply coordinate Gaussian smoothing (sigma_xy) with A & p_clear pinned
@@ -1145,11 +1196,13 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
     }
 
     // 3. Geometric feasibility & safety margin verification on 5 mm curve
+    double min_a_dist = 1e9;
     double min_c_dist = 1e9;
     double min_b_dist = 1e9;
     double s_c_closest = 0.5 * s_main.back();
     double min_pole_clr = 1e9;
     for (std::size_t i = 0; i < xy_main.size(); ++i) {
+        min_a_dist = std::min(min_a_dist, (xy_main[i] - ca).norm());
         const double dc = (xy_main[i] - cc).norm();
         if (dc < min_c_dist) {
             min_c_dist = dc;
@@ -1160,8 +1213,10 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
             min_pole_clr = std::min(min_pole_clr, (xy_main[i] - poles[static_cast<std::size_t>(k)]).norm());
         }
     }
-    // Enforce >= 0.27 m center-to-pole clearance, <= 0.14 m Circle C entry, <= 0.06 m Circle B pass
-    if (min_pole_clr < 0.27 || min_c_dist > 0.14 || min_b_dist > 0.06) {
+    // Enforce >= 0.27 m center-to-pole clearance, <= 0.14 m Circle A/C/B entry (keeping >= 15-35 mm inside R=150 mm)
+    const double max_a_dist = std::min(0.135, std::max(0.06, cfg_.tight_circle_a_ecc_m + 0.035));
+    const double max_b_dist = std::min(0.135, std::max(0.06, cfg_.tight_circle_b_ecc_m + 0.035));
+    if (min_pole_clr < 0.27 || min_a_dist > max_a_dist || min_c_dist > 0.14 || min_b_dist > max_b_dist) {
         return fail_safe();
     }
 
@@ -1245,6 +1300,7 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
 
     // 6. Jointly coupled forward-backward speed profile on 5 mm fine grid
     std::vector<double> v_fine;
+    const double v_exit_end = cfg_.tight_exit_realign_enabled ? 0.0 : cfg_.tight_exit_speed_m_s;
     compute_coupled_speed_profile(
         s_all, tan_unw_all, head_unw_all,
         cfg_.tight_cruise_speed_m_s,
@@ -1254,7 +1310,7 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
         cfg_.tight_max_ax_m_s2,
         cfg_.tight_decel_m_s2,
         cfg_.tight_max_awz_plan_rad_s2,
-        0.0,  // brake cleanly to zero at final goal
+        v_exit_end,
         v_fine);
 
     // 7. Build Path2D resampled at cfg_.path_ds_m (with curvature & speed_profile_m_s)
@@ -1305,8 +1361,9 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
         return fail_safe();
     }
 
-    // 8. Mid-slalom replan continuity check & progress preservation (NEVER trim before Circle A!)
-    if (preserve_progress && circle_a_reached_) {
+    // 8. Mid-slalom replan continuity check & progress preservation (NEVER trim past Circle A before circle_a_reached_!)
+    const bool allow_trim = preserve_progress && (circle_a_reached_ || (cfg_.tight_monotone_entry && has_monotone_entry_start_));
+    if (allow_trim) {
         std::size_t best_k = 0;
         double best_d = 1e9;
         for (std::size_t k = 0; k < cand.points.size(); ++k) {
@@ -1319,6 +1376,19 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
         if (has_active_path_ && best_d > 0.25) {
             // Sudden pole jump: keep already-validated active_path_!
             return true;
+        }
+        if (!circle_a_reached_) {
+            // Never trim past Circle A before circle_a_reached_ is confirmed!
+            std::size_t a_k = 0;
+            double best_a_d = 1e9;
+            for (std::size_t k = 0; k < cand.points.size(); ++k) {
+                const double da = std::hypot(cand.points[k].x - ca_eff.x(), cand.points[k].y - ca_eff.y());
+                if (da < best_a_d) {
+                    best_a_d = da;
+                    a_k = k;
+                }
+            }
+            best_k = std::min(best_k, a_k);
         }
         if (best_k > 0 && best_k + 3 < cand.points.size()) {
             Path2D trimmed{};
@@ -1361,7 +1431,7 @@ bool PoleSlalomSkillFSM::build_tight_slalom_path(
     has_active_path_ = true;
     ++plan_version_;
     tracker_.configure(tcfg);
-    if (preserve_progress && circle_a_reached_) {
+    if (allow_trim) {
         tracker_.update_path_in_place(active_path_);
     } else {
         tracker_.set_path(active_path_);
@@ -1669,28 +1739,40 @@ Status PoleSlalomSkillFSM::step(
             const double along_a =
                 (rx - circle_a_odom_[0]) * u_long.x() + (ry - circle_a_odom_[1]) * u_long.y();
             if (cfg_.curve_mode == PoleSlalomCurveMode::kTightTangent) {
-                entry_preturn_start_dist_m_ =
-                    std::min(cfg_.tight_entry_preturn_dist_m, std::max(0.25, dist_a));
-                entry_start_yaw_ = ryaw;
-                tight_entry_aligning_at_a_ = false;
-                double psi_at_a = long_arm_yaw_odom_;
-                const bool have_psi = compute_tight_entry_heading_at_a(psi_at_a);
-                const double yaw_err_a = have_psi ? std::abs(wrap_angle(psi_at_a - ryaw)) : 0.0;
-                const double align_tol = cfg_.tight_entry_align_tol_deg * (kPi / 180.0);
-                if (dist_a <= 0.09 && yaw_err_a <= align_tol) {
-                    entry_a_heading_err_deg_ = yaw_err_a * (180.0 / kPi);
-                    circle_a_reached_ = true;
+                if (cfg_.tight_monotone_entry && along_a <= 0.12 && dist_a > 0.09) {
+                    // Seamless monotone cubic Bezier + tangent arc directly through eccentric Circle A onto P0:
+                    // zero reverse hook and zero stop-and-rotate stall at Circle A!
+                    has_monotone_entry_start_ = true;
+                    monotone_entry_start_odom_ = {rx, ry};
                     approaching_a_ = false;
+                    tight_entry_aligning_at_a_ = false;
+                    previous_xy_ = {rx, ry};
+                    have_previous_ = true;
                     build_slalom_spline_path(odom_state, false);
-                } else if (dist_a <= 0.09) {
-                    // Already at Circle A but heading not aligned -> finish in-place pre-turn before P0!
-                    approaching_a_ = true;
-                    tight_entry_aligning_at_a_ = true;
-                } else if (along_a <= 0.12 && build_entry_to_a_path(odom_state)) {
-                    approaching_a_ = true;
                 } else {
-                    approaching_a_ = false;
-                    build_slalom_spline_path(odom_state, false);
+                    entry_preturn_start_dist_m_ =
+                        std::min(cfg_.tight_entry_preturn_dist_m, std::max(0.25, dist_a));
+                    entry_start_yaw_ = ryaw;
+                    tight_entry_aligning_at_a_ = false;
+                    double psi_at_a = long_arm_yaw_odom_;
+                    const bool have_psi = compute_tight_entry_heading_at_a(psi_at_a);
+                    const double yaw_err_a = have_psi ? std::abs(wrap_angle(psi_at_a - ryaw)) : 0.0;
+                    const double align_tol = cfg_.tight_entry_align_tol_deg * (kPi / 180.0);
+                    if (dist_a <= 0.09 && yaw_err_a <= align_tol) {
+                        entry_a_heading_err_deg_ = yaw_err_a * (180.0 / kPi);
+                        circle_a_reached_ = true;
+                        approaching_a_ = false;
+                        build_slalom_spline_path(odom_state, false);
+                    } else if (dist_a <= 0.09) {
+                        // Already at Circle A but heading not aligned -> finish in-place pre-turn before P0!
+                        approaching_a_ = true;
+                        tight_entry_aligning_at_a_ = true;
+                    } else if (along_a <= 0.12 && build_entry_to_a_path(odom_state)) {
+                        approaching_a_ = true;
+                    } else {
+                        approaching_a_ = false;
+                        build_slalom_spline_path(odom_state, false);
+                    }
                 }
             } else {
                 if (dist_a <= 0.09) {
@@ -1837,6 +1919,12 @@ Status PoleSlalomSkillFSM::step(
         out.vy_cmd = tout.vy_cmd;
         out.wz_cmd = tout.wz_cmd;
 
+        const bool tight_flythrough_done =
+            (cfg_.curve_mode == PoleSlalomCurveMode::kTightTangent) &&
+            !cfg_.tight_exit_realign_enabled &&
+            cfg_.tight_exit_speed_m_s > 0.0 &&
+            next_pole_ == 6 && circle_b_reached_ &&
+            (tout.reached || tout.dist_to_goal_m <= 0.08);
         const bool tight_near_goal =
             (cfg_.curve_mode == PoleSlalomCurveMode::kTightTangent) &&
             (tout.tracker_status == TrackerStatus::kTracking) &&
@@ -1846,7 +1934,9 @@ Status PoleSlalomSkillFSM::step(
         const bool legacy_near_goal =
             (cfg_.curve_mode == PoleSlalomCurveMode::kLegacyWide) &&
             next_pole_ == 6 && circle_b_reached_ && tout.dist_to_goal_m <= 0.035;
-        if (tout.reached || tight_near_goal || legacy_near_goal) {
+        if (tight_flythrough_done && tilt <= cfg_.verify_max_tilt_rad) {
+            state_ = BridgeFsmState::kNext;
+        } else if (tout.reached || tight_near_goal || legacy_near_goal) {
             if (next_pole_ == 6 && circle_b_reached_) {
                 state_ = BridgeFsmState::kVerify;
                 verify_settled_ticks_ = 0;

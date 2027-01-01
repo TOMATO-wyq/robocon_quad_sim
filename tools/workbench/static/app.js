@@ -1257,7 +1257,7 @@
     const isManual = mode === "manual";
     $("manualCard").classList.toggle("is-active", isManual);
     $("virtualJoystick").classList.toggle("is-disabled", !isManual);
-    renderCourseList(st.course_stages || []);
+    renderCourseList(st.course_stages || [], st.full_loop_profile || (st.params && st.params.full_loop_profile) || "safe", st.full_loop_elapsed_s || 0);
     syncTuningSliders(st.params || {});
     syncFaultControls(st.faults || {}, st.d435i_noise || null);
     syncVisionDebugControls(st.vision_debug || null, st.reloc || null);
@@ -1268,11 +1268,20 @@
     }
   }
 
-  function renderCourseList(stages) {
+  function renderCourseList(stages, loopProfile = "safe", totalElapsedS = 0) {
     const host = $("courseList");
     const doneCount = stages.filter((s) => s.status === "completed").length;
     const bypassCount = stages.filter((s) => s.status === "bypassed").length;
     $("courseProgressText").textContent = bypassCount > 0 ? `过 ${doneCount} · 绕 ${bypassCount} / ${stages.length}` : `${doneCount}/${stages.length}`;
+    if ($("fullLoopProfileTag")) {
+      const targetStr = loopProfile === "race_60s" ? " / 60s" : "";
+      $("fullLoopProfileTag").textContent = `${loopProfile} · ${Number(totalElapsedS || 0).toFixed(1)}s${targetStr}`;
+    }
+    if ($("fullLoopProfileBtns")) {
+      for (const b of $("fullLoopProfileBtns").querySelectorAll("[data-loop-profile]")) {
+        b.classList.toggle("active", b.dataset.loopProfile === loopProfile);
+      }
+    }
     if (host.childElementCount !== stages.length) {
       host.innerHTML = "";
       for (const s of stages) {
@@ -1288,6 +1297,11 @@
         lbl.textContent = `${s.index + 1}. ${s.label}`;
         left.appendChild(dot);
         left.appendChild(lbl);
+
+        const timing = document.createElement("span");
+        timing.className = "muted-text tabular course-time";
+        const dt = Number(s.elapsed_s || 0);
+        timing.textContent = dt > 0.01 ? `${dt.toFixed(1)}s` : "—";
 
         const btn = document.createElement("button");
         btn.type = "button";
@@ -1307,6 +1321,7 @@
         });
 
         row.appendChild(left);
+        row.appendChild(timing);
         row.appendChild(btn);
         host.appendChild(row);
       }
@@ -1315,6 +1330,11 @@
         const s = stages[i];
         const row = host.children[i];
         row.querySelector(".st-dot").className = `st-dot ${s.status || "pending"}`;
+        const tEl = row.querySelector(".course-time");
+        if (tEl) {
+          const dt = Number(s.elapsed_s || 0);
+          tEl.textContent = dt > 0.01 ? `${dt.toFixed(1)}s` : "—";
+        }
         const btn = row.querySelector(".course-toggle");
         btn.className = `course-toggle ${s.action}`;
         btn.textContent = s.action === "traverse" ? "通过 traverse" : "绕行 bypass";
@@ -1886,6 +1906,21 @@
             showToast(`绕桩曲线已切换为：${cm}`);
           } catch (e) {
             showToast(`切换绕桩曲线失败：${e.message}`);
+          }
+        });
+      }
+    }
+    if ($("fullLoopProfileBtns")) {
+      for (const btn of $("fullLoopProfileBtns").querySelectorAll("[data-loop-profile]")) {
+        btn.addEventListener("click", async () => {
+          const lp = btn.dataset.loopProfile;
+          try {
+            const res = await postJson("/api/params", { params: { full_loop_profile: lp } });
+            if (res.params) syncTuningSliders(res.params);
+            renderCourseList(liveState.course_stages || [], lp, liveState.full_loop_elapsed_s || 0);
+            showToast(`全赛道档位已切换为：${lp === "race_60s" ? "60s 竞速档 (race_60s)" : "稳赛档 (safe)"}`);
+          } catch (e) {
+            showToast(`切换全赛道档位失败：${e.message}`);
           }
         });
       }

@@ -784,7 +784,10 @@ class CppMissionManager:
                 return
             for k, v in d.items():
                 if hasattr(sub, k):
-                    if k == "curve_mode":
+                    cur = getattr(sub, k)
+                    if isinstance(v, dict) and isinstance(cur, ctypes.Structure):
+                        _apply(cur, v)
+                    elif k == "curve_mode":
                         setattr(sub, k, int(PoleSlalomCurveMode.from_value(v)))
                     else:
                         setattr(sub, k, int(v) if isinstance(v, bool) else v)
@@ -1116,6 +1119,13 @@ class CppMissionManager:
             "circle_b_reached": bool(c_out.circle_b_reached),
             "skill_completed": bool(c_out.skill_completed),
             "plan_version": int(c_out.plan_version),
+            "circle_a_odom": [float(c_out.circle_a_odom[0]), float(c_out.circle_a_odom[1])],
+            "circle_c_odom": [float(c_out.circle_c_odom[0]), float(c_out.circle_c_odom[1])],
+            "circle_b_odom": [float(c_out.circle_b_odom[0]), float(c_out.circle_b_odom[1])],
+            "estimated_poles_odom": [
+                [float(c_out.estimated_poles_odom[2 * i]), float(c_out.estimated_poles_odom[2 * i + 1])]
+                for i in range(6)
+            ],
             "next_pole": int(c_out.next_pole),
             "approaching_a": bool(c_out.approaching_a),
             "turn_sign_confirmed": bool(c_out.turn_sign_confirmed),

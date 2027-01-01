@@ -65,7 +65,7 @@ from quad_nav import (
     TransitionHint,
     VelocityCmd,
 )
-from quad_nav.adapters import SimSensorAdapter
+from quad_nav.adapters import D435iNoiseConfig, SimSensorAdapter, make_sensor_adapter
 from quad_nav.eval import TruthLogger, is_robot_fallen
 from quad_nav.eval.mission_metrics import PoleContactReplay, foot_check, foot_snapshot
 from quad_sim.runner import MuJoCoSim2SimRunner
@@ -75,6 +75,44 @@ from quad_sim.vision import CameraConfig
 DEFAULT_COURSE_YAML = REPO_ROOT / "configs" / "course_full_loop_temp.yaml"
 DEFAULT_POLICY = REPO_ROOT / "inputs" / "policy.onnx"
 DEFAULT_CAMERA = REPO_ROOT / "configs" / "camera_d435i.yaml"
+VALID_FULL_LOOP_PROFILES = ("safe", "race_60s")
+
+
+def _deep_merge_dict(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge_dict(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def apply_course_profile(
+    cfg: dict[str, Any],
+    profile: str = "safe",
+    extra_mission_overrides: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return a deep-copied course config & merged mission_overrides for 'safe' or 'race_60s'."""
+    prof_key = str(profile or "safe").strip().lower()
+    if prof_key not in VALID_FULL_LOOP_PROFILES:
+        raise ValueError(f"Unsupported full-loop profile: {profile} (expected {VALID_FULL_LOOP_PROFILES})")
+    import copy
+    eff = copy.deepcopy(cfg)
+    profiles = eff.get("profiles") or {}
+    p_spec = profiles.get(prof_key) or {}
+    eff["active_profile"] = prof_key
+    if p_spec.get("odom_policy"):
+        eff["odom_policy"] = _deep_merge_dict(eff.get("odom_policy") or {}, p_spec["odom_policy"])
+    st_ovs = p_spec.get("stage_overrides") or {}
+    for st in eff.get("stages", []):
+        sid = str(st.get("id", ""))
+        if sid in st_ovs and isinstance(st_ovs[sid], dict):
+            st.update(_deep_merge_dict(st, st_ovs[sid]))
+    m_ov = copy.deepcopy(p_spec.get("mission_overrides") or {})
+    if extra_mission_overrides:
+        m_ov = _deep_merge_dict(m_ov, extra_mission_overrides)
+    return eff, m_ov
 
 
 def wrap(a: float) -> float:
@@ -230,22 +268,38 @@ def generate_smooth_bypass_curve(
 
     if side == "north":
         y_pass = ymax + clr
-        x_in = max(start_xy[0] + 0.08, xmin - 0.36) if start_xy[0] < xmin - 0.36 else min(start_xy[0], xmin - clr)
-        x_out = min(exit_xy[0] - 0.08, xmax + 0.36) if exit_xy[0] > xmax + 0.36 else max(exit_xy[0], xmax + clr)
-        skel = [start_xy, (x_in, y_pass), (x_out, y_pass), exit_xy]
+        if policy.get("skip_redundant_bypass_stop", False) and (xmax - xmin) > 3.5:
+            # Merged Seg2+Seg3 smooth diagonal north corridor with generous drift clearance past tire_array & limit_frame
+            x_in = max(start_xy[0] + 0.14, xmin - 0.22)
+            x_out = min(exit_xy[0] - 0.18, xmax + 0.48)
+            skel = [start_xy, (x_in, y_pass), (x_out, y_pass), exit_xy]
+        else:
+            x_in = max(start_xy[0] + 0.08, xmin - 0.36) if start_xy[0] < xmin - 0.36 else min(start_xy[0], xmin - clr)
+            x_out = min(exit_xy[0] - 0.08, xmax + 0.36) if exit_xy[0] > xmax + 0.36 else max(exit_xy[0], xmax + clr)
+            skel = [start_xy, (x_in, y_pass), (x_out, y_pass), exit_xy]
     elif side == "south":
         y_pass = ymin - clr
-        x_in = min(start_xy[0] - 0.08, xmax + 0.32) if start_xy[0] > xmax + 0.32 else start_xy[0]
-        x_out = max(exit_xy[0] + 0.08, xmin - 0.32) if exit_xy[0] < xmin - 0.32 else min(exit_xy[0], xmin - clr)
-        if abs(start_xy[1] - y_pass) < 0.22 and x_in > x_out + 0.3:
-            skel = [start_xy, (x_out, y_pass), exit_xy]
-        else:
+        if policy.get("skip_redundant_bypass_stop", False) and start_xy[1] < y_pass - 0.25:
+            # Smooth sweeping diagonal entry from slalom exit around stepping stones
+            x_in = min(start_xy[0] - 0.48, xmax - 0.70)
+            x_out = max(exit_xy[0] + 0.26, xmin - 0.26)
             skel = [start_xy, (x_in, y_pass), (x_out, y_pass), exit_xy]
+        else:
+            x_in = min(start_xy[0] - 0.08, xmax + 0.32) if start_xy[0] > xmax + 0.32 else start_xy[0]
+            x_out = max(exit_xy[0] + 0.08, xmin - 0.32) if exit_xy[0] < xmin - 0.32 else min(exit_xy[0], xmin - clr)
+            if abs(start_xy[1] - y_pass) < 0.22 and x_in > x_out + 0.3:
+                skel = [start_xy, (x_out, y_pass), exit_xy]
+            else:
+                skel = [start_xy, (x_in, y_pass), (x_out, y_pass), exit_xy]
     elif side == "southeast":
         b_n, b_w = eboxes[0], eboxes[1]
         c_se = (float(b_n[2]) + clr, float(b_n[1]) - clr)
         c_sw = (float(b_w[2]) + clr, float(b_w[1]) - max(clr, 0.62))
-        skel = [start_xy, (c_se[0], c_se[1] + 0.12), c_sw, exit_xy]
+        if policy.get("skip_redundant_bypass_stop", False):
+            # Continuous sweeping arc from bridge exit straight to ramp staging
+            skel = [start_xy, (float(b_n[2]) + clr + 0.02, float(b_n[1]) - 0.05), (float(b_w[2]) + clr + 0.08, float(b_w[1]) - 0.56), exit_xy]
+        else:
+            skel = [start_xy, (c_se[0], c_se[1] + 0.12), c_sw, exit_xy]
     else:
         raise ValueError(f"Unsupported bypass_corridor side: {side}")
 
@@ -292,18 +346,23 @@ def generate_smooth_bypass_curve(
     # Forward-backward curvature-coupled speed profile v(s) (modeled on 26470c3)
     v_cruise = float(policy.get("transit_cruise_speed_m_s", 0.82))
     a_lat = float(policy.get("transit_lat_accel_m_s2", 1.30))
-    a_acc = 1.80
+    a_acc = float(policy.get("transit_accel_m_s2", 1.80))
     a_dec = float(policy.get("transit_decel_m_s2", 1.55))
     max_wz = float(policy.get("transition_turn_speed_rad_s", 0.90))
+    v_min_curve = float(policy.get("bypass_min_speed_m_s", 0.42))
+    v_end_cap = float(policy.get("bypass_end_speed_m_s", 0.28))
+    if st.get("id") == "seg8_rough_pit":
+        v_end_cap = min(v_end_cap, 0.50)
 
     v_prof = np.full(n, v_cruise, dtype=float)
+    yaw_mult = 1.60 if policy.get("skip_redundant_bypass_stop", False) else 1.35
     for i in range(n):
         ak = max(abs(float(kappa[i])), 1e-4)
         v_curv = math.sqrt(a_lat / ak)
-        v_yaw = (1.35 * max_wz) / ak
-        v_prof[i] = max(0.42, min(v_cruise, v_curv, v_yaw))
-    v_prof[0] = min(v_prof[0], 0.58)
-    v_prof[-1] = 0.28
+        v_yaw = (yaw_mult * max_wz) / ak
+        v_prof[i] = max(v_min_curve, min(v_cruise, v_curv, v_yaw))
+    v_prof[0] = min(v_prof[0], max(0.58, v_cruise * (0.90 if policy.get("skip_redundant_bypass_stop", False) else 0.78)))
+    v_prof[-1] = min(v_prof[-1], v_end_cap)
     for i in range(1, n):
         ds_i = float(s[i] - s[i - 1])
         v_prof[i] = min(v_prof[i], math.sqrt(v_prof[i - 1] ** 2 + 2.0 * a_acc * ds_i))
@@ -312,6 +371,39 @@ def generate_smooth_bypass_curve(
         v_prof[i] = min(v_prof[i], math.sqrt(v_prof[i + 1] ** 2 + 2.0 * a_dec * ds_i))
 
     return xy, s, psi, kappa, v_prof
+
+
+def generate_merged_north_bypass_curve(
+    start_xy: tuple[float, float],
+    st_first: dict[str, Any],
+    st_second: dict[str, Any],
+    all_boxes: dict[str, list[float]],
+    bounds: list[float],
+    policy: dict[str, Any],
+    ds: float = 0.025,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build ONE continuous north bypass corridor spanning seg2 (tire_array) + seg3 (limit_frame)."""
+    b1 = st_first["exclusion_box"]
+    b2 = st_second["exclusion_box"]
+    cor2 = st_second["bypass_corridor"]
+    ep = cor2["exit_pose"]
+    merged_st = {
+        "exclusion_box": [
+            min(float(b1[0]), float(b2[0])),
+            min(float(b1[1]), float(b2[1])),
+            max(float(b1[2]), float(b2[2])),
+            max(float(b1[3]), float(b2[3])),
+        ],
+        "bypass_corridor": {
+            "side": "north",
+            "clearance_m": 0.61,
+            "fillet_radius_m": 0.88,
+            "smooth_sigma_m": 0.20,
+            "min_safe_clearance_m": 0.55,
+            "exit_pose": [float(ep[0]), float(ep[1]), float(ep[2])],
+        },
+    }
+    return generate_smooth_bypass_curve(start_xy, merged_st, all_boxes, bounds, policy, ds=ds)
 
 
 def verify_static_bypass_waypoints(cfg: dict[str, Any], clearance_r: float = 0.40) -> list[str]:
@@ -379,14 +471,23 @@ class FullLoopController:
         self,
         cfg: dict[str, Any],
         *,
+        profile: str = "safe",
         high_wall_mode_override: str | None = None,
         high_wall_max_pitch_override: float | None = None,
         start_pose_override: tuple[float, float, float] | None = None,
         mission_overrides: dict[str, Any] | None = None,
     ) -> None:
-        self.cfg = cfg
-        self.stages: list[dict[str, Any]] = list(cfg["stages"])
-        self.policy = cfg.get("odom_policy", {})
+        eff_cfg, merged_mission_overrides = apply_course_profile(cfg, profile=profile, extra_mission_overrides=mission_overrides)
+        self.profile = str(eff_cfg.get("active_profile", "safe"))
+        self.cfg = eff_cfg
+        self.stages: list[dict[str, Any]] = list(eff_cfg["stages"])
+        self.policy = eff_cfg.get("odom_policy", {})
+        self._rolling_reloc = bool(self.policy.get("rolling_reloc_enabled", False))
+        self._reloc_max_spd = float(self.policy.get("rolling_reloc_max_speed_m_s", 0.16))
+        self._reloc_max_wz = float(self.policy.get("rolling_reloc_max_yaw_rate_rad_s", 0.24))
+        self._skip_bypass_stop = bool(self.policy.get("skip_redundant_bypass_stop", False))
+        self._merge_seg2_seg3 = bool(self.policy.get("bypass_merge_seg2_seg3", False))
+        self._merged_bypass_active = False
         if start_pose_override is not None:
             self.T_map_odom = Pose2D(
                 float(start_pose_override[0]),
@@ -394,12 +495,12 @@ class FullLoopController:
                 float(start_pose_override[2]),
             )
         else:
-            sn = cfg["start_nominal"]
+            sn = eff_cfg["start_nominal"]
             self.T_map_odom = Pose2D(float(sn[0]), float(sn[1]), math.radians(float(sn[2])))
         self.map_body = Pose2D(self.T_map_odom.x, self.T_map_odom.y, self.T_map_odom.yaw)
         self.high_wall_mode_override = high_wall_mode_override
         self.high_wall_max_pitch_override = high_wall_max_pitch_override
-        self.mission_overrides: dict[str, Any] = dict(mission_overrides or {})
+        self.mission_overrides: dict[str, Any] = merged_mission_overrides
 
         self.stage_idx = 0
         self.subphase = "INIT"
@@ -435,6 +536,8 @@ class FullLoopController:
         reloc_cfg = ObstacleRelocConfig(
             max_drift_pos_m=float(self.policy.get("reloc_max_pos_innov_m", 0.65)),
             max_drift_yaw_deg=float(self.policy.get("reloc_max_yaw_innov_deg", 22.0)),
+            max_lin_speed_m_s=self._reloc_max_spd,
+            max_ang_speed_rad_s=self._reloc_max_wz,
         )
         self.reloc = ArenaObstacleRelocalizer(config=reloc_cfg)
         self.reloc.reset(self.T_map_odom)
@@ -557,10 +660,27 @@ class FullLoopController:
         elif mode == "attempt_then_bypass":
             self.subphase = "DETECT_AND_RELOC"
         elif mode == "bypass":
-            self.subphase = "GOTO_DETECT"
+            if self._skip_bypass_stop:
+                # Race profile: launch smooth bypass curve immediately without redundant dead-stop!
+                if (
+                    self._merge_seg2_seg3
+                    and st.get("id") == "seg2_tire_array"
+                    and idx + 1 < len(self.stages)
+                    and self.stages[idx + 1].get("id") == "seg3_limit_frame"
+                    and self.stages[idx + 1].get("mode") == "bypass"
+                ):
+                    self._merged_bypass_active = True
+                    self._init_merged_north_bypass(st, self.stages[idx + 1])
+                else:
+                    self._merged_bypass_active = False
+                    self._init_smooth_bypass(st)
+                self.subphase = "BYPASS_ROUTE"
+            else:
+                self._merged_bypass_active = False
+                self.subphase = "GOTO_DETECT"
         else:
             raise ValueError(f"Unknown stage mode: {mode}")
-        self._log_event(t, f"Entered stage {st['id']} mode={mode} -> {self.subphase}")
+        self._log_event(t, f"Entered stage {st['id']} mode={mode} profile={self.profile} -> {self.subphase}")
 
     def _init_traverse_mgr(self, st: dict[str, Any]) -> None:
         if self._active_mgr is not None:
@@ -597,6 +717,16 @@ class FullLoopController:
                     out.append([round(mx, 4), round(my, 4)])
                 return out
         return []
+
+    def get_active_pole_slalom_output(self) -> dict[str, Any] | None:
+        if self._active_mgr is None or self.stage_idx >= len(self.stages):
+            return None
+        if self.stages[self.stage_idx].get("obstacle_type") != "l_piles_slalom":
+            return None
+        try:
+            return self._active_mgr.get_pole_slalom_output()
+        except Exception:
+            return None
 
     def get_exclusion_boxes_map(self) -> list[dict[str, Any]]:
         boxes: list[dict[str, Any]] = []
@@ -660,6 +790,14 @@ class FullLoopController:
         )
         self._arc_idx = 0
 
+    def _init_merged_north_bypass(self, st1: dict[str, Any], st2: dict[str, Any]) -> None:
+        boxes = self.cfg.get("static_exclusion_boxes", {})
+        bounds = self.cfg.get("bounds", [-7.0, -3.0, 7.0, 3.0])
+        self._arc_xy, self._arc_s, self._arc_psi, self._arc_kappa, self._arc_vprof = generate_merged_north_bypass_curve(
+            (self.map_body.x, self.map_body.y), st1, st2, boxes, bounds, self.policy, ds=0.025
+        )
+        self._arc_idx = 0
+
     def _track_smooth_bypass(self, ost: LegOdomState) -> tuple[bool, VelocityCmd]:
         assert (
             self._arc_xy is not None
@@ -682,13 +820,16 @@ class FullLoopController:
         s_rem = max(0.0, s_tot - s_now)
         dist_end = math.hypot(float(xy[-1, 0]) - rx, float(xy[-1, 1]) - ry)
 
-        if dist_end <= 0.11 and s_rem <= 0.25:
-            if spd <= 0.18:
+        st_cur = self.stages[self.stage_idx]
+        end_spd_lim = 0.72 if self._skip_bypass_stop else 0.18
+        end_dist_tol = (0.11 if st_cur.get("id") == "seg8_rough_pit" else 0.18) if self._skip_bypass_stop else 0.11
+        if dist_end <= end_dist_tol and s_rem <= 0.35:
+            if spd <= end_spd_lim:
                 return True, VelocityCmd()
             return False, VelocityCmd()
 
         # Adaptive lookahead along continuous curve
-        ld = max(0.32, min(0.55, 0.28 + 0.26 * spd))
+        ld = max(0.30, min(0.46, 0.24 + 0.22 * spd)) if self._skip_bypass_stop else max(0.32, min(0.55, 0.28 + 0.26 * spd))
         tgt_s = min(s_tot, s_now + ld)
         la_idx = min(n - 1, max(self._arc_idx + 1, int(np.searchsorted(s_arr, tgt_s))))
         lx, ly = float(xy[la_idx, 0]), float(xy[la_idx, 1])
@@ -708,8 +849,9 @@ class FullLoopController:
         # Smoothly pre-align yaw toward stage exit_yaw during final 0.55 m to eliminate in-place end stops
         st = self.stages[self.stage_idx]
         exit_yaw = math.radians(float(st.get("exit_yaw_deg", 0.0)))
-        if s_rem < 0.55:
-            blend = max(0.0, min(1.0, (0.55 - s_rem) / 0.55))
+        prealign_win = 0.70 if self._skip_bypass_stop else 0.55
+        if s_rem < prealign_win:
+            blend = max(0.0, min(1.0, (prealign_win - s_rem) / prealign_win))
             desired_heading = wrap(float(psi[la_idx]) + blend * wrap(exit_yaw - float(psi[la_idx])))
             tangent_err = wrap(desired_heading - ryaw)
 
@@ -720,8 +862,12 @@ class FullLoopController:
         wz_ff = v_ref * kappa_ff
         wz = max(-max_wz, min(max_wz, 0.80 * wz_ff + 1.30 * bearing + 0.55 * tangent_err))
         # Holonomic quadruped velocity projection along curve (maintains speed even while pre-aligning yaw!)
-        vx = max(0.10, min(v_cruise, v_ref * math.cos(bearing)))
-        vy = max(-0.26, min(0.26, 0.70 * v_ref * math.sin(bearing) + 1.35 * cte_body))
+        if self._skip_bypass_stop and abs(bearing) < 0.40:
+            vx = max(0.10, min(v_cruise, v_ref))
+        else:
+            vx = max(0.10, min(v_cruise, v_ref * math.cos(bearing)))
+        max_vy_byp = 0.36 if self._skip_bypass_stop else 0.26
+        vy = max(-max_vy_byp, min(max_vy_byp, 0.75 * v_ref * math.sin(bearing) + 1.45 * cte_body))
         return False, VelocityCmd(vx, vy, wz)
 
     def _move_to_xy(self, tx: float, ty: float, ost: LegOdomState, *, tol_m: float = 0.07, speed_cap: float | None = None) -> tuple[bool, VelocityCmd]:
@@ -756,18 +902,23 @@ class FullLoopController:
             _, cmd = self._turn_cmd(tyaw, tol_rad=yaw_tol, ost=ost)
             return False, cmd
         if abs(ex_b) <= pos_tol_x and abs(ey_b) <= pos_tol_y and abs(eyaw) <= yaw_tol:
-            if spd <= 0.08 and rate <= 0.12:
+            spd_lim = 0.18 if self._rolling_reloc else 0.08
+            rate_lim = 0.22 if self._rolling_reloc else 0.12
+            if spd <= spd_lim and rate <= rate_lim:
                 return True, VelocityCmd()
             return False, VelocityCmd()
         vx = 0.0
         if abs(ex_b) > pos_tol_x * 0.5:
-            vx = math.copysign(max(0.10, min(0.22, 1.3 * abs(ex_b))), ex_b)
+            vx_cap = 0.38 if self._rolling_reloc else 0.22
+            vx = math.copysign(max(0.12, min(vx_cap, 1.8 * abs(ex_b))), ex_b)
         vy = 0.0
         if abs(ey_b) > pos_tol_y * 0.5:
-            vy = math.copysign(max(0.08, min(0.16, 1.4 * abs(ey_b))), ey_b)
+            vy_cap = 0.24 if self._rolling_reloc else 0.16
+            vy = math.copysign(max(0.10, min(vy_cap, 1.8 * abs(ey_b))), ey_b)
         wz = 0.0
         if abs(eyaw) > yaw_tol * 0.5:
-            wz = math.copysign(max(0.18, min(0.40, 1.6 * abs(eyaw))), eyaw)
+            wz_cap = 0.65 if self._rolling_reloc else 0.40
+            wz = math.copysign(max(0.20, min(wz_cap, 2.0 * abs(eyaw))), eyaw)
         return False, VelocityCmd(vx, vy, wz)
 
     def _finish_stage(self, status: str, t: float, reason: str = "") -> None:
@@ -849,14 +1000,15 @@ class FullLoopController:
                     if pe is not None
                     else None
                 )
-                # Gently face nominal obstacle direction (with +-14 deg fallback sweep if large yaw drift hides it)
-                target_yaw = self._sweep_yaw_target(self._scan_base_yaw, elapsed)
+                # Gently face nominal obstacle direction (keep straight on elevated stairs deck; +-14 deg sweep elsewhere)
+                target_yaw = self._scan_base_yaw if otype == "stairs" else self._sweep_yaw_target(self._scan_base_yaw, elapsed)
                 if abs(wrap(target_yaw - self.map_body.yaw)) > 0.12 and not self._stage_reloc_applied:
                     _, cmd = self._turn_cmd(target_yaw, tol_rad=0.06, ost=ost)
                     return cmd
 
                 spd = math.hypot(float(ost.vel_body[0]), float(ost.vel_body[1]))
-                if new_depth and not self._stage_reloc_applied and spd < 0.16:
+                reloc_spd_cap = 0.22 if (otype == "ramp") else self._reloc_max_spd
+                if new_depth and not self._stage_reloc_applied and spd < reloc_spd_cap:
                     res = None
                     if otype == "narrow_bridge":
                         bdet = self._bridge_det.detect(pkt.depth_frame, pkt.imu)
@@ -875,9 +1027,16 @@ class FullLoopController:
                     if self._commit_reloc_result(res, t, f"{otype}_pre_scan"):
                         self._stage_reloc_applied = True
 
-                max_wait = 1.4 if otype == "stairs" else 2.6
+                max_wait = 1.4 if otype == "stairs" else (1.8 if self._rolling_reloc else 2.6)
                 if self._stage_reloc_applied or elapsed >= max_wait:
-                    if otype == "stairs" or "staging_pose" not in st:
+                    skip_approach = False
+                    if self._rolling_reloc and "staging_pose" in st:
+                        sx, sy, syaw_deg = st["staging_pose"]
+                        ex_b, ey_b = self.map_body.to_local(float(sx), float(sy))
+                        eyaw_abs = abs(wrap(math.radians(float(syaw_deg)) - self.map_body.yaw))
+                        if otype == "narrow_bridge" and abs(ex_b) <= 0.35 and abs(ey_b) <= 0.14 and eyaw_abs <= math.radians(10.0):
+                            skip_approach = True
+                    if otype == "stairs" or "staging_pose" not in st or skip_approach:
                         self._init_traverse_mgr(st)
                         self.subphase = "TRAVERSE_SKILL"
                     else:
@@ -893,7 +1052,10 @@ class FullLoopController:
                 sx, sy, syaw_deg = st["staging_pose"]
                 syaw = math.radians(float(syaw_deg))
                 if otype == "ramp":
-                    ok, cmd = self._fine_align_pose(sx, sy, syaw, ost, pos_tol_x=0.07, pos_tol_y=0.055, yaw_tol=0.055)
+                    if self._rolling_reloc and (self._stage_reloc_applied or oc.detected):
+                        ok, cmd = self._fine_align_pose(sx, sy, syaw, ost, pos_tol_x=0.14, pos_tol_y=0.09, yaw_tol=0.085)
+                    else:
+                        ok, cmd = self._fine_align_pose(sx, sy, syaw, ost, pos_tol_x=0.07, pos_tol_y=0.055, yaw_tol=0.055)
                 else:
                     ok, cmd = self._fine_align_pose(sx, sy, syaw, ost, pos_tol_x=0.10, pos_tol_y=0.07, yaw_tol=0.07)
                 if ok or (t - self.subphase_start_s >= 4.5):
@@ -913,7 +1075,7 @@ class FullLoopController:
                     return cmd
                 # Observe static poles at low speed with rigid SE(2) Kabsch + anti-dynamic stationary check
                 spd = math.hypot(float(ost.vel_body[0]), float(ost.vel_body[1]))
-                if new_depth and not self._stage_reloc_applied and spd < 0.16:
+                if new_depth and not self._stage_reloc_applied and spd < self._reloc_max_spd:
                     pdet = self._pole_det.detect(pkt.depth_frame, pkt.imu)
                     if pdet.verdict == EvidenceStatus.PASS and pdet.num_poles >= 2:
                         prior_poles = [tuple(map(float, p)) for p in st["prior_poles"]]
@@ -923,8 +1085,17 @@ class FullLoopController:
                         if self._commit_reloc_result(res, t, "slalom_front_pair"):
                             self._stage_reloc_applied = True
                             oc.detected = True
-                if not self._stage_reloc_applied and (elapsed < 3.0) and spd < 0.16:
+                if not self._stage_reloc_applied and (elapsed < (2.4 if self._rolling_reloc else 3.0)) and spd < self._reloc_max_spd:
                     return VelocityCmd(0.0, 0.0, 0.0)
+                if self._rolling_reloc and self._stage_reloc_applied:
+                    ex_b, ey_b = self.map_body.to_local(float(sx), float(sy))
+                    eyaw_abs = abs(wrap(syaw - self.map_body.yaw))
+                    if abs(ex_b) <= 0.24 and abs(ey_b) <= 0.11 and eyaw_abs <= math.radians(9.0):
+                        self._init_traverse_mgr(st)
+                        self.subphase = "TRAVERSE_SKILL"
+                        self.subphase_start_s = t
+                        self._log_event(t, f"Slalom rolling-aligned (reloc={self._stage_reloc_applied}) -> TRAVERSE_SKILL")
+                        return VelocityCmd(0.0, 0.0, 0.0)
                 ok, cmd = self._fine_align_pose(sx, sy, syaw, ost, pos_tol_x=0.09, pos_tol_y=0.06, yaw_tol=0.06)
                 if ok or (t - self.subphase_start_s >= 6.5):
                     self._init_traverse_mgr(st)
@@ -1027,13 +1198,45 @@ class FullLoopController:
                 return VelocityCmd(0.0, 0.0, 0.0)
 
             if self.subphase == "BYPASS_ROUTE":
+                # Passive detection during glide-through bypasses (honest sensor evidence, zero stop!)
+                if new_depth and not oc.detected:
+                    if otype == "rough_pit":
+                        rdet = self._pit_det.detect(pkt.depth_frame, pkt.imu)
+                        if rdet.verdict == EvidenceStatus.PASS:
+                            oc.detected = True
+                    else:
+                        ext_t = ObstacleType.from_name(otype)
+                        edet = self._ext_det.detect(ext_t, pkt.depth_frame, pkt.imu)
+                        if edet.verdict == EvidenceStatus.PASS:
+                            oc.detected = True
+                # Seamless seg2 -> seg3 handover mid-corridor on merged north bypass (zero braking!)
+                if (
+                    self._merged_bypass_active
+                    and st.get("id") == "seg2_tire_array"
+                    and self.map_body.x >= -0.48
+                ):
+                    oc.status = "BYPASSED"
+                    oc.reason = str(st.get("reason", "gait_capability_gap"))
+                    oc.end_time_s = t
+                    self._log_event(t, f"Stage {oc.seg_id} -> BYPASSED (merged_north_corridor handover -> seg3_limit_frame)")
+                    self.stage_idx += 1
+                    st = self.stages[self.stage_idx]
+                    oc = self.outcomes[self.stage_idx]
+                    oc.status = "ACTIVE"
+                    oc.start_time_s = t
+                    self.stage_start_s = t
+                    self.subphase_start_s = t
+                    self._merged_bypass_active = False
                 if self._arc_xy is not None:
                     ok, cmd = self._track_smooth_bypass(ost)
                     if ok:
                         self._arc_xy = None
                     return cmd
                 exit_yaw = math.radians(float(st.get("exit_yaw_deg", 0.0)))
-                ok, cmd = self._turn_cmd(exit_yaw, tol_rad=0.09, ost=ost)
+                if self._skip_bypass_stop and abs(wrap(exit_yaw - self.map_body.yaw)) <= math.radians(11.0):
+                    self._finish_stage("BYPASSED", t, str(st.get("reason", "gait_capability_gap")))
+                    return VelocityCmd()
+                ok, cmd = self._turn_cmd(exit_yaw, tol_rad=0.11 if self._skip_bypass_stop else 0.09, ost=ost)
                 if ok:
                     self._finish_stage("BYPASSED", t, str(st.get("reason", "gait_capability_gap")))
                 return cmd
@@ -1056,7 +1259,7 @@ class FullLoopController:
                     _, cmd = self._turn_cmd(target_yaw, tol_rad=0.07, ost=ost)
                     return cmd
                 spd = math.hypot(float(ost.vel_body[0]), float(ost.vel_body[1]))
-                if new_depth and spd < 0.16:
+                if new_depth and spd < self._reloc_max_spd:
                     edet = self._ext_det.detect(ObstacleType.HIGH_WALL, pkt.depth_frame, pkt.imu)
                     if edet.verdict == EvidenceStatus.PASS:
                         self._det_hits += 1
@@ -1069,7 +1272,7 @@ class FullLoopController:
                             )
                             if self._commit_reloc_result(res, t, "high_wall_detect"):
                                 self._stage_reloc_applied = True
-                if (self._det_hits >= 3 and self._stage_reloc_applied) or (elapsed >= 2.6):
+                if (self._det_hits >= 3 and self._stage_reloc_applied) or (elapsed >= (2.0 if self._rolling_reloc else 2.6)):
                     self.subphase = "HW_ALIGN"
                     self.subphase_start_s = t
                     self._log_event(t, f"High wall detected={oc.detected} reloc={self._stage_reloc_applied} -> HW_ALIGN")
@@ -1077,8 +1280,22 @@ class FullLoopController:
 
             if self.subphase == "HW_ALIGN":
                 ax, ay, ayaw_deg = st.get("sprint_align_pose", [2.20, 2.00, 180.0])
+                ayaw = math.radians(float(ayaw_deg))
+                if self._rolling_reloc and (self._stage_reloc_applied or oc.detected):
+                    ex_b, ey_b = self.map_body.to_local(float(ax), float(ay))
+                    eyaw_abs = abs(wrap(ayaw - self.map_body.yaw))
+                    if abs(ex_b) <= 0.26 and abs(ey_b) <= 0.08 and eyaw_abs <= math.radians(7.0):
+                        self.subphase = "HW_ATTEMPT"
+                        self.subphase_start_s = t
+                        self._hw_attempt_start_s = t
+                        self._hw_best_x = self.map_body.x
+                        self._hw_last_progress_s = t
+                        self._hw_crossed = False
+                        self._hw_front_clear_m = 0.0
+                        self._log_event(t, f"Fast-launching {st.get('attempt_speed_m_s', 0.80):.2f} m/s sprint over high_wall_00")
+                        return VelocityCmd(float(st.get("attempt_speed_m_s", 0.80)), 0.0, 0.0)
                 ok, cmd = self._fine_align_pose(
-                    float(ax), float(ay), math.radians(float(ayaw_deg)), ost,
+                    float(ax), float(ay), ayaw, ost,
                     pos_tol_x=0.10, pos_tol_y=0.035, yaw_tol=0.045,
                 )
                 if ok or (t - self.subphase_start_s >= 3.0):
@@ -1152,7 +1369,9 @@ class FullLoopController:
             if self.subphase == "HW_POST_CROSS":
                 # Brief brake/settle then hand directly to Narrow Bridge (which locks platform_04 & resets drift!)
                 spd = math.hypot(float(ost.vel_body[0]), float(ost.vel_body[1]))
-                if (spd <= 0.14 and (t - self.subphase_start_s >= 0.30)) or (t - self.subphase_start_s >= 1.2):
+                settle_s = float(self.policy.get("high_wall_post_settle_s", 0.30))
+                settle_spd = float(self.policy.get("high_wall_post_max_speed_m_s", 0.14))
+                if (spd <= settle_spd and (t - self.subphase_start_s >= settle_s)) or (t - self.subphase_start_s >= 1.2):
                     self._finish_stage("PASSED", t, "high_speed_sprint_traversed")
                 return VelocityCmd()
 
@@ -1368,6 +1587,9 @@ def run_episode(
     policy_path: Path,
     seed: int,
     trial: int,
+    profile: str = "safe",
+    d435i_noise_preset: str = "ideal",
+    hold_goal_s: float = 0.0,
     video_path: Path | None = None,
     high_wall_mode: str | None = None,
     high_wall_max_pitch: float | None = None,
@@ -1391,10 +1613,15 @@ def run_episode(
         camera_cfg=CameraConfig.from_yaml(DEFAULT_CAMERA),
         enable_camera=True,
     )
-    adapter = SimSensorAdapter(runner, include_rgb_for_vis=False)
+    if str(d435i_noise_preset).strip().lower() == "ideal":
+        adapter = SimSensorAdapter(runner, include_rgb_for_vis=False)
+    else:
+        ncfg = D435iNoiseConfig.from_preset(str(d435i_noise_preset), seed=seed + max(trial, 0) * 101)
+        adapter = make_sensor_adapter(runner, noise_cfg=ncfg, include_rgb_for_vis=False)
     odom = CppLegOdomEstimator()
     ctrl = FullLoopController(
         cfg,
+        profile=profile,
         high_wall_mode_override=high_wall_mode,
         high_wall_max_pitch_override=high_wall_max_pitch,
     )
@@ -1404,10 +1631,13 @@ def run_episode(
     # Track non-foot body/shank/thigh contacts against obstacles for diagnostics
     obstacle_gids: dict[int, str] = {}
     robot_nonfoot_gids: set[int] = set()
+    robot_base_gids: set[int] = set()
     for gi in range(runner.model.ngeom):
         gname = runner.model.geom(gi).name or ""
         if any(tok in gname for tok in ("base_link", "thigh", "shank", "hip")) and "collision" in gname:
             robot_nonfoot_gids.add(gi)
+            if "base_link" in gname:
+                robot_base_gids.add(gi)
         elif gname not in ("", "ground", "arena") and not gname.startswith(("start_zone", "L_reach")) and "foot" not in gname and "collision" not in gname:
             obstacle_gids[gi] = gname
 
@@ -1427,6 +1657,7 @@ def run_episode(
         seg_max_tilt = [0.0 for _ in cfg["stages"]]
         seg_abn_contacts = [0 for _ in cfg["stages"]]
         seg_abn_geoms: list[dict[str, int]] = [{} for _ in cfg["stages"]]
+        high_wall_base_contacts = 0
         static_boxes: dict[str, list[float]] = cfg.get("static_exclusion_boxes", {})
         tick_stage_idx: list[int] = []
         tick_in_bypass: list[bool] = []
@@ -1487,10 +1718,14 @@ def run_episode(
                     seg_abn_contacts[cur_idx] += 1
                     on = obstacle_gids[c.geom2]
                     seg_abn_geoms[cur_idx][on] = seg_abn_geoms[cur_idx].get(on, 0) + 1
+                    if c.geom1 in robot_base_gids and on == "high_wall_00":
+                        high_wall_base_contacts += 1
                 elif c.geom2 in robot_nonfoot_gids and c.geom1 in obstacle_gids:
                     seg_abn_contacts[cur_idx] += 1
                     on = obstacle_gids[c.geom1]
                     seg_abn_geoms[cur_idx][on] = seg_abn_geoms[cur_idx].get(on, 0) + 1
+                    if c.geom2 in robot_base_gids and on == "high_wall_00":
+                        high_wall_base_contacts += 1
 
             # Record slalom tick window
             if cfg["stages"][cur_idx]["obstacle_type"] == "l_piles_slalom" and ctrl.subphase == "TRAVERSE_SKILL" and slalom_start_tick is None:
@@ -1525,6 +1760,33 @@ def run_episode(
                 break
             if ctrl.done:
                 break
+
+        finish_sim_time_s = float(pkt.sim_time_s)
+        goal_hold_ok = True
+        goal_hold_max_speed = 0.0
+        if hold_goal_s > 0.0 and ctrl.done and not ctrl.failed and not fell:
+            hold_ticks = int(round(hold_goal_s / runner.control_dt))
+            gz = cfg["goal_zone"]
+            for _ in range(hold_ticks):
+                pkt_h = adapter.step(VelocityCmd(0.0, 0.0, 0.0))
+                replay.record(runner)
+                ost_h = odom.update(ProprioPacket.from_sensor_packet(pkt_h))
+                cmd_h = ctrl.step(pkt_h, ost_h)
+                rec = truth.record_from_runner(runner)
+                fell |= bool(is_robot_fallen(rec.pos_world_m, rec.rpy_rad))
+                spd_h = float(np.linalg.norm(rec.lin_vel_world_m_s[:2]))
+                goal_hold_max_speed = max(goal_hold_max_speed, spd_h)
+                if abs(cmd_h.vx) > 1e-6 or abs(cmd_h.vy) > 1e-6 or abs(cmd_h.wz) > 1e-6:
+                    goal_hold_ok = False
+                if fell or float(rec.pos_world_m[2]) <= 0.55:
+                    goal_hold_ok = False
+                    break
+            if goal_hold_ok:
+                hold_feet = foot_snapshot(runner)
+                goal_hold_ok = all(
+                    gz[0] <= fv["xy"][0] <= gz[2] and gz[1] <= fv["xy"][1] <= gz[3]
+                    for fv in hold_feet.values()
+                )
 
         # Finalize last active segment errors if needed
         if prev_stage_idx < len(ctrl.outcomes):
@@ -1598,15 +1860,20 @@ def run_episode(
         result = {
             "trial": trial,
             "seed": seed,
+            "profile": ctrl.profile,
+            "d435i_noise_preset": str(d435i_noise_preset),
             "spawn": [round(spawn[0], 4), round(spawn[1], 4), round(spawn[2], 4), round(math.degrees(spawn_yaw), 2)],
             "high_wall_mode": high_wall_mode or cfg["stages"][5]["mode"],
             "policy_sha256": hashlib.sha256(policy_path.read_bytes()).hexdigest(),
             "loop_completed": loop_completed,
             "fell": fell,
             "in_goal_zone": in_goal_zone,
+            "goal_hold_s": round(float(hold_goal_s), 2),
+            "goal_hold_ok": bool(goal_hold_ok),
+            "goal_hold_max_speed_m_s": round(float(goal_hold_max_speed), 4),
             "final_pos_world": np.round(rec.pos_world_m, 4).tolist(),
             "fail_reason": ctrl.fail_reason,
-            "sim_time_s": round(float(pkt.sim_time_s), 2),
+            "sim_time_s": round(float(finish_sim_time_s), 2),
             "wall_time_s": round(time.perf_counter() - t_wall0, 2),
             "traversed_passed_count": len(traversed_pass),
             "traversed_passed": traversed_pass,
@@ -1617,6 +1884,7 @@ def run_episode(
             "slalom_score": slalom_score,
             "bypass_200hz_contacts": bypass_200hz_contacts,
             "bypass_200hz_geoms": bypass_200hz_geoms,
+            "high_wall_base_contacts": high_wall_base_contacts,
             "total_bypass_path_m": round(sum(oc.path_length_m for oc in ctrl.outcomes if oc.status == "BYPASSED"), 3),
             "min_bypass_clearance_m": round(min((oc.min_clearance_m for oc in ctrl.outcomes if oc.min_clearance_m is not None), default=99.0), 3),
             "pose_err_p95_raw_m": round(float(np.percentile(pose_err_raw, 95)), 4),
@@ -1791,6 +2059,9 @@ def main() -> int:
     parser.add_argument("--course", type=Path, default=DEFAULT_COURSE_YAML)
     parser.add_argument("--policy", type=Path, default=DEFAULT_POLICY)
     parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--profile", choices=list(VALID_FULL_LOOP_PROFILES), default="safe")
+    parser.add_argument("--d435i-noise", choices=["ideal", "d435i_nominal", "d435i_harsh"], default="ideal")
+    parser.add_argument("--hold-goal-s", type=float, default=0.0, help="Extra zero-vel standstill verification seconds after DONE")
     parser.add_argument("--seed", type=int, default=202729)
     parser.add_argument("--start", type=int, default=-1, help="-1 for nominal run; >=0 for perturbed trials")
     parser.add_argument("--count", type=int, default=1)
@@ -1831,6 +2102,9 @@ def main() -> int:
             policy_path=args.policy,
             seed=args.seed,
             trial=trial,
+            profile=args.profile,
+            d435i_noise_preset=args.d435i_noise,
+            hold_goal_s=args.hold_goal_s,
             video_path=vpath,
             high_wall_mode=args.high_wall_mode,
             high_wall_max_pitch=args.high_wall_max_pitch,

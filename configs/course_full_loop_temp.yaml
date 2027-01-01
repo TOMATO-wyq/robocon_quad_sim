@@ -191,3 +191,129 @@ stages:
     prior_exit: [-6.20, -1.60, -90.0]
     goal_center: [-6.20, -2.00, -90.0]
     timeout_s: 32.0
+
+# 双预设体系：
+#   - safe（默认，稳赛档）：与 V2 主线完全兼容、零回归（宽弧绕桩、段间停稳重定位）
+#   - race_60s（60 s 竞速档）：单调切线入桩 + 圆内偏心过 A/C/B + 高速独木桥 + 合并连续绕行 + 动态滚动重定位
+default_profile: safe
+profiles:
+  safe:
+    label: "稳赛档 (safe)"
+    description: "V2 基线稳赛配置，零退化默认档位"
+    odom_policy: {}
+    stage_overrides: {}
+    mission_overrides: {}
+
+  race_60s:
+    label: "60s 竞速档 (race_60s)"
+    description: "全圈 <=60s 竞速优化（单调切线绕桩 + 合并连续绕行 + 飞跃对准独木桥 + 动态滚动重定位）"
+    odom_policy:
+      transition_turn_speed_rad_s: 1.00
+      transit_cruise_speed_m_s: 1.00
+      transit_lat_accel_m_s2: 3.30
+      transit_decel_m_s2: 3.50
+      transit_accel_m_s2: 4.10
+      bypass_min_speed_m_s: 0.90
+      bypass_end_speed_m_s: 0.74
+      bypass_merge_seg2_seg3: true
+      skip_redundant_bypass_stop: true
+      rolling_reloc_enabled: true
+      rolling_reloc_max_speed_m_s: 0.42
+      rolling_reloc_max_yaw_rate_rad_s: 0.45
+      high_wall_post_settle_s: 0.0
+      high_wall_post_max_speed_m_s: 0.85
+    stage_overrides:
+      seg5_stepping_stones:
+        bypass_corridor:
+          side: south
+          clearance_m: 0.49
+          fillet_radius_m: 1.05
+          smooth_sigma_m: 0.22
+          min_safe_clearance_m: 0.46
+          exit_pose: [2.22, 2.00, 180.0]
+      seg6_high_wall:
+        attempt_speed_m_s: 0.92
+        clear_x_thresh_m: 0.62
+      seg8_rough_pit:
+        bypass_corridor:
+          side: southeast
+          clearance_m: 0.53
+          fillet_radius_m: 0.90
+          smooth_sigma_m: 0.22
+          min_safe_clearance_m: 0.49
+          exit_pose: [-6.20, -0.14, -90.0]
+    mission_overrides:
+      pole_fsm_overrides:
+        curve_mode: tight_tangent
+        search_speed_m_s: 0.68
+        tight_pole_radius_m: 0.384
+        tight_corner_radius_m: 0.410
+        tight_circle_a_ecc_m: 0.085
+        tight_circle_b_ecc_m: 0.070
+        tight_monotone_entry: true
+        tight_xy_smooth_sigma_m: 0.07
+        tight_yaw_smooth_sigma_m: 0.09
+        tight_heading_gain: 0.80
+        tight_heading_max_dev_deg: 58.0
+        tight_cruise_speed_m_s: 0.98
+        tight_max_vx_fwd_m_s: 1.00
+        tight_max_vy_ff_m_s: 0.28
+        tight_max_vy_m_s: 0.40
+        tight_max_wz_ff_rad_s: 0.98
+        tight_max_wz_rad_s: 1.00
+        tight_max_lat_accel_m_s2: 0.98
+        tight_max_ax_m_s2: 3.00
+        tight_decel_m_s2: 2.00
+        tight_max_awz_plan_rad_s2: 4.15
+        tight_max_awz_rad_s2: 4.55
+        tight_exit_clear_p5_dist_m: 0.60
+        tight_exit_realign_enabled: false
+        tight_exit_speed_m_s: 0.68
+        verify_settle_ticks: 1
+        tracker:
+          brief_flight_max_ticks: 2
+          brief_flight_min_speed_m_s: 0.45
+      bridge_fsm_overrides:
+        search_speed_m_s: 0.68
+        align_speed_m_s: 0.65
+        cross_speed_m_s: 0.88
+        verify_speed_m_s: 0.80
+        pre_entry_gate_dist_m: 0.34
+        align_lat_tol_m: 0.028
+        align_yaw_tol_rad: 0.048
+        align_flythrough_ext_m: 0.72
+        verify_enter_before_exit_m: 0.04
+        exit_clear_target_extra_m: 0.78
+        rear_foot_clear_margin_m: 0.19
+        verify_max_speed_m_s: 0.90
+        verify_max_wz_rad_s: 0.42
+        verify_settle_ticks: 1
+        tracker:
+          decel_m_s2: 1.65
+          max_lat_accel_m_s2: 1.05
+          max_vy_ff_m_s: 0.35
+          lookahead_max_m: 0.14
+          max_ax_m_s2: 2.60
+          max_ay_m_s2: 2.00
+          max_vx_fwd_m_s: 0.98
+          brief_flight_max_ticks: 2
+          brief_flight_min_speed_m_s: 0.45
+      stairs_fsm_overrides:
+        search_speed_m_s: 0.36
+        align_speed_m_s: 0.44
+        cross_speed_descend_m_s: 0.55
+        exit_clear_extra_m: 0.38
+        rear_foot_clear_margin_m: 0.14
+        min_lock_votes: 2
+        verify_max_speed_m_s: 0.65
+        verify_settle_ticks: 1
+      ramp_fsm_overrides:
+        search_speed_m_s: 0.52
+        align_speed_m_s: 0.52
+        align_lat_tol_m: 0.08
+        align_yaw_tol_rad: 0.11
+        cross_speed_ascend_m_s: 0.48
+        exit_clear_extra_m: 0.52
+        min_lock_votes: 3
+        verify_max_speed_m_s: 0.38
+        verify_settle_ticks: 2

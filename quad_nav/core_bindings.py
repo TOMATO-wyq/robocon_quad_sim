@@ -644,6 +644,10 @@ class _QncPoleSlalomFsmConfig(ctypes.Structure):
         ("tight_entry_align_tol_deg", ctypes.c_double),
         ("tight_exit_clear_p5_dist_m", ctypes.c_double),
         ("tight_exit_realign_enabled", ctypes.c_int32),
+        ("tight_circle_a_ecc_m", ctypes.c_double),
+        ("tight_circle_b_ecc_m", ctypes.c_double),
+        ("tight_monotone_entry", ctypes.c_int32),
+        ("tight_exit_speed_m_s", ctypes.c_double),
     ]
 
 

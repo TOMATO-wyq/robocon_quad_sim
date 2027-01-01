@@ -603,6 +603,10 @@ typedef struct qnc_pole_slalom_fsm_config_t {
     double tight_entry_align_tol_deg;
     double tight_exit_clear_p5_dist_m;
     int32_t tight_exit_realign_enabled;
+    double tight_circle_a_ecc_m;
+    double tight_circle_b_ecc_m;
+    int32_t tight_monotone_entry;
+    double tight_exit_speed_m_s;
 } qnc_pole_slalom_fsm_config_t;
 
 typedef struct qnc_pole_slalom_fsm_output_t {
