@@ -390,3 +390,49 @@ def test_vision_debug_overlay_and_fault_response(workbench_server: WorkbenchServ
     st_clr = json.loads(_http_get(base + "/api/state")[1])
     assert st_clr["d435i_noise"]["preset"] == "ideal"
     assert st_clr["faults"]["d435i_noise_active"] is False
+
+
+def test_full_loop_dual_presets_and_global_pole_slots(workbench_server: WorkbenchServer) -> None:
+    base = workbench_server.url.rstrip("/")
+
+    # 1. Verify /api/arena exposes safe / race_60s dual presets
+    _, raw_arena, _ = _http_get(base + "/api/arena")
+    arena = json.loads(raw_arena)
+    assert set(arena["full_loop_profiles"].keys()) == {"safe", "race_60s"}
+
+    # 2. Switch full_loop_profile -> race_60s -> full_course -> verify state & YAML
+    r_race = _http_post_json(base + "/api/params", {"params": {"full_loop_profile": "race_60s"}})
+    assert r_race["params"]["full_loop_profile"] == "race_60s"
+    assert r_race["params"]["slalom_curve_mode"] == "tight_tangent"
+
+    _, yml_bytes, _ = _http_get(base + "/api/params/yaml")
+    parsed_yml = yaml.safe_load(yml_bytes.decode("utf-8"))
+    assert parsed_yml["full_loop_profile"] == "race_60s"
+
+    _http_post_json(base + "/api/mode", {"mode": "full_course", "full_loop_profile": "race_60s"})
+    _http_post_json(base + "/api/control", {"action": "step"})
+    st_fc = json.loads(_http_get(base + "/api/state")[1])
+    assert st_fc["full_loop_profile"] == "race_60s"
+    assert "full_loop_elapsed_s" in st_fc
+    assert all("elapsed_s" in s for s in st_fc["course_stages"])
+
+    # Restore default safe profile cleanly
+    r_safe = _http_post_json(base + "/api/params", {"params": {"full_loop_profile": "safe"}})
+    assert r_safe["params"]["full_loop_profile"] == "safe"
+    assert r_safe["params"]["slalom_curve_mode"] == "legacy_wide"
+
+    # 3. Verify VisionDebug global pole slot IDs (P0..P5) during skill_slalom
+    _http_post_json(base + "/api/vision_debug", {"enabled": True, "semantic": True, "geometry": True, "map_points": True, "hud": True})
+    _http_post_json(base + "/api/tp", {"preset_id": "slalom_entry_a"})
+    _http_post_json(base + "/api/mode", {"mode": "skill_slalom"})
+    for _ in range(10):
+        _http_post_json(base + "/api/control", {"action": "step"})
+    st_sl = json.loads(_http_get(base + "/api/state")[1])
+    vd_sl = st_sl["vision_debug"]
+    pole_geoms = [g for g in vd_sl["map_geoms"] if g["type"] == "poles"]
+    assert pole_geoms and len(pole_geoms[0]["poles"]) >= 2
+    for pl in pole_geoms[0]["poles"]:
+        assert "slot_id" in pl
+        assert 0 <= int(pl["slot_id"]) <= 5
+        assert pl["label"] == (f"P{pl['slot_id']}*" if pl["slot_id"] == 3 else f"P{pl['slot_id']}")
+    assert "visible_pole_slots" in vd_sl["extra_metrics"]

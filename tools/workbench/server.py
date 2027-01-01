@@ -256,6 +256,7 @@ class _WorkbenchRequestHandler(BaseHTTPRequestHandler):
                 res = self.engine.set_mode(
                     str(body.get("mode", "manual")),
                     course_stages=body.get("course_stages"),
+                    full_loop_profile=body.get("full_loop_profile"),
                 )
                 self._send_json(res)
                 return

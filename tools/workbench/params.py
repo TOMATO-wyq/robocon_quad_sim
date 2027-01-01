@@ -14,6 +14,17 @@ DEFAULT_COURSE_YAML = REPO_ROOT / "configs" / "course.yaml"
 DEFAULT_FULL_LOOP_YAML = REPO_ROOT / "configs" / "course_full_loop_temp.yaml"
 VALID_SLALOM_CURVE_MODES = ("legacy_wide", "tight_tangent")
 VALID_D435I_NOISE_PRESETS = ("ideal", "d435i_nominal", "d435i_harsh")
+VALID_FULL_LOOP_PROFILES = ("safe", "race_60s")
+FULL_LOOP_PROFILES: dict[str, dict[str, str]] = {
+    "safe": {
+        "label": "稳赛档 safe",
+        "description": "V2 基线稳赛配置（零退化默认，宽弧绕桩 + 段间停稳重定位）",
+    },
+    "race_60s": {
+        "label": "60s 竞速档 race_60s",
+        "description": "全圈 <=60s 竞速优化（单调切线入桩 + 合并绕行 + 飞跃对准过桥 + 动态滚动重定位）",
+    },
+}
 
 
 @dataclass
@@ -31,6 +42,9 @@ class TuningParams:
     brief_flight_max_ticks: int = 0
     brief_flight_min_speed_m_s: float = 0.45
 
+    # 全赛道预设档位（safe = V2 稳赛默认 | race_60s = 60 s 竞速优化档）
+    full_loop_profile: str = "safe"
+
     # 单关速度与绕桩几何调参
     bridge_cross_speed: float = 0.66
     slalom_curve_mode: str = "legacy_wide"  # "legacy_wide" (默认) | "tight_tangent"
@@ -45,6 +59,9 @@ class TuningParams:
         cm = str(self.slalom_curve_mode).strip().lower()
         if cm not in VALID_SLALOM_CURVE_MODES:
             cm = "legacy_wide"
+        flp = str(self.full_loop_profile).strip().lower()
+        if flp not in VALID_FULL_LOOP_PROFILES:
+            flp = "safe"
         return TuningParams(
             preset_name=str(self.preset_name),
             vx_max=max(0.15, min(0.85, float(self.vx_max))),
@@ -52,6 +69,7 @@ class TuningParams:
             wz_max=max(0.20, min(1.20, float(self.wz_max))),
             brief_flight_max_ticks=max(0, min(3, int(round(self.brief_flight_max_ticks)))),
             brief_flight_min_speed_m_s=max(0.20, min(0.80, float(self.brief_flight_min_speed_m_s))),
+            full_loop_profile=flp,
             bridge_cross_speed=max(0.20, min(0.80, float(self.bridge_cross_speed))),
             slalom_curve_mode=cm,
             slalom_cruise_speed=max(0.20, min(0.70, float(self.slalom_cruise_speed))),
@@ -81,6 +99,13 @@ class TuningParams:
                     if cm not in VALID_SLALOM_CURVE_MODES:
                         raise ValueError(f"未知绕桩曲线模式: {v}")
                     merged[k] = cm
+                elif k == "full_loop_profile":
+                    flp = str(v).strip().lower()
+                    if flp not in VALID_FULL_LOOP_PROFILES:
+                        raise ValueError(f"未知全赛道预设档位: {v}")
+                    merged[k] = flp
+                    if "slalom_curve_mode" not in data:
+                        merged["slalom_curve_mode"] = "tight_tangent" if flp == "race_60s" else "legacy_wide"
                 else:
                     merged[k] = float(v)
                     changed_numeric = True
@@ -92,6 +117,7 @@ class TuningParams:
         """导出为与本仓库 configs/ 风格兼容的可复用 YAML 参数文本。"""
         doc = {
             "workbench_profile": self.preset_name,
+            "full_loop_profile": self.full_loop_profile,
             "tracker": {
                 "max_vx_fwd_m_s": round(self.vx_max, 3),
                 "max_vy_m_s": round(self.vy_max, 3),

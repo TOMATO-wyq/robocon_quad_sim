@@ -2279,6 +2279,10 @@ quad_nav_core::PoleSlalomFsmConfig from_c_pole_fsm_cfg(
     cfg.tight_entry_align_tol_deg = c.tight_entry_align_tol_deg;
     cfg.tight_exit_clear_p5_dist_m = c.tight_exit_clear_p5_dist_m;
     cfg.tight_exit_realign_enabled = (c.tight_exit_realign_enabled != 0);
+    cfg.tight_circle_a_ecc_m = c.tight_circle_a_ecc_m;
+    cfg.tight_circle_b_ecc_m = c.tight_circle_b_ecc_m;
+    cfg.tight_monotone_entry = (c.tight_monotone_entry != 0);
+    cfg.tight_exit_speed_m_s = c.tight_exit_speed_m_s;
     return cfg;
 }
 
@@ -2806,6 +2810,10 @@ void qnc_default_pole_slalom_fsm_config(qnc_pole_slalom_fsm_config_t* out_cfg) {
     out_cfg->tight_entry_align_tol_deg = d.tight_entry_align_tol_deg;
     out_cfg->tight_exit_clear_p5_dist_m = d.tight_exit_clear_p5_dist_m;
     out_cfg->tight_exit_realign_enabled = d.tight_exit_realign_enabled ? 1 : 0;
+    out_cfg->tight_circle_a_ecc_m = d.tight_circle_a_ecc_m;
+    out_cfg->tight_circle_b_ecc_m = d.tight_circle_b_ecc_m;
+    out_cfg->tight_monotone_entry = d.tight_monotone_entry ? 1 : 0;
+    out_cfg->tight_exit_speed_m_s = d.tight_exit_speed_m_s;
 }
 
 qnc_pole_slalom_fsm_t* qnc_pole_slalom_fsm_create(const qnc_pole_slalom_fsm_config_t* cfg) {

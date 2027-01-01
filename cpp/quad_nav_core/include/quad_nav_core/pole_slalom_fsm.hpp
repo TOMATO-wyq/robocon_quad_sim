@@ -106,6 +106,11 @@ struct PoleSlalomFsmConfig {
     //    before smoothly rotating back to short_arm_yaw_odom (prevents RL_shank sweeping P5)
     double tight_exit_clear_p5_dist_m = 0.62;
     bool tight_exit_realign_enabled = true;
+    // Optional race-mode monotone Bezier entry & eccentric in-circle pass (default 0/false = exact V2):
+    double tight_circle_a_ecc_m = 0.0;         // eccentric shift inside R=150mm Circle A toward P0 weave side [0, 0.115]
+    double tight_circle_b_ecc_m = 0.0;         // eccentric shift inside R=150mm Circle B toward P5 exit side [0, 0.115]
+    bool tight_monotone_entry = false;         // merge monotone cubic Bezier approach into Circle A -> P0 tangent (zero reverse hook)
+    double tight_exit_speed_m_s = 0.0;         // fly-through exit speed past Circle B when realign disabled [0, 0.80]
 };
 
 struct PoleSlalomFsmOutput {
@@ -243,6 +248,8 @@ private:
     double entry_start_yaw_ = 0.0;
     bool tight_entry_aligning_at_a_ = false;
     double entry_a_heading_err_deg_ = 0.0;
+    bool has_monotone_entry_start_ = false;
+    std::array<double, 2> monotone_entry_start_odom_ = {0.0, 0.0};
 };
 
 }  // namespace quad_nav_core

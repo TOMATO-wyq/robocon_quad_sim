@@ -132,6 +132,10 @@ class VisionDebugProcessor:
         self._latest_R_bg_b: np.ndarray | None = None
         self._last_raw_det_kind: str = "none"
         self._last_raw_det: Any = None
+        # Global persistent L-array pole slot tracker (P0..P5 in odom_map frame; strictly zero GT!)
+        self._global_pole_slots_map: list[list[float]] | None = None
+        self._global_pole_long_yaw_map: float | None = None
+        self._global_pole_turn_sign: int = 1
 
     def close(self) -> None:
         for attr in ("_bridge_det", "_pole_det", "_rs_det", "_pit_det", "_ext_det"):
@@ -152,6 +156,9 @@ class VisionDebugProcessor:
         self._latest_cam_geoms = []
         self._last_raw_det_kind = "none"
         self._last_raw_det = None
+        self._global_pole_slots_map = None
+        self._global_pole_long_yaw_map = None
+        self._global_pole_turn_sign = 1
 
     def get_last_raw_detection(self) -> tuple[str, Any]:
         return self._last_raw_det_kind, self._last_raw_det
@@ -280,6 +287,142 @@ class VisionDebugProcessor:
     # Core update (runs on sim thread at camera cadence; strictly zero GT)
     # ------------------------------------------------------------------
 
+    def _resolve_global_pole_slots(
+        self,
+        det_poles_map: list[tuple[float, float]],
+        odom_map_pose: tuple[float, float, float],
+        *,
+        pdet: PoleSlalomDetection,
+        live_pole_slots_map: list[list[float]] | None,
+    ) -> list[int]:
+        """Assign each detected pole a globally stable L-array slot ID P0..P5 (strictly zero GT).
+
+        Priority:
+          1. Live locked PoleSlalomSkillFSM estimated_poles_odom transformed into odom_map (6x2);
+          2. Pure odom_map L-array geometry reconstruction & rolling EMA update from depth detections.
+        Returns a list of slot IDs in [0..5] (or -1 if unassociated outlier), one-to-one matched.
+        """
+        pitch = 0.90
+        if live_pole_slots_map is not None and len(live_pole_slots_map) == 6:
+            valid_live = all(
+                math.isfinite(float(p[0])) and math.isfinite(float(p[1]))
+                for p in live_pole_slots_map
+            )
+            if valid_live:
+                # Verify live poles aren't all uninitialized (0, 0)
+                span = math.hypot(
+                    float(live_pole_slots_map[3][0]) - float(live_pole_slots_map[0][0]),
+                    float(live_pole_slots_map[3][1]) - float(live_pole_slots_map[0][1]),
+                )
+                if span > 0.50:
+                    self._global_pole_slots_map = [
+                        [float(p[0]), float(p[1])] for p in live_pole_slots_map
+                    ]
+                    self._global_pole_long_yaw_map = math.atan2(
+                        float(live_pole_slots_map[3][1]) - float(live_pole_slots_map[0][1]),
+                        float(live_pole_slots_map[3][0]) - float(live_pole_slots_map[0][0]),
+                    )
+
+        # Fallback pure-odom-map L-array slot reconstruction when FSM slots are not yet available
+        if self._global_pole_slots_map is None and len(det_poles_map) >= 2:
+            rx, ry, ryaw = odom_map_pose
+            rfwd_x, rfwd_y = math.cos(ryaw), math.sin(ryaw)
+            best_pair: tuple[int, int] | None = None
+            best_score = -1e9
+            for i in range(len(det_poles_map)):
+                for j in range(len(det_poles_map)):
+                    if i == j:
+                        continue
+                    dx = det_poles_map[j][0] - det_poles_map[i][0]
+                    dy = det_poles_map[j][1] - det_poles_map[i][1]
+                    d = math.hypot(dx, dy)
+                    if not (pitch - 0.16 <= d <= pitch + 0.16):
+                        continue
+                    ux, uy = dx / d, dy / d
+                    align = ux * rfwd_x + uy * rfwd_y
+                    if align < 0.30:
+                        continue
+                    score = 2.0 * align - math.hypot(det_poles_map[i][0] - rx, det_poles_map[i][1] - ry)
+                    if score > best_score:
+                        best_score = score
+                        best_pair = (i, j)
+            if best_pair is not None:
+                ia, ib = best_pair
+                ux = det_poles_map[ib][0] - det_poles_map[ia][0]
+                uy = det_poles_map[ib][1] - det_poles_map[ia][1]
+                un = max(1e-9, math.hypot(ux, uy))
+                ux, uy = ux / un, uy / un
+                collinear = []
+                for px, py in det_poles_map:
+                    lat = abs(-uy * (px - det_poles_map[ia][0]) + ux * (py - det_poles_map[ia][1]))
+                    if lat <= 0.18:
+                        collinear.append((px, py))
+                collinear.sort(key=lambda pt: pt[0] * ux + pt[1] * uy)
+                if len(collinear) >= 2:
+                    dx_c = collinear[-1][0] - collinear[0][0]
+                    dy_c = collinear[-1][1] - collinear[0][1]
+                    nc = max(1e-9, math.hypot(dx_c, dy_c))
+                    ux, uy = dx_c / nc, dy_c / nc
+                p0x, p0y = collinear[0]
+                long_yaw = math.atan2(uy, ux)
+                turn_sign = 1
+                if pdet.corner_detected and math.isfinite(float(pdet.short_arm_yaw_bg)) and math.isfinite(float(pdet.long_arm_yaw_bg)):
+                    dyaw_l = math.atan2(
+                        math.sin(float(pdet.short_arm_yaw_bg) - float(pdet.long_arm_yaw_bg)),
+                        math.cos(float(pdet.short_arm_yaw_bg) - float(pdet.long_arm_yaw_bg)),
+                    )
+                    turn_sign = 1 if dyaw_l >= 0.0 else -1
+                short_yaw = long_yaw + turn_sign * 0.5 * math.pi
+                sx, sy = math.cos(short_yaw), math.sin(short_yaw)
+                slots = [[p0x + k * pitch * ux, p0y + k * pitch * uy] for k in range(4)]
+                p3x, p3y = slots[3]
+                slots.append([p3x + pitch * sx, p3y + pitch * sy])
+                slots.append([p3x + 2.0 * pitch * sx, p3y + 2.0 * pitch * sy])
+                self._global_pole_slots_map = slots
+                self._global_pole_long_yaw_map = long_yaw
+                self._global_pole_turn_sign = turn_sign
+
+        if self._global_pole_slots_map is None:
+            return list(range(len(det_poles_map)))
+
+        # Check upstream pole discovery if fallback tracker initialized on P1 instead of P0
+        if live_pole_slots_map is None and self._global_pole_long_yaw_map is not None:
+            ux = math.cos(self._global_pole_long_yaw_map)
+            uy = math.sin(self._global_pole_long_yaw_map)
+            p_up_x = self._global_pole_slots_map[0][0] - pitch * ux
+            p_up_y = self._global_pole_slots_map[0][1] - pitch * uy
+            for px, py in det_poles_map:
+                if math.hypot(px - p_up_x, py - p_up_y) < 0.24:
+                    short_yaw = self._global_pole_long_yaw_map + self._global_pole_turn_sign * 0.5 * math.pi
+                    sx, sy = math.cos(short_yaw), math.sin(short_yaw)
+                    new_slots = [[px + k * pitch * ux, py + k * pitch * uy] for k in range(4)]
+                    p3x, p3y = new_slots[3]
+                    new_slots.append([p3x + pitch * sx, p3y + pitch * sy])
+                    new_slots.append([p3x + 2.0 * pitch * sx, p3y + 2.0 * pitch * sy])
+                    self._global_pole_slots_map = new_slots
+                    break
+
+        # Greedy minimum-distance one-to-one assignment between detected poles and global P0..P5 slots
+        pairs: list[tuple[float, int, int]] = []
+        for di, (mx, my) in enumerate(det_poles_map):
+            for si, (sx_m, sy_m) in enumerate(self._global_pole_slots_map):
+                d = math.hypot(mx - sx_m, my - sy_m)
+                if d <= 0.34:
+                    pairs.append((d, di, si))
+        pairs.sort(key=lambda it: it[0])
+        assigned = [-1] * len(det_poles_map)
+        used_slots: set[int] = set()
+        for _, di, si in pairs:
+            if assigned[di] == -1 and si not in used_slots:
+                assigned[di] = si
+                used_slots.add(si)
+                # Gentle EMA refinement in standalone/manual mode when live FSM slots aren't provided
+                if live_pole_slots_map is None:
+                    a = 0.20
+                    self._global_pole_slots_map[si][0] = (1.0 - a) * self._global_pole_slots_map[si][0] + a * det_poles_map[di][0]
+                    self._global_pole_slots_map[si][1] = (1.0 - a) * self._global_pole_slots_map[si][1] + a * det_poles_map[di][1]
+        return assigned
+
     def process_frame(
         self,
         *,
@@ -296,6 +439,7 @@ class VisionDebugProcessor:
         bridge_track_live: BridgeTrackState | None = None,
         mission_target_locked: bool = False,
         active_obstacle_type: ObstacleType | None = None,
+        live_pole_slots_map: list[list[float]] | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
 
@@ -373,6 +517,9 @@ class VisionDebugProcessor:
         # Run detector (only if not completely empty, or run anyway to get authentic C++ reject_reason!)
         self._last_raw_det_kind = "none"
         self._last_raw_det = None
+        self._global_pole_slots_map = None
+        self._global_pole_long_yaw_map = None
+        self._global_pole_turn_sign = 1
         if det_kind == "bridge":
             bdet: BridgeDetectionResult | None = bridge_det_live
             if bdet is None and self._bridge_det is not None:
@@ -518,35 +665,61 @@ class VisionDebugProcessor:
                 "pitch_m": round(float(pdet.measured_pitch_m), 3) if math.isfinite(pdet.measured_pitch_m) else None,
             }
 
-            poles_cam = []
-            poles_map = []
+            det_entries: list[tuple[int, float, float, float, float, float, float]] = []
             for i in range(int(pdet.num_poles)):
                 px, py = float(pdet.pole_centers_bg[i, 0]), float(pdet.pole_centers_bg[i, 1])
                 pr = float(pdet.pole_radii_m[i]) if i < len(pdet.pole_radii_m) else 0.05
                 ph = float(pdet.pole_heights_m[i]) if i < len(pdet.pole_heights_m) else 0.20
                 if not (math.isfinite(px) and math.isfinite(py)):
                     continue
-                is_corner = bool(pdet.corner_detected and i == int(pdet.corner_pole_index))
-                is_locked = bool(pdet.verdict == EvidenceStatus.PASS or pdet.l_graph_valid)
+                mx, my = _bg_to_map_xy(px, py, ox_m, oy_m, oyaw_m)
+                det_entries.append((i, px, py, pr, ph, mx, my))
+
+            slot_ids = self._resolve_global_pole_slots(
+                [(e[5], e[6]) for e in det_entries],
+                odom_map_pose,
+                pdet=pdet,
+                live_pole_slots_map=live_pole_slots_map,
+            )
+
+            poles_cam = []
+            poles_map = []
+            visible_slot_labels: list[str] = []
+            for idx_e, (raw_i, px, py, pr, ph, mx, my) in enumerate(det_entries):
+                slot_id = slot_ids[idx_e] if idx_e < len(slot_ids) else -1
+                is_corner = (
+                    (slot_id == 3)
+                    if slot_id >= 0
+                    else bool(pdet.corner_detected and raw_i == int(pdet.corner_pole_index))
+                )
+                is_locked = bool(pdet.verdict == EvidenceStatus.PASS or pdet.l_graph_valid or self._global_pole_slots_map is not None)
+                lbl = (f"P{slot_id}*" if is_corner else f"P{slot_id}") if slot_id >= 0 else "P?"
+                visible_slot_labels.append(lbl)
                 poles_cam.append({
                     "x": px,
                     "y": py,
                     "z_base": ground_z_bg,
                     "r": max(0.03, min(0.12, pr)),
                     "h": max(0.10, min(0.50, ph)),
-                    "label": f"P{i}*" if is_corner else f"P{i}",
+                    "slot_id": int(slot_id),
+                    "label": lbl,
                     "locked": is_locked,
                     "is_corner": is_corner,
                 })
-                mx, my = _bg_to_map_xy(px, py, ox_m, oy_m, oyaw_m)
                 poles_map.append({
                     "x": mx,
                     "y": my,
                     "r": round(max(0.03, min(0.12, pr)), 3),
-                    "label": f"P{i}*" if is_corner else f"P{i}",
+                    "slot_id": int(slot_id),
+                    "label": lbl,
                     "locked": is_locked,
                     "is_corner": is_corner,
                 })
+            extra_metrics["visible_pole_slots"] = visible_slot_labels
+            if self._global_pole_slots_map is not None:
+                extra_metrics["global_pole_slots_map"] = [
+                    [round(float(p[0]), 3), round(float(p[1]), 3)] for p in self._global_pole_slots_map
+                ]
             if poles_cam:
                 cam_geoms.append({"type": "poles", "poles": poles_cam})
                 map_geoms.append({"type": "poles", "status": status, "poles": poles_map})

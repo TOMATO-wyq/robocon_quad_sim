@@ -78,8 +78,10 @@ from .arena_map import (
 )
 from .params import (
     DEFAULT_FULL_LOOP_YAML,
+    FULL_LOOP_PROFILES,
     SPEED_PRESETS,
     VALID_D435I_NOISE_PRESETS,
+    VALID_FULL_LOOP_PROFILES,
     VALID_SLALOM_CURVE_MODES,
     TuningParams,
     default_params,
@@ -299,6 +301,8 @@ class WorkbenchSimEngine:
         self._active_stage_index: int = -1
         self._completed_stages: int = 0
         self._stage_statuses: list[str] = []
+        self._stage_elapsed_s: list[float] = []
+        self._full_loop_elapsed_s: float = 0.0
         self._clearance_margin_m: float | None = None
         self._blind_mode_active: bool = False
 
@@ -356,6 +360,7 @@ class WorkbenchSimEngine:
             "geometry": self.arena_geometry,
             "tp_presets": [p.to_dict() for p in TP_PRESETS],
             "speed_presets": {k: v.to_dict() for k, v in SPEED_PRESETS.items()},
+            "full_loop_profiles": FULL_LOOP_PROFILES,
             "slalom_curve_modes": list(VALID_SLALOM_CURVE_MODES),
             "d435i_noise_presets": list(VALID_D435I_NOISE_PRESETS),
             "default_params": default_params().to_dict(),
@@ -419,8 +424,20 @@ class WorkbenchSimEngine:
             },
         )
 
-    def set_mode(self, mode: str, course_stages: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        return self._submit("mode", {"mode": mode, "course_stages": course_stages})
+    def set_mode(
+        self,
+        mode: str,
+        course_stages: list[dict[str, Any]] | None = None,
+        full_loop_profile: str | None = None,
+    ) -> dict[str, Any]:
+        return self._submit(
+            "mode",
+            {
+                "mode": mode,
+                "course_stages": course_stages,
+                "full_loop_profile": full_loop_profile,
+            },
+        )
 
     def update_params(
         self,
@@ -705,6 +722,10 @@ class WorkbenchSimEngine:
             prev_mode = self._mode
             if payload.get("course_stages") is not None:
                 self._update_course_stages(payload["course_stages"])
+            if payload.get("full_loop_profile") is not None:
+                self._params = self._params.update_from_dict(
+                    {"full_loop_profile": str(payload["full_loop_profile"])}
+                )
             self._mode = mode
             self._manual_cmd = VelocityCmd(0.0, 0.0, 0.0)
             self._last_bridge_track = None
@@ -1205,13 +1226,15 @@ class WorkbenchSimEngine:
                         "ramp",
                     ):
                         st_cfg["mode"] = "traverse"
-            # Pass slalom curve_mode (legacy_wide / tight_tangent) cleanly into FullLoopController.
+            # Pass full_loop_profile (safe / race_60s) cleanly into FullLoopController.
             # Strictly use YAML start_nominal prior (zero ground truth fed to controller!).
-            fl_overrides: dict[str, Any] = {
-                "pole_fsm_overrides": {"curve_mode": str(self._params.slalom_curve_mode)},
-            }
+            fl_profile = str(self._params.full_loop_profile)
+            fl_overrides: dict[str, Any] = {}
+            if fl_profile == "safe":
+                fl_overrides["pole_fsm_overrides"] = {"curve_mode": str(self._params.slalom_curve_mode)}
             self._full_loop_ctrl = mod.FullLoopController(
                 cfg,
+                profile=fl_profile,
                 mission_overrides=fl_overrides,
             )
             self._map_origin_xyz[0] = float(self._full_loop_ctrl.T_map_odom.x)
@@ -1225,6 +1248,8 @@ class WorkbenchSimEngine:
                 "running" if i == 0 else ("bypassed" if s["action"] == "bypass" else "pending")
                 for i, s in enumerate(self._course_stages)
             ]
+            self._stage_elapsed_s = [0.0 for _ in self._course_stages]
+            self._full_loop_elapsed_s = 0.0
 
     # ------------------------------------------------------------------
     # Single 50 Hz control step & fault injection
@@ -1399,6 +1424,21 @@ class WorkbenchSimEngine:
                 "FAILED": "hold",
             }
             self._stage_statuses = [status_map.get(oc.status, "pending") for oc in fl.outcomes]
+            sim_t_now = float(pkt.sim_time_s)
+            elapsed_list: list[float] = []
+            for oc in fl.outcomes:
+                if oc.end_time_s > oc.start_time_s:
+                    elapsed_list.append(round(float(oc.end_time_s - oc.start_time_s), 2))
+                elif oc.status == "ACTIVE":
+                    elapsed_list.append(round(max(0.0, sim_t_now - float(oc.start_time_s)), 2))
+                else:
+                    elapsed_list.append(0.0)
+            self._stage_elapsed_s = elapsed_list
+            if fl.done and fl.outcomes:
+                done_end = max((float(oc.end_time_s) for oc in fl.outcomes if oc.end_time_s > 0.0), default=sim_t_now)
+                self._full_loop_elapsed_s = round(done_end, 2)
+            else:
+                self._full_loop_elapsed_s = round(sim_t_now, 2)
             if not fl.done and cur_step % 3 == 0:
                 self._planned_path_map = fl.get_planned_path_map()
         elif self._mission_mgr is not None:
@@ -1539,6 +1579,23 @@ class WorkbenchSimEngine:
             "last_jump": {"pos_cm": 0.0, "dx_cm": 0.0, "dy_cm": 0.0, "yaw_deg": 0.0},
         }
 
+    def _get_live_pole_slots_map(self) -> list[list[float]] | None:
+        """Extract live locked P0..P5 global pole slot coordinates in odom_map (zero GT)."""
+        pout: dict[str, Any] | None = None
+        if self._mode == "full_course" and self._full_loop_ctrl is not None and hasattr(self._full_loop_ctrl, "get_active_pole_slalom_output"):
+            pout = self._full_loop_ctrl.get_active_pole_slalom_output()
+        elif self._mode == "skill_slalom" and self._mission_mgr is not None:
+            try:
+                pout = self._mission_mgr.get_pole_slalom_output()
+            except Exception:
+                pout = None
+        if not pout or int(pout.get("confirmed_pole_count", 0)) < 2:
+            return None
+        raw_poles = pout.get("estimated_poles_odom")
+        if not raw_poles or len(raw_poles) != 6:
+            return None
+        return [self._odom_xy_to_map(float(pt[0]), float(pt[1])) for pt in raw_poles]
+
     def _update_vision_debug_step(
         self,
         *,
@@ -1568,6 +1625,7 @@ class WorkbenchSimEngine:
             bridge_track_live=bridge_track_live,
             mission_target_locked=self._last_mission_target_locked,
             active_obstacle_type=self._last_active_obstacle_type,
+            live_pole_slots_map=self._get_live_pole_slots_map(),
         )
 
     def _refresh_vision_debug_on_pause(self) -> None:
@@ -1604,6 +1662,7 @@ class WorkbenchSimEngine:
             bridge_track_live=self._last_bridge_track,
             mission_target_locked=self._last_mission_target_locked,
             active_obstacle_type=self._last_active_obstacle_type,
+            live_pole_slots_map=self._get_live_pole_slots_map(),
         )
 
     def _record_step_telemetry(
@@ -1763,11 +1822,17 @@ class WorkbenchSimEngine:
                 "wz": round(float(self._last_cmd.wz), 3),
             }
             base["params"] = self._params.to_dict()
+            base["full_loop_profile"] = self._params.full_loop_profile
+            base["full_loop_elapsed_s"] = round(float(self._full_loop_elapsed_s), 2)
             base["faults"] = self._faults_dict()
             base["d435i_noise"] = self._d435i_noise_dict()
             base["exclusion_boxes"] = list(self._exclusion_boxes_map)
             base["course_stages"] = [
-                {**s, "status": self._stage_statuses[i] if i < len(self._stage_statuses) else "pending"}
+                {
+                    **s,
+                    "status": self._stage_statuses[i] if i < len(self._stage_statuses) else "pending",
+                    "elapsed_s": self._stage_elapsed_s[i] if i < len(self._stage_elapsed_s) else 0.0,
+                }
                 for i, s in enumerate(self._course_stages)
             ]
             base["waveforms"] = list(self._wave_hist)

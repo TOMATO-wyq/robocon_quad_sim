@@ -1006,7 +1006,14 @@ input[type="range"] {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex: 1 1 auto;
   font-size: 13px;
+}
+.course-time {
+  flex: 0 0 auto;
+  min-width: 36px;
+  text-align: right;
+  font-size: 12px;
 }
 .st-dot {
   width: 8px;
