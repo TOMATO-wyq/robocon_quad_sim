@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ROBOCON XZ2 仿真调参工作台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 13V3H13' stroke='%2338bdf8' stroke-width='4' fill='none'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -319,11 +320,11 @@
             </div>
             <div class="preset-seg mt-8" id="fullLoopProfileBtns" role="group" aria-label="全赛道预设档位">
               <button type="button" class="preset-btn active" data-loop-profile="safe">稳赛档 safe</button>
-              <button type="button" class="preset-btn" data-loop-profile="race_60s">60s 竞速 race_60s</button>
+              <button type="button" class="preset-btn" data-loop-profile="race_60s">竞速 race_60s</button>
             </div>
 
             <div class="section-head mt-12">
-              <span>全赛道 9 段编排（含平滑绕行）</span>
+              <span id="coursePlanText">全赛道 9 段编排</span>
               <span id="courseProgressText" class="muted-text tabular">0/9</span>
             </div>
             <div id="courseList" class="course-list"></div>

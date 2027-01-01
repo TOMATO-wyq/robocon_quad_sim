@@ -72,6 +72,7 @@ struct qnc_ramp_stairs_fsm_t {
 
 struct qnc_rough_pit_detector_t {
     quad_nav_core::RoughPitDetector impl;
+    quad_nav_core::RoughPitDetectionResult last{};
 };
 
 struct qnc_rough_pit_fsm_t {
@@ -3113,7 +3114,31 @@ qnc_rough_pit_detector_t* qnc_rough_pit_detector_create(const qnc_rough_pit_dete
 }
 
 void qnc_rough_pit_detector_destroy(qnc_rough_pit_detector_t* det) { delete det; }
-void qnc_rough_pit_detector_reset(qnc_rough_pit_detector_t* det) { if (det) det->impl.reset(); }
+void qnc_rough_pit_detector_reset(qnc_rough_pit_detector_t* det) {
+    if (det) {
+        det->impl.reset();
+        det->last = {};
+    }
+}
+
+int32_t qnc_rough_pit_detector_geometry(
+    const qnc_rough_pit_detector_t* det, qnc_rough_pit_geometry_t* geometry) {
+    if (!det || !geometry || geometry->struct_size != sizeof(*geometry)) {
+        return static_cast<int32_t>(quad_nav_core::Status::kInvalidArgument);
+    }
+    const auto& d = det->last;
+    geometry->entrance_front_edge_valid = d.entrance_front_edge_valid;
+    geometry->corridor_valid = d.corridor_valid;
+    geometry->corridor_dual_sided = d.corridor_dual_sided;
+    geometry->corridor_yaw_bg = d.corridor_yaw_bg;
+    geometry->corridor_width_m = d.corridor_width_m;
+    geometry->far_dropoff_valid = d.far_dropoff_valid;
+    for (int i = 0; i < 2; ++i) {
+        geometry->corridor_point_bg[i] = d.corridor_point_bg[i];
+        geometry->far_dropoff_bg[i] = d.far_dropoff_bg[i];
+    }
+    return static_cast<int32_t>(quad_nav_core::Status::kOk);
+}
 
 int32_t qnc_rough_pit_detector_detect(
     qnc_rough_pit_detector_t* det,
@@ -3144,6 +3169,7 @@ int32_t qnc_rough_pit_detector_detect(
     const std::array<double, 4> q_in{imu_quat_wxyz[0], imu_quat_wxyz[1], imu_quat_wxyz[2], imu_quat_wxyz[3]};
     quad_nav_core::RoughPitDetectionResult cpp_out{};
     const auto st = det->impl.detect(view, q_in, cpp_out, foot_support_z_bg_override);
+    if (st == quad_nav_core::Status::kOk) det->last = cpp_out;
     to_c_pit_det(cpp_out, *out_det);
     return static_cast<int32_t>(st);
 }

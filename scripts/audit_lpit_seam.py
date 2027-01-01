@@ -42,7 +42,7 @@ from quad_nav import (
 )
 from quad_nav.adapters import D435iNoiseConfig, SimSensorAdapter, make_sensor_adapter
 from quad_nav.eval import TruthLogger, is_robot_fallen
-from quad_nav.eval.mission_metrics import arena_exit_reached, arena_feet, foot_snapshot
+from quad_nav.eval.mission_metrics import arena_exit_reached, arena_feet, foot_snapshot, in_pit_corner_seam_band
 from quad_sim.runner import MuJoCoSim2SimRunner
 from quad_sim.vision import CameraConfig
 from tools.workbench.vision_debug import VisionDebugProcessor
@@ -85,13 +85,6 @@ def _is_in_pit_interior(x: float, y: float) -> bool:
         (-6.675 <= x <= -4.725 and 1.475 <= y <= 2.425)
         or (-6.675 <= x <= -5.725 and 0.475 <= y <= 1.475)
     )
-
-
-def _is_in_corner_seam_band(x: float, y: float) -> bool:
-    if not (-6.675 <= x <= -5.65 and 1.42 <= y <= 2.425):
-        return False
-    d_sep = abs((x + y + 4.25) / math.sqrt(2.0))
-    return d_sep <= 0.11
 
 
 def render_closeups(xml_path: Path, out_dir: Path, tag: str) -> dict[str, Any]:
@@ -400,7 +393,7 @@ def run_gait_probe(
                         min_foot_z_any_pit = min(min_foot_z_any_pit, fz)
                         if fz < 0.080:
                             any_low_pit = True
-                    if _is_in_corner_seam_band(fx, fy):
+                    if in_pit_corner_seam_band(fx, fy):
                         min_foot_z_corner = min(min_foot_z_corner, fz)
                         if fz < 0.085:
                             any_low_corner = True
@@ -592,7 +585,7 @@ def run_fsm_bench(
                 worst_foot = None
                 for fn, fpos in feet.items():
                     fx, fy, fz = float(fpos[0]), float(fpos[1]), float(fpos[2])
-                    if _is_in_corner_seam_band(fx, fy):
+                    if in_pit_corner_seam_band(fx, fy):
                         min_foot_z_corner = min(min_foot_z_corner, fz)
                         if fz < 0.085 and (worst_foot is None or fz < worst_foot[3]):
                             worst_foot = (fn, fx, fy, fz)
@@ -804,7 +797,7 @@ def record_vision_debug_video(
             foot_z_hist.append((pkt.sim_time_s, min_fz_now))
             worst_corner = None
             for fn, fpos in feet.items():
-                if _is_in_corner_seam_band(float(fpos[0]), float(fpos[1])):
+                if in_pit_corner_seam_band(float(fpos[0]), float(fpos[1])):
                     min_foot_z_corner = min(min_foot_z_corner, float(fpos[2]))
                     if float(fpos[2]) < 0.085 and (worst_corner is None or float(fpos[2]) < worst_corner[3]):
                         worst_corner = (fn, float(fpos[0]), float(fpos[1]), float(fpos[2]))

@@ -66,6 +66,7 @@ from quad_nav import (
 )
 from quad_nav.adapters import SimSensorAdapter
 from quad_nav.eval import TruthLogger, is_robot_fallen
+from quad_nav.eval.mission_metrics import foot_snapshot
 from quad_nav.reloc import odom_state_to_pose2d, quat_wxyz_to_yaw, wrap_angle
 from quad_sim.runner import MuJoCoSim2SimRunner
 from quad_sim.vision import CameraConfig
@@ -496,6 +497,7 @@ def _run_full_loop_with_midrun_drift(
         inject_stage = ""
         inject_t = 0.0
         post_done_ticks = 0
+        done_seen = False
         post_done_target_ticks = int(round(post_done_hold_s / 0.02))
         post_done_max_cmd = 0.0
         post_done_fell = False
@@ -532,6 +534,9 @@ def _run_full_loop_with_midrun_drift(
             if ctrl.done:
                 if ctrl.failed:
                     break
+                if not done_seen:
+                    done_seen = True
+                    continue  # Count 500 subsequent ticks, excluding the DONE edge.
                 post_done_ticks += 1
                 post_done_max_cmd = max(post_done_max_cmd, abs(cmd.vx), abs(cmd.vy), abs(cmd.wz))
                 gx, gy, gzz = float(rec.pos_world_m[0]), float(rec.pos_world_m[1]), float(rec.pos_world_m[2])
@@ -546,6 +551,11 @@ def _run_full_loop_with_midrun_drift(
         rec_end = truth.record_from_runner(runner)
         gx, gy, gyaw = float(rec_end.pos_world_m[0]), float(rec_end.pos_world_m[1]), float(rec_end.rpy_rad[2])
 
+        if done_seen:
+            post_done_in_goal &= all(
+                gz[0] <= foot["xy"][0] <= gz[2] and gz[1] <= foot["xy"][1] <= gz[3]
+                for foot in foot_snapshot(runner).values()
+            )
         reloc_events = [e for e in ctrl.events if "RELOC_ACCEPT" in e["msg"]]
         return {
             "completed": bool(ctrl.done and not ctrl.failed and not fell),
@@ -645,7 +655,15 @@ def main() -> int:
         all_ok = (
             all(r["fixed_reloc_applied"] and (not r["fell"]) and r["traverse_pass"] and r["post_yaw_err_deg"] < 2.2 and r["post_lon_err_cm"] < 5.5 for r in rows)
             and all(n["passed"] for n in neg)
-            and (full_loop_res is None or (full_loop_res["completed"] and full_loop_res["post_done_max_cmd"] == 0.0 and full_loop_res["post_done_in_goal"]))
+            and (full_loop_res is None or (
+                full_loop_res["completed"] and full_loop_res["post_done_max_cmd"] == 0.0
+                and full_loop_res["post_done_in_goal"] and full_loop_res["post_done_hold_s"] == 10.0
+                and [s["status"] for s in full_loop_res["stages"]] == [
+                    "PASSED", "BYPASSED", "BYPASSED", "PASSED", "BYPASSED",
+                    "PASSED", "PASSED", "PASSED", "PASSED",
+                ]
+                and full_loop_res["stages"][7]["id"] == "seg8_rough_pit"
+            ))
         )
         return 0 if all_ok else 1
     finally:

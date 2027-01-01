@@ -819,6 +819,20 @@ class _QncRoughPitDetectorConfig(ctypes.Structure):
     ]
 
 
+class _QncRoughPitGeometry(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("entrance_front_edge_valid", ctypes.c_int32),
+        ("corridor_valid", ctypes.c_int32),
+        ("corridor_dual_sided", ctypes.c_int32),
+        ("corridor_point_bg", ctypes.c_double * 2),
+        ("corridor_yaw_bg", ctypes.c_double),
+        ("corridor_width_m", ctypes.c_double),
+        ("far_dropoff_valid", ctypes.c_int32),
+        ("far_dropoff_bg", ctypes.c_double * 2),
+    ]
+
+
 class _QncRoughPitDetection(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -1653,6 +1667,9 @@ def get_core_lib() -> ctypes.CDLL:
         ctypes.c_double, ctypes.POINTER(_QncRoughPitDetection),
     ]
     lib.qnc_rough_pit_detector_detect.restype = ctypes.c_int32
+    if hasattr(lib, "qnc_rough_pit_detector_geometry"):
+        lib.qnc_rough_pit_detector_geometry.argtypes = [ctypes.c_void_p, ctypes.POINTER(_QncRoughPitGeometry)]
+        lib.qnc_rough_pit_detector_geometry.restype = ctypes.c_int32
 
     lib.qnc_default_rough_pit_fsm_config.argtypes = [ctypes.POINTER(_QncRoughPitFsmConfig)]
     lib.qnc_default_rough_pit_fsm_config.restype = None

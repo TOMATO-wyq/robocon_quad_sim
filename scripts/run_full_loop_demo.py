@@ -5,7 +5,7 @@ ROBOCON 2027 全场地 9 段临时闭环串联运行器与多视角高清录像�
 严格遵循阶段 7 拍板红线：
 1. 全程无 TP、无 AprilTag、无帧间 VO、无外墙定位依赖；
 2. 控制器严格零真值隔离（仅消费 SensorPacket + 50 Hz C++ LegOdomState）；
-3. 单关闯关（下台阶 / L 绕桩 / 独木桥 / 20° 上斜坡）内彻底关闭通用避障，由 C++17 专用技能 FSM 全权控制；
+3. 单关闯关（下台阶 / L 绕桩 / 独木桥 / 砖木 L 坑 / 20° 上斜坡）内彻底关闭通用避障，由 C++17 专用技能 FSM 全权控制；
 4. 跨关转场与可配置 Bypass 仅绕行 YAML 中声明的先验静态禁入盒；
 5. 绕行段严格标注 BYPASSED 并记录原因（gait_capability_gap），绝不混入实际越障通关数。
 """
@@ -67,7 +67,7 @@ from quad_nav import (
 )
 from quad_nav.adapters import D435iNoiseConfig, SimSensorAdapter, make_sensor_adapter
 from quad_nav.eval import TruthLogger, is_robot_fallen
-from quad_nav.eval.mission_metrics import PoleContactReplay, foot_check, foot_snapshot
+from quad_nav.eval.mission_metrics import PoleContactReplay, arena_feet, foot_snapshot, in_pit_corner_seam_band
 from quad_sim.runner import MuJoCoSim2SimRunner
 from quad_sim.vision import CameraConfig
 
@@ -503,6 +503,7 @@ class FullLoopController:
         self.mission_overrides: dict[str, Any] = merged_mission_overrides
 
         self.stage_idx = 0
+        self.skill_state = ""
         self.subphase = "INIT"
         self.subphase_start_s = 0.0
         self.stage_start_s = 0.0
@@ -604,6 +605,7 @@ class FullLoopController:
         if self._active_mgr is not None:
             self._active_mgr.close()
             self._active_mgr = None
+        self.skill_state = ""
         self._bridge_det.reset()
         self._rs_det.reset()
         self._ext_det.reset()
@@ -645,7 +647,7 @@ class FullLoopController:
             oc.configured_mode = mode
 
         if mode == "traverse":
-            if st["obstacle_type"] == "stairs":
+            if st["obstacle_type"] in ("stairs", "rough_pit"):
                 self._scan_base_yaw = math.radians(float(st["prior_entrance"][2])) if "prior_entrance" in st else self.map_body.yaw
                 self.subphase = "PRE_SCAN_RELOC"
             elif st["obstacle_type"] == "l_piles_slalom":
@@ -697,6 +699,7 @@ class FullLoopController:
             obstacle_type=otype,
             nominal_length_m=float(st.get("nominal_length_m", 1.0)),
             nominal_width_m=float(st.get("nominal_width_m", 0.8)),
+            arm2_length_m=float(st.get("arm2_length_m", 0.0)),
             l_turn_deg=float(st.get("l_turn_deg", 90.0)),
             expect_descending=bool(st.get("expect_descending", False)),
             capability_enabled=True,
@@ -1014,7 +1017,7 @@ class FullLoopController:
                     else None
                 )
                 # Gently face nominal obstacle direction (keep straight on elevated stairs deck; +-14 deg sweep elsewhere)
-                target_yaw = self._scan_base_yaw if otype == "stairs" else self._sweep_yaw_target(self._scan_base_yaw, elapsed)
+                target_yaw = self._scan_base_yaw if otype in ("stairs", "rough_pit") else self._sweep_yaw_target(self._scan_base_yaw, elapsed)
                 if abs(wrap(target_yaw - self.map_body.yaw)) > 0.12 and not self._stage_reloc_applied:
                     _, cmd = self._turn_cmd(target_yaw, tol_rad=0.06, ost=ost)
                     return cmd
@@ -1030,6 +1033,20 @@ class FullLoopController:
                             res = self.reloc.observe_bridge(
                                 bdet, ost, expected_prior=prior_m, source_name="narrow_bridge_pre_scan"
                             )
+                    elif otype == "rough_pit":
+                        pit = self._pit_det.detect(pkt.depth_frame, pkt.imu)
+                        # Only a visible curb and two corridor sides constrain all three DOFs.
+                        if (pit.verdict == EvidenceStatus.PASS and not pit.is_duplicate_frame
+                                and pit.entrance_front_edge_valid and pit.corridor_dual_sided
+                                and prior_m is not None):
+                            oc.detected = True
+                            res = self.reloc.observe_locked_feature(
+                                sim_time_s=pit.sim_time_s,
+                                feature_odom=op.compose(Pose2D(*pit.entrance_bg[:2], pit.axis_yaw_bg)),
+                                prior_map=prior_m, odom_state=ost,
+                                dof_mode=RelocDofMode.FULL_3DOF, landmark_id=20 + self.stage_idx,
+                                source_name="rough_pit_pre_scan", det_confidence=pit.confidence,
+                            )
                     elif otype in ("stairs", "ramp"):
                         rdet = self._rs_det.detect(pkt.depth_frame, pkt.imu)
                         if rdet.verdict == EvidenceStatus.PASS:
@@ -1041,6 +1058,10 @@ class FullLoopController:
                         self._stage_reloc_applied = True
 
                 max_wait = 1.4 if otype == "stairs" else (1.8 if self._rolling_reloc else 2.6)
+                if otype == "rough_pit":
+                    # Already facing the pit on bridge exit. Let the skill align locally
+                    # even if the camera clips the near curb and cannot correct the map.
+                    max_wait = 0.60
                 if self._stage_reloc_applied or elapsed >= max_wait:
                     skip_approach = False
                     if self._rolling_reloc and "staging_pose" in st:
@@ -1120,10 +1141,13 @@ class FullLoopController:
             if self.subphase == "TRAVERSE_SKILL":
                 assert self._active_mgr is not None
                 mout = self._active_mgr.step(pkt, ost)
+                self.skill_state = mout.active_skill_state.name
                 if mout.active_target_locked:
                     oc.detected = True
                     # Fallback multi-frame observable-DOF relocalization during stopped/low-speed skill lock
-                    if not self._stage_reloc_applied and new_depth and "prior_entrance" in st:
+                    # A pit lock reports the EXIT heading. Never treat this as a fresh
+                    # entrance measurement or vote again from a frozen pit anchor.
+                    if otype != "rough_pit" and not self._stage_reloc_applied and new_depth and "prior_entrance" in st:
                         pe = st["prior_entrance"]
                         feat_o = Pose2D(
                             float(mout.active_anchor_odom[0]),
@@ -1480,36 +1504,87 @@ def _transcode_h264(raw_path: Path, out_path: Path) -> Path:
 class MultiViewVideoRecorder:
     """
     1280x720 HD 4-panel recorder:
-      Top-Left  (640x360): God's-eye Overhead 3D Arena Camera
+      Top-Left  (640x360): 2D course, map estimate and live path
       Bot-Left  (640x360): Third-Person Follow 3D Camera
-      Top-Right (640x360): D435i First-Person Depth View (TURBO)
+      Top-Right (640x360): D435i + VisionDebugProcessor
       Bot-Right (640x360): Real-Time Telemetry HUD + 9-Segment Board
     """
 
     def __init__(self, out_path: Path, runner: MuJoCoSim2SimRunner, fps: float = 12.5) -> None:
-        self.out_path = out_path
-        self.raw_path = out_path.with_name(out_path.stem + "_raw.mp4")
-        self.out_path.parent.mkdir(parents=True, exist_ok=True)
-        self.fps = fps
-        self.top_renderer = mujoco.Renderer(runner.model, height=360, width=640)
-        self.follow_renderer = mujoco.Renderer(runner.model, height=360, width=640)
-        self.writer = cv2.VideoWriter(
-            str(self.raw_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (1280, 720)
-        )
-        if not self.writer.isOpened():
-            raise RuntimeError(f"Failed to open video writer: {self.raw_path}")
-        self.last_depth = np.full((330, 640, 3), (20, 22, 28), dtype=np.uint8)
-        self.frames = 0
+        import imageio.v2 as imageio
+        from tools.workbench.vision_debug import VisionDebugProcessor
 
-    def update_depth(self, pkt: SensorPacket) -> None:
-        if pkt.depth_frame is None:
-            return
+        self.out_path = out_path
+        self.out_path.parent.mkdir(parents=True, exist_ok=True)
+        self.follow_renderer = mujoco.Renderer(runner.model, height=360, width=640)
+        self.writer = imageio.get_writer(
+            str(out_path), fps=fps, codec="libx264", pixelformat="yuv420p",
+            output_params=["-crf", "18", "-preset", "veryfast", "-threads", "1", "-movflags", "+faststart"],
+        )
+        self.vision = VisionDebugProcessor()
+        self.last_depth = np.full((330, 640, 3), (20, 22, 28), dtype=np.uint8)
+        self.trail: list[tuple[int, int]] = []
+
+    def update_depth(self, pkt: SensorPacket, ost: LegOdomState, ctrl: FullLoopController) -> None:
         f = pkt.depth_frame
+        if f is None:
+            return
+        oc = ctrl.outcomes[min(ctrl.stage_idx, len(ctrl.outcomes) - 1)]
+        pose = ctrl.map_body
+        self.vision.process_frame(
+            depth_frame=f, imu=pkt.imu, odom=ost, odom_map_pose=(pose.x, pose.y, pose.yaw),
+            mode="full_course", preset_id="", fsm_state_name=ctrl.skill_state or ctrl.subphase,
+            active_obstacle_type=ObstacleType.from_name(oc.obstacle_type),
+            mission_target_locked=oc.detected, drop_active=False, nan_active=False,
+        )
         span = max(1e-6, f.max_depth_m - f.min_depth_m)
         norm_u8 = np.clip(np.nan_to_num((f.depth_m - f.min_depth_m) / span, nan=1.0) * 255.0, 0, 255).astype(np.uint8)
-        d_bgr = cv2.applyColorMap(255 - norm_u8, cv2.COLORMAP_TURBO)
-        d_bgr[~f.valid_mask] = (28, 20, 26)
-        self.last_depth = cv2.resize(d_bgr, (640, 330), interpolation=cv2.INTER_AREA)
+        rgb = cv2.cvtColor(cv2.applyColorMap(255 - norm_u8, cv2.COLORMAP_TURBO), cv2.COLOR_BGR2RGB)
+        rgb[~f.valid_mask] = (42, 22, 58)
+        overlay = self.vision.render_overlay(rgb, is_depth=True)
+        self.last_depth = cv2.resize(cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR), (640, 330))
+
+    @staticmethod
+    def _stage_label(ctrl: FullLoopController, oc: SegmentOutcome) -> str:
+        if oc.obstacle_type == "high_wall" and oc.configured_mode == "traverse":
+            speed = float(ctrl.stages[oc.index - 1].get("attempt_speed_m_s", 0.80))
+            return f"{oc.index}. High Wall ({speed:.2f} m/s sprint)"
+        return oc.label
+
+    def _course_map(self, ctrl: FullLoopController, t: float) -> np.ndarray:
+        def px(x: float, y: float) -> tuple[int, int]:
+            return round(320 + x * 43), round(180 - y * 43)
+
+        img = np.full((360, 640, 3), (30, 25, 20), dtype=np.uint8)
+        for x in range(-7, 8):
+            cv2.line(img, px(x, 3), px(x, -3), (49, 44, 38))
+        for y in range(-3, 4):
+            cv2.line(img, px(-7, y), px(7, y), (49, 44, 38))
+        for box in ctrl.get_exclusion_boxes_map():
+            x1, y1, x2, y2 = box["rect"]
+            cv2.rectangle(img, px(x1, y1), px(x2, y2), (88, 73, 53), -1)
+        for st in ctrl.stages:
+            for x, y in st.get("prior_poles", []):
+                cv2.circle(img, px(x, y), 4, (176, 150, 93), -1, cv2.LINE_AA)
+        x1, y1, x2, y2 = ctrl.cfg["goal_zone"]
+        cv2.rectangle(img, px(x1, y1), px(x2, y2), (110, 210, 85), 2)
+        for x, y in self.vision.get_state_dict()["map_obs_pts"]:
+            cv2.circle(img, px(x, y), 1, (48, 136, 255), -1)
+        pose = ctrl.map_body
+        self.trail.append(px(pose.x, pose.y))
+        cv2.polylines(img, [np.int32(self.trail)], False, (110, 228, 112), 2, cv2.LINE_AA)
+        plan = [px(x, y) for x, y in ctrl.get_planned_path_map()]
+        if plan:
+            cv2.polylines(img, [np.int32(plan)], False, (245, 210, 65), 2, cv2.LINE_AA)
+        tip = px(*pose.to_parent(0.46, 0.0))
+        cv2.arrowedLine(img, self.trail[-1], tip, (235, 246, 252), 3, cv2.LINE_AA, tipLength=0.45)
+        cv2.putText(img, f"ROBOCON 2027    /    {ctrl.profile}    /    {t:6.2f} s",
+                    (18, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.57, (235, 240, 248), 1, cv2.LINE_AA)
+        for x, label, color in [(18, "Map estimate", (110, 228, 112)), (200, "Active path", (245, 210, 65)),
+                                (390, "Depth returns", (48, 136, 255))]:
+            cv2.line(img, (x, 334), (x + 24, 334), color, 3)
+            cv2.putText(img, label, (x + 32, 339), cv2.FONT_HERSHEY_SIMPLEX, 0.46, color, 1, cv2.LINE_AA)
+        return img
 
     def write_frame(
         self,
@@ -1526,29 +1601,15 @@ class MultiViewVideoRecorder:
         spd_actual: float = 0.0,
         cur_clearance_m: float | None = None,
     ) -> None:
-        # 1. Overhead camera (full 14m x 6m arena)
-        cam_top = mujoco.MjvCamera()
-        cam_top.type = mujoco.mjtCamera.mjCAMERA_FREE
-        cam_top.lookat[:] = [-0.2, 0.0, 0.1]
-        cam_top.distance = 13.8
-        cam_top.elevation = -89.0
-        cam_top.azimuth = 90.0
-        self.top_renderer.update_scene(runner.data, camera=cam_top)
-        top_bgr = cv2.cvtColor(self.top_renderer.render(), cv2.COLOR_RGB2BGR)
-        cv2.rectangle(top_bgr, (0, 0), (640, 26), (18, 20, 26), -1)
-        cv2.putText(
-            top_bgr,
-            f"OVERHEAD ARENA (Robocon2027.xml)   t={sim_time_s:6.2f}s",
-            (10, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (235, 240, 248), 1, cv2.LINE_AA,
-        )
+        top_bgr = self._course_map(ctrl, sim_time_s)
 
         # 2. Third-person follow camera
         cam_fol = mujoco.MjvCamera()
         cam_fol.type = mujoco.mjtCamera.mjCAMERA_FREE
         cam_fol.lookat[:] = [float(actual_xyz[0]), float(actual_xyz[1]), float(actual_xyz[2]) + 0.05]
-        cam_fol.distance = 2.65
-        cam_fol.elevation = -30.0
-        cam_fol.azimuth = math.degrees(float(actual_rpy[2])) + 180.0 - 25.0
+        cam_fol.distance = 2.25
+        cam_fol.elevation = -42.0
+        cam_fol.azimuth = math.degrees(float(actual_rpy[2])) - 35.0
         self.follow_renderer.update_scene(runner.data, camera=cam_fol)
         fol_bgr = cv2.cvtColor(self.follow_renderer.render(), cv2.COLOR_RGB2BGR)
         cv2.rectangle(fol_bgr, (0, 0), (640, 26), (18, 20, 26), -1)
@@ -1562,7 +1623,7 @@ class MultiViewVideoRecorder:
         tr = np.full((360, 640, 3), (18, 20, 26), dtype=np.uint8)
         cv2.putText(
             tr,
-            "D435i FIRST-PERSON DEPTH (424x240, 25Hz, Whitelist)",
+            "D435i   /   VISION DEBUG    +    LIVE DEPTH",
             (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (140, 235, 255), 1, cv2.LINE_AA,
         )
         tr[30:360, 0:640] = self.last_depth
@@ -1572,17 +1633,21 @@ class MultiViewVideoRecorder:
         idx = min(ctrl.stage_idx, len(ctrl.outcomes) - 1)
         cur_oc = ctrl.outcomes[idx]
         header_col = (80, 240, 120) if (ctrl.done and not ctrl.failed) else ((80, 90, 255) if ctrl.failed else (80, 215, 255))
-        title = "FULL LOOP COMPLETE" if (ctrl.done and not ctrl.failed) else (f"FAILED: {ctrl.fail_reason}" if ctrl.failed else f"[{cur_oc.index}/9] {cur_oc.label}")
+        title = "FULL LOOP COMPLETE" if (ctrl.done and not ctrl.failed) else (f"FAILED: {ctrl.fail_reason}" if ctrl.failed else f"[{cur_oc.index}/9] {self._stage_label(ctrl, cur_oc).split('. ', 1)[-1]}")
+        if ctrl.done and not ctrl.failed:
+            passed = sum(oc.status == "PASSED" for oc in ctrl.outcomes)
+            bypassed = sum(oc.status == "BYPASSED" for oc in ctrl.outcomes)
+            title = f"DONE   {passed} passed   {bypassed} bypassed   HOLD {sim_time_s - cur_oc.end_time_s:.2f}s"
         cv2.putText(br, title[:52], (14, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.58, header_col, 2, cv2.LINE_AA)
         clr_str = f"{cur_clearance_m:.2f}m" if (cur_clearance_m is not None and cur_clearance_m < 9.0) else "N/A"
         cv2.putText(
             br,
-            f"State: {ctrl.subphase:16s} | Cmd:({cmd.vx:+.2f},{cmd.vy:+.2f},{cmd.wz:+.2f}) v={spd_actual:.2f}",
+            f"State: {ctrl.skill_state or ctrl.subphase:16s} | Cmd:({cmd.vx:+.2f},{cmd.vy:+.2f},{cmd.wz:+.2f}) v={spd_actual:.2f}",
             (14, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (230, 236, 244), 1, cv2.LINE_AA,
         )
         cv2.putText(
             br,
-            f"Raw LegOdom: {raw_err_m*100:5.1f} cm / {raw_yaw_deg:4.1f} deg | ObsClr: {clr_str}",
+            f"Raw LegOdom: {raw_err_m*100:5.1f} cm / {raw_yaw_deg:4.1f} deg | Bypass gap: {clr_str}",
             (14, 78), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (140, 175, 255), 1, cv2.LINE_AA,
         )
         cv2.putText(
@@ -1606,24 +1671,21 @@ class MultiViewVideoRecorder:
             dt_s = (oc.end_time_s - oc.start_time_s) if oc.end_time_s > oc.start_time_s else (
                 max(0.0, sim_time_s - oc.start_time_s) if oc.status == "ACTIVE" else 0.0
             )
-            tag = f"{oc.status:8s}"
-            lbl = oc.label[:38]
-            line = f"{lbl:38s} {tag} {dt_s:5.1f}s"
-            cv2.putText(br, line[:58], (14, y), cv2.FONT_HERSHEY_SIMPLEX, 0.41, col, 1, cv2.LINE_AA)
+            for x, text in [(14, self._stage_label(ctrl, oc)), (413, oc.status), (545, f"{dt_s:5.2f}s")]:
+                cv2.putText(br, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.46, col, 1, cv2.LINE_AA)
 
         canvas = np.zeros((720, 1280, 3), dtype=np.uint8)
         canvas[0:360, 0:640] = top_bgr
         canvas[360:720, 0:640] = fol_bgr
         canvas[0:360, 640:1280] = tr
         canvas[360:720, 640:1280] = br
-        self.writer.write(canvas)
-        self.frames += 1
+        self.writer.append_data(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
 
     def close(self) -> Path:
-        self.writer.release()
-        self.top_renderer.close()
+        self.writer.close()
+        self.vision.close()
         self.follow_renderer.close()
-        return _transcode_h264(self.raw_path, self.out_path)
+        return self.out_path
 
 
 def run_episode(
@@ -1703,6 +1765,12 @@ def run_episode(
         seg_abn_contacts = [0 for _ in cfg["stages"]]
         seg_abn_geoms: list[dict[str, int]] = [{} for _ in cfg["stages"]]
         high_wall_base_contacts = 0
+        foot_ids = [gi for gi in range(runner.model.ngeom)
+                    if runner.model.geom(gi).name.endswith("foot_link_collision")]
+        pit_exit_feet = None
+        pit_flat_delay_s = None
+        corner_low_ticks = max_corner_low_ticks = 0
+        corner_min_z = math.inf
         static_boxes: dict[str, list[float]] = cfg.get("static_exclusion_boxes", {})
         tick_stage_idx: list[int] = []
         tick_in_bypass: list[bool] = []
@@ -1719,8 +1787,6 @@ def run_episode(
             pkt = adapter.step(VelocityCmd() if tick < 20 else cmd)
             replay.record(runner)
             ost = odom.update(ProprioPacket.from_sensor_packet(pkt))
-            if recorder is not None:
-                recorder.update_depth(pkt)
 
             if tick >= 20:
                 cmd = ctrl.step(pkt, ost)
@@ -1775,6 +1841,26 @@ def run_episode(
             # Record slalom tick window
             if cfg["stages"][cur_idx]["obstacle_type"] == "l_piles_slalom" and ctrl.subphase == "TRAVERSE_SKILL" and slalom_start_tick is None:
                 slalom_start_tick = tick
+            if cfg["stages"][prev_stage_idx]["obstacle_type"] == "rough_pit":
+                # Same 50 Hz seam-trap criterion as audit_lpit_seam.py.
+                z = min((fz for fx, fy, fz in runner.data.geom_xpos[foot_ids]
+                         if in_pit_corner_seam_band(fx, fy)), default=math.inf)
+                corner_min_z = min(corner_min_z, z)
+                corner_low_ticks = corner_low_ticks + 1 if z < 0.085 else 0
+                max_corner_low_ticks = max(max_corner_low_ticks, corner_low_ticks)
+                if ctrl.stage_idx != prev_stage_idx:
+                    pit_exit_feet = arena_feet(runner, "rough_pit")
+            # Audit real landing during the handover, before the ramp skill takes
+            # over. A swing foot may still be unloaded on the exact switch tick.
+            if (pit_exit_feet is not None and pit_flat_delay_s is None
+                    and cfg["stages"][cur_idx]["obstacle_type"] == "ramp"
+                    and ctrl.subphase in ("PRE_SCAN_RELOC", "STAGE_APPROACH")):
+                landing = pit_exit_feet["feet"] if prev_stage_idx != cur_idx else foot_snapshot(runner)
+                if len(landing) == 4 and all(
+                    any(c["geom"] in ("ground", "arena") and c["force_n"] > 0 for c in foot["support"])
+                    for foot in landing.values()
+                ):
+                    pit_flat_delay_s = round(float(pkt.sim_time_s - ctrl.outcomes[cur_idx].start_time_s), 3)
             if ctrl.stage_idx != prev_stage_idx:
                 finished_oc = ctrl.outcomes[prev_stage_idx]
                 finished_oc.end_raw_odom_err_m = round(r_err, 4)
@@ -1793,11 +1879,13 @@ def run_episode(
                         ctrl.outcomes[ctrl.stage_idx].entry_err_deg = round(math.degrees(abs(wrap(actual_yaw - math.radians(float(ep[2]))))), 2)
                 prev_stage_idx = ctrl.stage_idx
 
-            if recorder is not None and (tick % 4 == 0 or ctrl.done or fell):
+            if recorder is not None:
+                recorder.update_depth(pkt, ost, ctrl)
+            if recorder is not None and ((tick + 1) % 4 == 0 or ctrl.done or fell):
                 recorder.write_frame(
                     runner, rec.pos_world_m, rec.rpy_rad, cmd, ctrl,
                     r_err, c_err, ry_err, cy_err, pkt.sim_time_s,
-                    spd_actual=spd_actual, cur_clearance_m=cur_clr,
+                    spd_actual=spd_actual, cur_clearance_m=cur_clr if in_byp else None,
                 )
 
             if fell:
@@ -1809,11 +1897,13 @@ def run_episode(
         finish_sim_time_s = float(pkt.sim_time_s)
         goal_hold_ok = False
         goal_hold_max_speed = 0.0
+        goal_hold_max_cmd = 0.0
+        held_ticks = 0
         if hold_goal_s > 0.0 and ctrl.done and not ctrl.failed and not fell:
             goal_hold_ok = True
             hold_ticks = int(round(hold_goal_s / runner.control_dt))
             gz = cfg["goal_zone"]
-            for _ in range(hold_ticks):
+            for held_ticks in range(1, hold_ticks + 1):
                 pkt_h = adapter.step(VelocityCmd(0.0, 0.0, 0.0))
                 replay.record(runner)
                 ost_h = odom.update(ProprioPacket.from_sensor_packet(pkt_h))
@@ -1822,7 +1912,21 @@ def run_episode(
                 fell |= bool(is_robot_fallen(rec.pos_world_m, rec.rpy_rad))
                 spd_h = float(np.linalg.norm(rec.lin_vel_world_m_s[:2]))
                 goal_hold_max_speed = max(goal_hold_max_speed, spd_h)
-                if abs(cmd_h.vx) > 1e-6 or abs(cmd_h.vy) > 1e-6 or abs(cmd_h.wz) > 1e-6:
+                if recorder is not None:
+                    recorder.update_depth(pkt_h, ost_h, ctrl)
+                    if held_ticks % 4 == 0 or held_ticks == hold_ticks:
+                        raw = T_raw_nom.compose(odom_pose2d(ost_h))
+                        corr = ctrl.map_body
+                        x, y = rec.pos_world_m[:2]
+                        yaw = rec.rpy_rad[2]
+                        recorder.write_frame(
+                            runner, rec.pos_world_m, rec.rpy_rad, cmd_h, ctrl,
+                            math.hypot(raw.x - x, raw.y - y), math.hypot(corr.x - x, corr.y - y),
+                            math.degrees(abs(wrap(raw.yaw - yaw))), math.degrees(abs(wrap(corr.yaw - yaw))),
+                            pkt_h.sim_time_s, spd_actual=spd_h,
+                        )
+                goal_hold_max_cmd = max(goal_hold_max_cmd, abs(cmd_h.vx), abs(cmd_h.vy), abs(cmd_h.wz))
+                if goal_hold_max_cmd > 1e-6:
                     goal_hold_ok = False
                 if fell or float(rec.pos_world_m[2]) <= 0.55:
                     goal_hold_ok = False
@@ -1865,6 +1969,10 @@ def run_episode(
         bypass_200hz_contacts = 0
         bypass_200hz_geoms: dict[str, int] = {}
         high_wall_base_200hz_contacts = 0
+        # Entrance and exit curbs are load-bearing. Audit side walls separately.
+        pit_side_gids = {gi for gi, nm in obstacle_gids.items()
+                         if nm in ("pit_wall_left", "pit_wall_top", "pit_wall_inner", "pit_wall_right_bot")}
+        pit_side_contacts = 0
         for t_i, ctrl_arr in enumerate(replay._controls):
             rep_byp.ctrl[:] = ctrl_arr
             chk = (t_i < len(tick_in_bypass) and tick_in_bypass[t_i])
@@ -1877,6 +1985,9 @@ def run_episode(
                         or (c.geom2 in robot_base_gids and c.geom1 in high_wall_gids)
                     ):
                         high_wall_base_200hz_contacts += 1
+                    if ((c.geom1 in robot_all_gids and c.geom2 in pit_side_gids)
+                            or (c.geom2 in robot_all_gids and c.geom1 in pit_side_gids)):
+                        pit_side_contacts += 1
                     if chk:
                         if c.geom1 in robot_all_gids and c.geom2 in obstacle_gids:
                             bypass_200hz_contacts += 1
@@ -1895,6 +2006,13 @@ def run_episode(
             gz[0] <= fv["xy"][0] <= gz[2] and gz[1] <= fv["xy"][1] <= gz[3]
             for fv in final_feet.values()
         ) and float(rec.pos_world_m[2]) > 0.55
+
+        goal_supported_feet = sum(
+            any(c["geom"] == "platform_09" and c["force_n"] > 0.0 for c in foot["support"])
+            for foot in final_feet.values()
+        )
+        if hold_goal_s > 0.0:
+            goal_hold_ok &= goal_supported_feet == 4
 
         # Slalom contact & passage scoring
         slalom_score = None
@@ -1943,7 +2061,14 @@ def run_episode(
             "loop_completed": loop_completed,
             "fell": fell,
             "in_goal_zone": in_goal_zone,
-            "goal_hold_s": round(float(hold_goal_s), 2),
+            "pit_exit_feet": pit_exit_feet,
+            "pit_flat_delay_s": pit_flat_delay_s,
+            "pit_trapped": max_corner_low_ticks >= 4,
+            "pit_corner_min_z_m": float(corner_min_z) if math.isfinite(corner_min_z) else None,
+            "pit_side_200hz_contacts": pit_side_contacts,
+            "goal_hold_s": round(held_ticks * runner.control_dt, 2),
+            "goal_hold_max_cmd": goal_hold_max_cmd,
+            "goal_supported_feet": goal_supported_feet,
             "goal_hold_ok": bool(goal_hold_ok),
             "goal_hold_max_speed_m_s": round(float(goal_hold_max_speed), 4),
             "final_pos_world": np.round(rec.pos_world_m, 4).tolist(),
@@ -1976,7 +2101,7 @@ def run_episode(
         }
         return result
     finally:
-        if recorder is not None and recorder.writer.isOpened():
+        if recorder is not None and not recorder.writer.closed:
             recorder.close()
         ctrl.close()
         odom.close()
@@ -2140,7 +2265,7 @@ def main() -> int:
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--profile", choices=list(VALID_FULL_LOOP_PROFILES), default="safe")
     parser.add_argument("--d435i-noise", choices=["ideal", "d435i_nominal", "d435i_harsh"], default="ideal")
-    parser.add_argument("--hold-goal-s", type=float, default=0.0, help="Extra zero-vel standstill verification seconds after DONE")
+    parser.add_argument("--hold-goal-s", type=float, default=10.0, help="Extra zero-vel standstill verification seconds after DONE")
     parser.add_argument("--seed", type=int, default=202729)
     parser.add_argument("--start", type=int, default=-1, help="-1 for nominal run; >=0 for perturbed trials")
     parser.add_argument("--count", type=int, default=1)
@@ -2194,6 +2319,8 @@ def main() -> int:
         seg_summary = " ".join(f"{s['index']}:{s['status'][0]}" for s in res["segments"])
         print(
             f"trial={trial:2d} completed={res['loop_completed']} fell={res['fell']} goal={res['in_goal_zone']} "
+            f"passed={res['traversed_passed_count']} bypassed={res['bypassed_count']} "
+            f"pit_trapped={res['pit_trapped']} hold_ok={res['goal_hold_ok']} max_cmd={res['goal_hold_max_cmd']} "
             f"slalom_clean={res['slalom_clean']} byp200Hz={res['bypass_200hz_contacts']} "
             f"bypLen={res['total_bypass_path_m']:.2f}m minClr={res['min_bypass_clearance_m']:.2f}m "
             f"t={res['sim_time_s']:.1f}s "

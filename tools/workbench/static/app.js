@@ -1174,7 +1174,9 @@
 
     // 3. Group 3: FSM Status
     const fsm = st.fsm_state || "MANUAL";
-    $("fsmBadge").textContent = FSM_LABELS[fsm] || fsm;
+    const pitActive = mode === "full_course" && st.course_stages?.[st.active_stage_index]?.obstacle_type === "rough_pit";
+    const phase = fsm === "PRE_SCAN_RELOC" ? "扫描" : fsm;
+    $("fsmBadge").textContent = pitActive ? `RoughPit · ${phase}` : (FSM_LABELS[fsm] || fsm);
     const fsmBtn = $("btnFsmStatus");
     const fsmDot = $("fsmDot");
     fsmBtn.classList.remove("state-cross", "state-warn", "state-danger");
@@ -1272,10 +1274,11 @@
     const host = $("courseList");
     const doneCount = stages.filter((s) => s.status === "completed").length;
     const bypassCount = stages.filter((s) => s.status === "bypassed").length;
-    $("courseProgressText").textContent = bypassCount > 0 ? `过 ${doneCount} · 绕 ${bypassCount} / ${stages.length}` : `${doneCount}/${stages.length}`;
+    const planned = stages.filter((s) => s.action === "traverse").length;
+    $("coursePlanText").textContent = `全赛道 · ${planned} 越障 + ${stages.length - planned} 绕行`;
+    $("courseProgressText").textContent = `已过 ${doneCount} · 已绕 ${bypassCount}`;
     if ($("fullLoopProfileTag")) {
-      const targetStr = loopProfile === "race_60s" ? " / 60s" : "";
-      $("fullLoopProfileTag").textContent = `${loopProfile} · ${Number(totalElapsedS || 0).toFixed(1)}s${targetStr}`;
+      $("fullLoopProfileTag").textContent = `${loopProfile} · ${Number(totalElapsedS || 0).toFixed(1)}s`;
     }
     if ($("fullLoopProfileBtns")) {
       for (const b of $("fullLoopProfileBtns").querySelectorAll("[data-loop-profile]")) {
@@ -1295,6 +1298,7 @@
         const lbl = document.createElement("span");
         lbl.className = "ellipsis";
         lbl.textContent = `${s.index + 1}. ${s.label}`;
+        lbl.title = lbl.textContent;
         left.appendChild(dot);
         left.appendChild(lbl);
 
@@ -1305,6 +1309,7 @@
 
         const btn = document.createElement("button");
         btn.type = "button";
+        btn.disabled = !(s.has_bypass_corridor && s.capability_enabled);
         btn.className = `course-toggle ${s.action}`;
         btn.textContent = s.action === "traverse" ? "通过 traverse" : "绕行 bypass";
         btn.addEventListener("click", async () => {
@@ -1336,6 +1341,7 @@
           tEl.textContent = dt > 0.01 ? `${dt.toFixed(1)}s` : "—";
         }
         const btn = row.querySelector(".course-toggle");
+        btn.disabled = !(s.has_bypass_corridor && s.capability_enabled);
         btn.className = `course-toggle ${s.action}`;
         btn.textContent = s.action === "traverse" ? "通过 traverse" : "绕行 bypass";
       }
@@ -1918,7 +1924,7 @@
             const res = await postJson("/api/params", { params: { full_loop_profile: lp } });
             if (res.params) syncTuningSliders(res.params);
             renderCourseList(liveState.course_stages || [], lp, liveState.full_loop_elapsed_s || 0);
-            showToast(`全赛道档位已切换为：${lp === "race_60s" ? "60s 竞速档 (race_60s)" : "稳赛档 (safe)"}`);
+            showToast(`全赛道档位已切换为：${lp === "race_60s" ? "竞速档 (race_60s)" : "稳赛档 (safe)"}`);
           } catch (e) {
             showToast(`切换全赛道档位失败：${e.message}`);
           }
@@ -2475,7 +2481,11 @@
         ctx.strokeStyle = "rgba(244, 63, 94, 0.72)";
         ctx.lineWidth = 1.4;
         ctx.font = "10px ui-monospace, monospace";
+        // Traversed stages use the skill path. Reserve red boxes for keep-outs.
+        const traversed = new Set((liveState.course_stages || [])
+          .filter((stage) => stage.action === "traverse").map((stage) => stage.obstacle_type));
         for (const eb of exBoxes) {
+          if (traversed.has(eb.name.startsWith("rough_pit_") ? "rough_pit" : eb.name)) continue;
           const r = eb.rect;
           if (!r || r.length !== 4) continue;
           const x1 = toX(r[0]), y1 = toY(r[3]);
@@ -2574,6 +2584,13 @@
               ctx.arc(toX(ci.x), toY(ci.y), Math.max(6, toS(ci.r)), 0, Math.PI * 2);
               ctx.stroke();
             }
+          } else if (["pit_entrance", "pit_center", "pit_far_wall"].includes(mg.type)) {
+            ctx.strokeStyle = {pit_entrance: "#38E8FF", pit_center: "#84F54C", pit_far_wall: "#FFC62A"}[mg.type];
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(toX(mg.points[0][0]), toY(mg.points[0][1]));
+            ctx.lineTo(toX(mg.points[1][0]), toY(mg.points[1][1]));
+            ctx.stroke();
           } else if (mg.type === "front_axis") {
             const col = mg.locked ? "#38E8FF" : "#FACC15";
             ctx.strokeStyle = col;

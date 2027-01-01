@@ -434,6 +434,7 @@ def test_stage6_rough_pit_entry_alignment_and_arm2_centering() -> None:
     2. 从大侧偏 + 大偏航随机起点闭环通过真实 Robocon2027 L 坑，0 跌倒、4 足越过出口墙、出口居中误差 <= 12 cm。
     """
     from quad_nav.eval.mission_metrics import arena_exit_reached, arena_feet
+    from tools.workbench.vision_debug import VisionDebugProcessor
 
     cam_cfg = CameraConfig.from_yaml(CAMERA_YAML)
     runner = MuJoCoSim2SimRunner(
@@ -441,6 +442,8 @@ def test_stage6_rough_pit_entry_alignment_and_arm2_centering() -> None:
     )
     adapter = SimSensorAdapter(runner, include_rgb_for_vis=False)
     pit_det = CppRoughPitDetector()
+    debug = VisionDebugProcessor()
+    observed_geometry = set()
     odom = CppLegOdomEstimator()
     mgr = CppMissionManager(
         [
@@ -478,6 +481,15 @@ def test_stage6_rough_pit_entry_alignment_and_arm2_centering() -> None:
         for k in range(1250):
             pkt = adapter.step(VelocityCmd(0.0, 0.0, 0.0) if k < 20 else cmd)
             ost = odom.update(ProprioPacket.from_sensor_packet(pkt))
+            if pkt.depth_frame is not None and k % 6 < 2:
+                state = debug.process_frame(
+                    depth_frame=pkt.depth_frame, imu=pkt.imu, odom=ost,
+                    odom_map_pose=(0.0, 0.0, 0.0), mode="full_course", preset_id="stairs_top_down",
+                    fsm_state_name="TRAVERSE_SKILL", drop_active=False, nan_active=False,
+                    active_obstacle_type=ObstacleType.ROUGH_PIT,
+                )
+                assert state["detector_name"] == "CppRoughPitDetector"
+                observed_geometry.update(g["type"] for g in state["map_geoms"])
             pos_w = runner.data.qpos[:3]
             q_w = runner.data.qpos[3:7]
             # Roll/pitch tilt check
@@ -497,6 +509,7 @@ def test_stage6_rough_pit_entry_alignment_and_arm2_centering() -> None:
 
         pos_end = runner.data.qpos[:3].copy()
         feet = arena_feet(runner, "rough_pit")
+        assert {"pit_entrance", "pit_center", "pit_far_wall"} <= observed_geometry
         assert not fell, "L 坑越障不允许跌倒"
         assert completed, f"L 坑闭环未完成: pos_end={pos_end}"
         assert arena_exit_reached("rough_pit", pos_end), f"未到达出口区: pos_end={pos_end}"
@@ -506,5 +519,6 @@ def test_stage6_rough_pit_entry_alignment_and_arm2_centering() -> None:
         mgr.close()
         odom.close()
         pit_det.close()
+        debug.close()
         adapter.close()
         runner.close()

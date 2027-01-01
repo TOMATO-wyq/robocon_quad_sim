@@ -731,20 +731,14 @@ class WorkbenchSimEngine:
             self._last_bridge_track = None
             self._last_active_obstacle_type = None
             self._last_mission_target_locked = False
-            # Entering 9-segment full_course from elsewhere auto-places robot on platform_08
-            # (start_nominal = [-5.04, -2.00, 0.666, 0°]) so clicking "全赛道" immediately runs
-            # the real smooth 9-segment loop (down stairs -> bypass tire_array -> ... -> ramp up).
+            # A new lap starts at the declared platform, independent of GT pose.
             if mode == "full_course" and prev_mode != "full_course":
-                gx = float(self._runner.data.qpos[0]) if self._runner is not None else 0.0
-                gy = float(self._runner.data.qpos[1]) if self._runner is not None else 0.0
-                gz = float(self._runner.data.qpos[2]) if self._runner is not None else 0.0
-                if math.hypot(gx - (-5.04), gy - (-2.00)) > 0.60 or gz < 0.50:
-                    self._current_preset_id = "stairs_top_down"
-                    self._spawn_pos = (-5.04, -2.00, 0.666)
-                    self._spawn_yaw = 0.0
-                    self._reset_at_current_spawn()
-                    self._render_all_views(force_all=True)
-                    return {"ok": True, "mode": self._mode, "course_stages": self._course_stages}
+                self._current_preset_id = "stairs_top_down"
+                self._spawn_pos = (-5.04, -2.00, 0.666)
+                self._spawn_yaw = 0.0
+                self._reset_at_current_spawn()
+                self._render_all_views(force_all=True)
+                return {"ok": True, "mode": self._mode, "course_stages": self._course_stages}
             self._rebuild_active_controller()
             self._refresh_vision_debug_on_pause()
             self._render_all_views(force_all=True)
@@ -808,7 +802,9 @@ class WorkbenchSimEngine:
         for st in self._course_stages:
             upd = by_idx.get(st["index"])
             if upd is not None and upd.get("action") in ("traverse", "bypass"):
-                st["action"] = str(upd["action"])
+                if ((upd["action"] == "bypass" and st["has_bypass_corridor"])
+                        or (upd["action"] == "traverse" and st["capability_enabled"])):
+                    st["action"] = str(upd["action"])
 
     def _apply_fault(self, payload: dict[str, Any]) -> dict[str, Any]:
         assert self._runner is not None
@@ -1128,9 +1124,7 @@ class WorkbenchSimEngine:
         self._action_gate_name = "PASSABLE_WALK"
         self._active_stage_index = -1
         self._completed_stages = 0
-        self._stage_statuses = [
-            "bypassed" if s["action"] == "bypass" else "pending" for s in self._course_stages
-        ]
+        self._stage_statuses = ["pending"] * len(self._course_stages)
 
         if self._mode == "manual":
             self._fsm_state_name = "MANUAL"
@@ -1223,6 +1217,7 @@ class WorkbenchSimEngine:
                         "l_piles_slalom",
                         "high_wall",
                         "narrow_bridge",
+                        "rough_pit",
                         "ramp",
                     ):
                         st_cfg["mode"] = "traverse"
@@ -1245,8 +1240,7 @@ class WorkbenchSimEngine:
             self._mission_state_name = "RUNNING_FULL_LOOP"
             self._active_stage_index = 0
             self._stage_statuses = [
-                "running" if i == 0 else ("bypassed" if s["action"] == "bypass" else "pending")
-                for i, s in enumerate(self._course_stages)
+                "running" if i == 0 else "pending" for i in range(len(self._course_stages))
             ]
             self._stage_elapsed_s = [0.0 for _ in self._course_stages]
             self._full_loop_elapsed_s = 0.0
@@ -1373,7 +1367,10 @@ class WorkbenchSimEngine:
                     self._planned_path_map = []
         elif self._mode == "full_course" and self._full_loop_ctrl is not None:
             fl = self._full_loop_ctrl
-            if fl.done and not fl.failed:
+            if cur_step <= 20:
+                # Match the CLI starting platform settle after spawn.
+                self._last_cmd = VelocityCmd()
+            elif fl.done and not fl.failed:
                 # Defensive terminal latch: keep zero velocity & DONE forever on platform_09
                 self._last_cmd = VelocityCmd(0.0, 0.0, 0.0)
                 fl.step(pkt, ost, depth_override=depth_override, force_drop_vision=drop_active)
@@ -1408,6 +1405,9 @@ class WorkbenchSimEngine:
                     self._last_active_obstacle_type = ObstacleType.from_name(str(st_cur["obstacle_type"]))
                 except Exception:
                     self._last_active_obstacle_type = None
+                if (self._last_active_obstacle_type == ObstacleType.ROUGH_PIT
+                        and fl.subphase == "TRAVERSE_SKILL" and fl.skill_state):
+                    self._fsm_state_name = fl.skill_state
                 self._last_mission_target_locked = bool(fl.outcomes[fl.stage_idx].detected)
                 self._action_gate_name = (
                     "BYPASS_SMOOTH_CURVE" if fl.subphase == "BYPASS_ROUTE"
@@ -2073,6 +2073,8 @@ class WorkbenchSimEngine:
             str(out_p),
             fps=15,
             codec="libx264",
+            pixelformat="yuv420p",
+            output_params=["-threads", "1"],
             quality=7,
             macro_block_size=16,
             ffmpeg_log_level="error",
@@ -2088,8 +2090,8 @@ class WorkbenchSimEngine:
     def _write_recording_frame(self) -> None:
         if self._rec_writer is None:
             return
-        # Compose 960x576 (480x270 x 2x2 + 36px top HUD)
-        pw, ph = 480, 270
+        # Compose 1280x720 with a 36px top HUD.
+        pw, ph = 640, 342
         hud_h = 36
         canvas = np.full((hud_h + 2 * ph, 2 * pw, 3), (15, 23, 42), dtype=np.uint8)
 

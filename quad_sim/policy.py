@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -329,7 +330,12 @@ class HIMLocoPolicy:
         self.action_scale = self.meta.action_scale.astype(np.float32).copy()
 
         prov = list(providers) if providers is not None else ["CPUExecutionProvider"]
-        self.session = ort.InferenceSession(self.meta.onnx_path, providers=prov)
+        # ORT's default worker affinity can expand beyond the launcher's taskset.
+        # Honor the simulator's explicit budgets, keeping ORT defaults when unset.
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = int(os.environ.get("ORT_INTRA_OP_NUM_THREADS", "0"))
+        options.inter_op_num_threads = int(os.environ.get("ORT_INTER_OP_NUM_THREADS", "0"))
+        self.session = ort.InferenceSession(self.meta.onnx_path, sess_options=options, providers=prov)
         self.history = FrameMajorHistoryBuffer(
             self.meta.him_history_size,
             self.meta.him_frame_size,

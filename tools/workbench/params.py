@@ -18,11 +18,11 @@ VALID_FULL_LOOP_PROFILES = ("safe", "race_60s")
 FULL_LOOP_PROFILES: dict[str, dict[str, str]] = {
     "safe": {
         "label": "稳赛档 safe",
-        "description": "V2 基线稳赛配置（零退化默认，宽弧绕桩 + 段间停稳重定位）",
+        "description": "六障三绕稳赛配置（宽弧绕桩 + 段间停稳重定位）",
     },
     "race_60s": {
-        "label": "60s 竞速档 race_60s",
-        "description": "全圈 <=60s 竞速优化（单调切线入桩 + 合并绕行 + 飞跃对准过桥 + 动态滚动重定位）",
+        "label": "竞速档 race_60s",
+        "description": "六障三绕竞速优化（单调切线入桩 + 合并绕行 + 飞跃对准过桥 + 动态滚动重定位）",
     },
 }
 
@@ -205,7 +205,7 @@ def default_params() -> TuningParams:
 
 
 def load_default_course_stages(course_yaml: Path = DEFAULT_FULL_LOOP_YAML) -> list[dict[str, Any]]:
-    """读取 9 段全场地平滑闭环配置（含绕行轮胎阵/限高框/梅花桩/砖木坑 + 高墙 0.80 m/s 实翻）。"""
+    """读取 9 段全场地平滑闭环配置（含绕行轮胎阵/限高框/梅花桩 + 砖木坑双臂穿越 + 高墙冲刺实翻）。"""
     path = course_yaml if course_yaml.is_file() else DEFAULT_COURSE_YAML
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     labels_cn = {
@@ -214,9 +214,9 @@ def load_default_course_stages(course_yaml: Path = DEFAULT_FULL_LOOP_YAML) -> li
         "seg3_limit_frame": "限高框架 (北侧平滑绕行)",
         "seg4_l_piles_slalom": "L 形 6 桩绕桩 (A→C→B)",
         "seg5_stepping_stones": "梅花桩 (南侧平滑绕行)",
-        "seg6_high_wall": "高墙 (0.80 m/s 冲刺实翻)",
+        "seg6_high_wall": "高墙 (冲刺实翻)",
         "seg7_narrow_bridge": "独木桥 (东→西)",
-        "seg8_rough_pit": "L 形砖木坑 (东南平滑绕行)",
+        "seg8_rough_pit": "L 形砖木坑 西→南",
         "seg9_ramp_up": "20° 上斜坡登台 (platform_09)",
     }
     fallback_labels = {
