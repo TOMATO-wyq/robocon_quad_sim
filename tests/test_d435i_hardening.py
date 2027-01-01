@@ -641,3 +641,27 @@ def test_stage7_relay_rejects_short_arm_drop_late_takeoff_and_oscillators() -> N
     # 4) Positive control: +-12 mm static jitter + (+40, -30) mm prior bias locks cleanly at tick 29
     lk_ok, wr_ok, mv_ok = run_probe("static", jitter=0.012, bias=True, full_l=True)
     assert lk_ok == 29 and wr_ok == 29 and mv_ok is not None, f"Static jitter+bias control failed: lock={lk_ok} write={wr_ok} motion={mv_ok}"
+
+    # 5) Codex 659b55b phase-invariant & jittered regressions:
+    #    - Phase-shifted triangle waves (+10/+20/+30 ms onset straddling turnarounds) -> 0 lock, 0 write, 0 motion
+    for d_s in (0.33, 0.34, 0.35, 0.41, 0.42, 0.43, 0.49, 0.51):
+        for v_r in (0.50, 0.80):
+            lk, wr, mv = run_probe("pulse", v=v_r, delay_s=d_s)
+            assert lk is None and wr is None and mv is None, f"Phase-shifted tri d={d_s} v={v_r} leaked lock={lk} write={wr} motion={mv}"
+
+    #    - Late quiet-baseline onset (0.54, 0.55 s) -> 0 lock, 0 write, 0 motion
+    for d_s in (0.54, 0.55):
+        for v_r in (0.25, -0.25, 0.50):
+            lk, wr, mv = run_probe("steady", v=v_r, delay_s=d_s)
+            assert lk is None and wr is None and mv is None, f"Late quiet onset d={d_s} v={v_r} leaked lock={lk} write={wr} motion={mv}"
+
+    #    - Phase-shifted & 6 mm jittered cosines (T=0.16, 0.20, 0.32 s) -> 0 motion (and 0 lock/write for clean & T=0.32 j6)
+    for T_s in (0.16, 0.20):
+        for v_r in (0.35, 0.80):
+            lk, wr, mv = run_probe("cosine", v=v_r, delay_s=0.41, period_s=T_s)
+            assert lk is None and wr is None and mv is None, f"Phase-shifted cos T={T_s} v={v_r} leaked lock={lk} write={wr} motion={mv}"
+    for v_r in (0.25, 0.35):
+        lk, wr, mv = run_probe("cosine", v=v_r, delay_s=0.40, period_s=0.32, jitter=0.006)
+        assert lk is None and wr is None and mv is None, f"Jittered 6mm cos T=0.32 v={v_r} leaked lock={lk} write={wr} motion={mv}"
+    lk_j, wr_j, mv_j = run_probe("cosine", v=0.35, delay_s=0.41, period_s=0.16, jitter=0.006)
+    assert mv_j is None, f"Jittered 6mm cos T=0.16 v=0.35 leaked motion={mv_j} (lock={lk_j} write={wr_j})"
