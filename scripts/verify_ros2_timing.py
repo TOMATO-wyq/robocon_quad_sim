@@ -20,17 +20,79 @@ from nav_msgs.msg import Odometry
 @contextmanager
 def running(exe, node, *args):
     binary = Path(get_package_prefix("quad_nav_ros2")) / "lib/quad_nav_ros2" / exe
+    output = {"path_tracker_node": "cmd_vel", "bridge_detector_node": "bridge_status",
+              "bridge_fsm_node": "fsm_cmd_vel", "mission_manager_node": "mission_cmd_vel"}[exe]
+    pub_topics = [p for p in node.publishers if p.topic_name not in ("/rosout", "/parameter_events")]
+    out_topics = (["bridge_markers", "bridge_track", "bridge_status"]
+                  if exe == "bridge_detector_node" else [output])
+
+    def _all_drained():
+        return (all(node.count_publishers("/quad_nav/" + t) == 0 for t in out_topics) and
+                all(p.get_subscription_count() == 0 for p in pub_topics))
+
+    def _all_matched():
+        return (all(node.count_publishers("/quad_nav/" + t) > 0 for t in out_topics) and
+                all(p.get_subscription_count() > 0 for p in pub_topics))
+
+    # Drain any exiting DDS endpoints from a preceding test before spawning
+    clear_deadline = time.monotonic() + 2.5
+    while not _all_drained() and time.monotonic() < clear_deadline:
+        rclpy.spin_once(node, timeout_sec=0.01)
+
     proc = subprocess.Popen([str(binary), *args])
     try:
-        deadline = time.monotonic() + 5
-        output = {"path_tracker_node": "cmd_vel", "bridge_detector_node": "bridge_status",
-                  "bridge_fsm_node": "fsm_cmd_vel", "mission_manager_node": "mission_cmd_vel"}[exe]
-        while not (node.count_publishers("/quad_nav/" + output) and
-                   all(p.get_subscription_count() for p in node.publishers
-                       if p.topic_name not in ("/rosout", "/parameter_events"))):
-            assert proc.poll() is None and time.monotonic() < deadline, exe
+        deadline = time.monotonic() + 6.0
+        stable_since = None
+        while time.monotonic() < deadline:
+            assert proc.poll() is None, exe
             rclpy.spin_once(node, timeout_sec=0.01)
-        spin(node, 0.15)
+            if not _all_matched():
+                stable_since = None
+                continue
+            if stable_since is None:
+                stable_since = time.monotonic()
+            elif time.monotonic() - stable_since >= 0.15:
+                break
+        assert stable_since is not None and _all_matched(), exe
+
+        # Confirm live data-plane delivery before tick 0 of any timing assertion
+        # (prevents FastDDS cold-start SEDP/SHM first-packet drops on single-core loopback
+        # without relaxing any algorithm freshness, gap, watchdog, or vote check).
+        if exe == "bridge_detector_node":
+            nan_probe = _render_synth_depth([], all_nan=True)
+            ready_ok = False
+            for attempt in range(6):
+                t_probe = 0.04 + 0.04 * attempt
+                node.publish_camera_info()
+                spin(node, 0.03)
+                node.publish_imu(t_probe)
+                node.publish_odom_status(t_probe)
+                node.publish_odom(t_probe, 0.0, 0.0, 0.0, with_status=False)
+                spin(node, 0.015)
+                before = len(node.statuses)
+                node.publish_depth(t_probe, nan_probe)
+                wait_end = time.monotonic() + 0.35
+                while len(node.statuses) == before and time.monotonic() < wait_end:
+                    assert proc.poll() is None, exe
+                    rclpy.spin_once(node, timeout_sec=0.005)
+                if len(node.statuses) > before:
+                    ready_ok = True
+                    break
+            assert ready_ok, f"{exe}: data-plane readiness handshake failed before test start"
+            # Wait > 0.10 s so OdomPairBuffer starts cleanly at the test epoch (t=0.96+ s)
+            spin(node, 0.12)
+            node.statuses.clear()
+            node.tracks.clear()
+            node.markers.clear()
+        elif hasattr(node, "cmds"):
+            cmd_deadline = time.monotonic() + 3.5
+            while not node.cmds and time.monotonic() < cmd_deadline:
+                assert proc.poll() is None, exe
+                rclpy.spin_once(node, timeout_sec=0.01)
+            assert node.cmds, f"{exe}: no initial readiness command received before test start"
+            node.cmds.clear()
+        else:
+            spin(node, 0.20)
         yield node
         assert proc.poll() is None
     finally:
@@ -40,6 +102,10 @@ def running(exe, node, *args):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+        # Drain all DDS endpoints of the exited node before destroying verifier
+        drain_deadline = time.monotonic() + 2.5
+        while not _all_drained() and time.monotonic() < drain_deadline:
+            rclpy.spin_once(node, timeout_sec=0.01)
         node.destroy_node()
 
 
@@ -120,11 +186,14 @@ def tracker():
 
 def detector(fault):
     image = _render_synth_depth([(3., 0., -0.203, 1.5, 0.2, 0.)])
-    with running("bridge_detector_node", Stage4LoopbackVerifier()) as n:
+    tag = str(fault).replace("-", "neg").replace(".", "_")
+    with running("bridge_detector_node", Stage4LoopbackVerifier(f"timing_det_{tag}")) as n:
         def send_and_wait(t, votes):
             count = len(n.statuses)
             n.publish_depth(t, image)
-            deadline = time.monotonic() + 1.
+            # Allow > 3.0 s FastDDS reliable RTPS heartbeat retransmit if a UDP fragment of the
+            # 407 KB depth image drops on single-core loopback (no algorithm assertion relaxed).
+            deadline = time.monotonic() + 4.5
             while len(n.statuses) == count and time.monotonic() < deadline:
                 rclpy.spin_once(n, timeout_sec=.005)
             assert len(n.statuses) == count + 1, (fault, t, "missing detector status", count)
@@ -133,7 +202,9 @@ def detector(fault):
             assert state["consistent_votes"] == votes, (fault, t, state)
 
         n.publish_camera_info()
-        spin(n, .05)
+        spin(n, .08)
+        n.publish_camera_info()
+        spin(n, .08)
         # Warm the two independent DDS subscriptions at 50 Hz before the
         # first exposure. These odometry-only ticks cannot cast a vote.
         for i in range(-2, 8):

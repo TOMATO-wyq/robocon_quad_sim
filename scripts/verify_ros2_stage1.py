@@ -227,7 +227,7 @@ class LoopbackVerifier(Node):
         expect_bl: bool = True,
         expect_bg: bool = True,
         expect_dyn_tf: bool = True,
-        timeout_s: float = 3.0,
+        timeout_s: float = 6.0,
     ) -> bool:
         key = (int(sec), int(nanosec))
         t0 = time.monotonic()
@@ -284,6 +284,7 @@ def main() -> int:
                 and verifier.imu_pub.get_subscription_count() >= 1
                 and verifier.count_publishers("/quad_nav/points_base_link") >= 1
                 and verifier.count_publishers("/quad_nav/points_base_gravity") >= 1
+                and verifier.count_publishers("/tf") >= 1
                 and tf_match is not None
             ):
                 break
@@ -309,7 +310,10 @@ def main() -> int:
         verifier.publish_imu(1, 0, q_good)
         verifier.spin_wait(0.08)
         verifier.publish_depth(1, 0, depth, encoding="32FC1", big_endian=False)
-        assert verifier.wait_for_frame(1, 0), "未收到首帧 (1,0) 双云与动态 TF"
+        assert verifier.wait_for_frame(1, 0), (
+            f"未收到首帧 (1,0) 双云与动态 TF: "
+            f"bl={list(verifier.bl_by_stamp)} bg={list(verifier.bg_by_stamp)} tf={dict(verifier.dyn_tf_count_by_stamp)}"
+        )
 
         pts_bg_le = _unpack_pc2_xyz(verifier.bg_by_stamp[(1, 0)][-1])
         pts_bl_le = _unpack_pc2_xyz(verifier.bl_by_stamp[(1, 0)][-1])

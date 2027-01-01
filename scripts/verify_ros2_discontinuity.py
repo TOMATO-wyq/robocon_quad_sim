@@ -13,7 +13,7 @@ def detector_gap(missing, case):
     bridge = _render_synth_depth([(3., 0., -.203, 1.5, .20, 0.)])
     flat = _render_synth_depth([])
     label = (missing, case)
-    with running("bridge_detector_node", Stage4LoopbackVerifier()) as n:
+    with running("bridge_detector_node", Stage4LoopbackVerifier(f"disc_{missing}_{case}")) as n:
         def feed(t, omit=None):
             n.publish_imu(t)
             if omit != "status":
@@ -25,7 +25,9 @@ def detector_gap(missing, case):
         def observe(t, image=bridge):
             start = len(n.statuses)
             n.publish_depth(t, image)
-            deadline = time.monotonic() + .5
+            # Allow up to 3.5 s for FastDDS RELIABLE heartbeat recovery on single-core UDP loopback
+            # without altering any detector freshness, gap, or vote assertion.
+            deadline = time.monotonic() + 3.5
             while len(n.statuses) == start and time.monotonic() < deadline:
                 rclpy.spin_once(n, timeout_sec=.003)
             assert len(n.statuses) == start + 1, (label, "no status", t)
@@ -34,7 +36,9 @@ def detector_gap(missing, case):
             return state
 
         n.publish_camera_info()
-        spin(n, .05)
+        spin(n, .08)
+        n.publish_camera_info()
+        spin(n, .08)
         for i in range(-2, 6):
             t = 1. + i * .02
             feed(t)

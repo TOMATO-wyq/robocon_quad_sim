@@ -177,6 +177,7 @@ private:
         bool base_frozen = false;
         XY base_xy = XY::Zero();
         double base_r_rms = 0.0;
+        double base_lp_rms = 0.0;
         int osc_streak = 0;
         std::deque<std::pair<double,XY>> pts;
         std::deque<std::pair<double,XY>> osc_pts;

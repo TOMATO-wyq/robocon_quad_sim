@@ -374,8 +374,11 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                 out_dr_half = std::abs(median_dbl(r_late) - median_dbl(r_early));
             };
 
-            // Freeze immutable initial static baseline (median + radial RMS over first 7 frames)
-            // so subsequent excursions or window scrolling never contaminate baseline noise scale.
+            // Freeze immutable initial static baseline (median, raw radial RMS, and 3-tap binomial
+            // low-pass [0.25, 0.50, 0.25] RMS over first 7 frames). High-frequency +-12 mm jitter
+            // (2.3 rad/fr) is attenuated 6x in amplitude (36x in power) by [0.25, 0.50, 0.25]
+            // (12 mm -> 2.0 mm, RMS 1.4 mm), exposing genuine ramps & oscillations without ever
+            // allowing initial motion to blow up the baseline threshold.
             if (!tr.base_frozen && tr.pts.size() >= 7) {
                 std::vector<double> b_xs, b_ys;
                 b_xs.reserve(7);
@@ -385,20 +388,28 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                     b_ys.push_back(tr.pts[k].second.y());
                 }
                 tr.base_xy = XY(median_dbl(b_xs), median_dbl(b_ys));
+                double b_r[7];
                 double b_sq = 0.0;
                 for (std::size_t k = 0; k < 7; ++k) {
-                    const double dr_b = (tr.pts[k].second - tr.base_xy).dot(u_rad);
-                    b_sq += dr_b * dr_b;
+                    b_r[k] = (tr.pts[k].second - tr.base_xy).dot(u_rad);
+                    b_sq += b_r[k] * b_r[k];
                 }
                 tr.base_r_rms = std::sqrt(b_sq / 7.0);
+                double lp_sq = 0.0;
+                for (std::size_t k = 0; k < 5; ++k) {
+                    const double lp_k = 0.25 * b_r[k] + 0.50 * b_r[k + 1] + 0.25 * b_r[k + 2];
+                    lp_sq += lp_k * lp_k;
+                }
+                tr.base_lp_rms = std::sqrt(lp_sq / 5.0);
                 tr.base_frozen = true;
             }
 
             // Layer 1 (non-poisoning pre-commit deferral via immutable initial baseline):
-            // Defers map publication without poisoning static tracks when a low-noise pole exhibits
-            // sudden 1-2 step onset (including 0.54-0.55 s late takeoff at 2.5-5 mm) or a recent
-            // 6-frame tail energy surge above its own baseline RMS (holding deferral through
-            // turnaround troughs of oscillating targets until Layer 2 confirms periodicity).
+            // 1) Raw quiet-baseline 1-step change-point catches 0.54-0.55 s late onset (2.5-5 mm);
+            // 2) Zero-phase 3-tap binomial low-pass [0.25, 0.50, 0.25] baseline departure catches
+            //    0.48 s +-0.25 m/s late ramps AND 0.405/0.435 s T=160 ms oscillations even under
+            //    6-12 mm high-frequency jitter (which attenuates to 1-2 mm in low-pass), while
+            //    staying completely silent on +-12 mm static jitter, f1 rigid jitter, and D435i noise.
             if (n_pts >= 4) {
                 double sp_4 = 0.0, vr_4 = 0.0, r2_4 = 0.0, rms_4 = 0.0, dr_end_4 = 0.0, dr_half_4 = 0.0;
                 eval_radial_window(n_pts - 4, n_pts, sp_4, vr_4, r2_4, rms_4, dr_end_4, dr_half_4);
@@ -418,9 +429,11 @@ void Manager::observe_poles(double stamp, const Pose& at) {
             if (n_pts >= 6) {
                 double r_base = 0.0;
                 double base_rms = 0.0;
+                double base_lp_rms = 0.0;
                 if (tr.base_frozen) {
                     r_base = (tr.base_xy - at.xy).dot(u_rad);
                     base_rms = tr.base_r_rms;
+                    base_lp_rms = tr.base_lp_rms;
                 } else {
                     const std::size_t base_n = std::min(n_pts - 2, std::size_t{7});
                     std::vector<double> r_base_v(rs.begin(), rs.begin() + static_cast<std::ptrdiff_t>(base_n));
@@ -431,7 +444,20 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                         b_sq += dv * dv;
                     }
                     base_rms = std::sqrt(b_sq / static_cast<double>(base_n));
+                    double lp_sq = 0.0;
+                    const std::size_t lp_n = (base_n >= 3) ? (base_n - 2) : 0;
+                    for (std::size_t k = 0; k < lp_n; ++k) {
+                        const double lp_k = 0.25 * (rs[k] - r_base) + 0.50 * (rs[k + 1] - r_base) + 0.25 * (rs[k + 2] - r_base);
+                        lp_sq += lp_k * lp_k;
+                    }
+                    base_lp_rms = (lp_n > 0) ? std::sqrt(lp_sq / static_cast<double>(lp_n)) : base_rms;
                 }
+
+                // Cap effective baseline noise so initial ongoing motion (e.g. d=45 ms) can NEVER
+                // inflate thresholds unboundedly, while preserving true static +-12 mm jitter
+                // (base_lp_rms ~ 1.4 mm) and D435i static poles (base_lp_rms ~ 8-10 mm).
+                const double eff_base_rms = std::min(base_rms, 0.012);
+                const double eff_base_lp_rms = std::min(base_lp_rms, 0.010);
 
                 const double rm2 = rs[n_pts - 3];
                 const double rm1 = rs[n_pts - 2];
@@ -441,43 +467,53 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                 const double dep_base = std::abs(r0 - r_base);
                 const double sgn2 = (r0 >= r_base) ? 1.0 : -1.0;
 
-                // 1a) Adaptive low-noise 1-step change-point deferral (catches 0.54-0.55 s 2.5-5 mm
-                //     onset on quiet poles while remaining silent on +-12 mm jitter & D435i noise)
-                if (dep_base > std::max(0.0020, 3.0 * base_rms + 0.0015) &&
-                    std::abs(dr2) > std::max(0.0020, 2.5 * base_rms)) {
+                // 1a) Adaptive low-noise 1-step raw change-point deferral (catches 0.54-0.55 s 2.5-5 mm onset)
+                if (dep_base > std::max(0.0020, 3.0 * eff_base_rms + 0.0015) &&
+                    std::abs(dr2) > std::max(0.0020, 2.5 * eff_base_rms)) {
                     tr.radial_ramp_suspect = true;
                 }
-                // 1b) 2-step same-sign departure from initial baseline
+                // 1b) 2-step same-sign raw departure from initial baseline
                 if (sgn2 * dr1 >= 0.002 && sgn2 * dr2 >= 0.0045 &&
-                    dep_base >= std::max(0.0080, 2.2 * base_rms + 0.002)) {
+                    dep_base >= std::max(0.0080, 2.2 * eff_base_rms + 0.002)) {
                     tr.radial_ramp_suspect = true;
                 }
-                // 1c) Recent 6-frame tail excursion / RMS surge above initial baseline
-                //     (holds deferral across turnaround troughs of phase-shifted triangles & jittered cosines)
-                const std::size_t t_len = std::min(n_pts, std::size_t{6});
-                double tail_max_abs = 0.0;
-                double tail_sq = 0.0;
-                for (std::size_t k = n_pts - t_len; k < n_pts; ++k) {
-                    const double dep_k = std::abs(rs[k] - r_base);
-                    if (dep_k > tail_max_abs) tail_max_abs = dep_k;
-                    tail_sq += dep_k * dep_k;
+                // 1c) Zero-phase [0.25, 0.50, 0.25] low-pass baseline departure & 6-frame tail surge
+                //     (catches d=0.48 s +-0.25 m/s under 12 mm jitter AND d=0.405/0.435 s T=160 ms
+                //      under 6-12 mm jitter, while silent on static +-12 mm jitter where |lp| <= 2.0 mm)
+                const std::size_t n_lp = n_pts - 2;
+                std::vector<double> lp_dep(n_lp);
+                for (std::size_t k = 0; k < n_lp; ++k) {
+                    lp_dep[k] = 0.25 * (rs[k] - r_base) + 0.50 * (rs[k + 1] - r_base) + 0.25 * (rs[k + 2] - r_base);
                 }
-                const double tail_rms = std::sqrt(tail_sq / static_cast<double>(t_len));
-                if (tail_max_abs >= std::max(0.011, 3.0 * base_rms + 0.004) &&
-                    tail_rms >= std::max(0.0055, 1.75 * base_rms)) {
+                const double lp_last = std::abs(lp_dep[n_lp - 1]);
+                if (lp_last >= std::max(0.0045, 3.0 * eff_base_lp_rms + 0.0015)) {
+                    tr.radial_ramp_suspect = true;
+                }
+                const std::size_t t_len = std::min(n_lp, std::size_t{6});
+                double tail_lp_max = 0.0;
+                double tail_lp_sq = 0.0;
+                for (std::size_t k = n_lp - t_len; k < n_lp; ++k) {
+                    const double dk = std::abs(lp_dep[k]);
+                    if (dk > tail_lp_max) tail_lp_max = dk;
+                    tail_lp_sq += dk * dk;
+                }
+                const double tail_lp_rms = std::sqrt(tail_lp_sq / static_cast<double>(t_len));
+                if (tail_lp_max >= std::max(0.0050, 3.0 * eff_base_lp_rms + 0.0020) &&
+                    tail_lp_rms >= std::max(0.0030, 1.85 * eff_base_lp_rms)) {
                     tr.radial_ramp_suspect = true;
                 }
             }
 
-            // Layer 2 (phase-invariant, jitter-resistant multi-cycle harmonic reciprocation detector):
-            // Fits y(t) ~ a*cos(w*t) + b*sin(w*t) + d via exact 3x3 normal equations across
-            // physical reciprocation frequencies f in [1.75, 6.45] Hz (T in [0.155, 0.571] s),
-            // requiring >= 1.50 full cycles inside the window, R^2 >= 0.75, fit_rms <= 6.5 mm,
-            // dominance over the high-frequency Nyquist jitter band [6.85, 12.15] Hz (separating
-            // from 1.9/2.3 rad/fr static jitter), and 3 consecutive depth frames of persistence.
-            // Exposure-phase invariant (immune to turnaround straddling) and active during both
-            // stationary Observe and pre-translation Approach turns.
-            if (phase_ != Phase::Weave && speed_ <= 0.12 && tr.osc_pts.size() >= 13) {
+            // Layer 2 (exposure-phase-invariant, jitter-resistant multi-cycle low-pass harmonic OLS):
+            // Applies zero-phase [0.25, 0.50, 0.25] binomial low-pass (H(f) = cos^2(pi*f*dt)), which
+            // attenuates high-frequency 6-12 mm jitter by 36x in power while preserving 1.75-6.45 Hz
+            // reciprocating motion. Compensates amplitude by 1/H(f) and evaluates scale-free R^2
+            // (with NO small raw residual cap that would blind detection under 9-12 mm jitter):
+            // requires >= 1.55 cycles, pp >= 15.5 mm, v_peak >= 225 mm/s, lp_r2 >= 0.80 with either
+            // low-pass residual <= 3.8 mm (high-freq jitter) OR raw_r2 >= 0.72 (broadband/Gaussian
+            // jitter), dominance over [6.85, 12.15] Hz by +0.15, and 3-frame persistence.
+            // Active during stationary Observe and pre-translation Approach turns.
+            if (phase_ != Phase::Weave && speed_ <= 0.12 && tr.osc_pts.size() >= 15) {
                 const std::size_t n_osc = tr.osc_pts.size();
                 std::vector<double> o_ts(n_osc), o_rs(n_osc);
                 const double o_t0 = tr.osc_pts.front().first;
@@ -486,20 +522,21 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                     o_rs[k] = (tr.osc_pts[k].second - at.xy).dot(u_rad);
                 }
 
-                auto fit_sinusoid = [&](std::size_t i0, std::size_t i1, double f_hz,
-                                        double& out_r2, double& out_amp, double& out_rms) {
+                auto fit_sin_vec = [&](const std::vector<double>& vt, const std::vector<double>& vr,
+                                       std::size_t i0, std::size_t i1, double f_hz,
+                                       double& out_r2, double& out_amp, double& out_rms) {
                     out_r2 = 0.0;
                     out_amp = 0.0;
                     out_rms = 1.0;
                     const std::size_t m = i1 - i0;
                     if (m < 8) return;
-                    const double t_ref = o_ts[i0];
+                    const double t_ref = vt[i0];
                     double r_mean = 0.0;
-                    for (std::size_t k = i0; k < i1; ++k) r_mean += o_rs[k];
+                    for (std::size_t k = i0; k < i1; ++k) r_mean += vr[k];
                     r_mean /= static_cast<double>(m);
                     double sst = 0.0;
                     for (std::size_t k = i0; k < i1; ++k) {
-                        const double d = o_rs[k] - r_mean;
+                        const double d = vr[k] - r_mean;
                         sst += d * d;
                     }
                     if (sst < 1e-10) return;
@@ -508,10 +545,10 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                     double sc = 0.0, ss = 0.0, scc = 0.0, sss = 0.0, scs = 0.0;
                     double sr = 0.0, src = 0.0, srs = 0.0;
                     for (std::size_t k = i0; k < i1; ++k) {
-                        const double ang = w * (o_ts[k] - t_ref);
+                        const double ang = w * (vt[k] - t_ref);
                         const double cv = std::cos(ang);
                         const double sv = std::sin(ang);
-                        const double rv = o_rs[k] - r_mean;
+                        const double rv = vr[k] - r_mean;
                         sc += cv; ss += sv;
                         scc += cv * cv; sss += sv * sv; scs += cv * sv;
                         sr += rv; src += rv * cv; srs += rv * sv;
@@ -526,9 +563,9 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                     const Eigen::Vector3d coef = A.ldlt().solve(b);
                     double sse = 0.0;
                     for (std::size_t k = i0; k < i1; ++k) {
-                        const double ang = w * (o_ts[k] - t_ref);
+                        const double ang = w * (vt[k] - t_ref);
                         const double pred = coef(0) * std::cos(ang) + coef(1) * std::sin(ang) + coef(2);
-                        const double err = (o_rs[k] - r_mean) - pred;
+                        const double err = (vr[k] - r_mean) - pred;
                         sse += err * err;
                     }
                     out_r2 = std::max(0.0, 1.0 - sse / sst);
@@ -536,53 +573,72 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                     out_rms = std::sqrt(sse / static_cast<double>(m));
                 };
 
+                const std::size_t n_lp = n_osc - 2;
+                std::vector<double> lp_ts(n_lp), lp_rs(n_lp);
+                for (std::size_t k = 0; k < n_lp; ++k) {
+                    lp_ts[k] = o_ts[k + 1];
+                    lp_rs[k] = 0.25 * o_rs[k] + 0.50 * o_rs[k + 1] + 0.25 * o_rs[k + 2];
+                }
+
                 bool harm_hit = false;
-                constexpr double kWinLens[4] = {0.52, 0.64, 0.80, 0.96};
+                constexpr double kWinLens[3] = {0.60, 0.76, 0.96};
                 for (double win_s : kWinLens) {
-                    std::size_t i0 = n_osc - 1;
-                    while (i0 > 0 && (o_ts[n_osc - 1] - o_ts[i0 - 1]) <= win_s + 0.005) {
-                        --i0;
+                    std::size_t r0 = n_osc - 1;
+                    while (r0 > 0 && (o_ts[n_osc - 1] - o_ts[r0 - 1]) <= win_s + 0.005) {
+                        --r0;
                     }
-                    if (n_osc - i0 < 13) continue;
-                    const double w_span = o_ts[n_osc - 1] - o_ts[i0];
+                    if (n_osc - r0 < 15) continue;
+                    const std::size_t l0 = r0;
+                    const std::size_t l1 = n_osc - 2;
+                    if (l1 <= l0 + 12) continue;
+                    const double w_span = lp_ts[l1 - 1] - lp_ts[l0];
                     if (w_span < 0.475) continue;
+                    const double dt_avg = w_span / static_cast<double>(l1 - l0 - 1);
 
                     double best_r2 = 0.0;
                     double best_rms = 1.0;
+                    double best_f = 0.0;
                     double best_1c_r2 = 0.0;
                     double best_1c_rms = 1.0;
                     constexpr int kInSteps = 38;
                     for (int fi = 0; fi < kInSteps; ++fi) {
                         const double f_hz = 1.75 + (6.45 - 1.75) * (static_cast<double>(fi) / static_cast<double>(kInSteps - 1));
                         const double T_s = 1.0 / f_hz;
-                        if (w_span < 1.05 * T_s) continue;
-                        double r2 = 0.0, amp = 0.0, frms = 1.0;
-                        fit_sinusoid(i0, n_osc, f_hz, r2, amp, frms);
-                        const double pp = 2.0 * amp;
-                        const double vp = amp * 2.0 * 3.14159265358979323846 * f_hz;
-                        if (w_span >= 1.50 * T_s && pp >= 0.0155 && vp >= 0.215 && r2 > best_r2) {
+                        if (w_span < 1.00 * T_s) continue;
+                        const double c_half = std::cos(3.14159265358979323846 * f_hz * dt_avg);
+                        const double H_lp = std::max(0.35, c_half * c_half);
+                        double r2 = 0.0, amp_lp = 0.0, frms = 1.0;
+                        fit_sin_vec(lp_ts, lp_rs, l0, l1, f_hz, r2, amp_lp, frms);
+                        const double amp_true = amp_lp / H_lp;
+                        const double pp = 2.0 * amp_true;
+                        const double vp = amp_true * 2.0 * 3.14159265358979323846 * f_hz;
+                        if (w_span >= 1.55 * T_s && pp >= 0.0155 && vp >= 0.225 && r2 > best_r2) {
                             best_r2 = r2;
                             best_rms = frms;
+                            best_f = f_hz;
                         }
-                        if (pp >= 0.018 && vp >= 0.215 && r2 > best_1c_r2) {
+                        if (pp >= 0.0165 && vp >= 0.225 && r2 > best_1c_r2) {
                             best_1c_r2 = r2;
                             best_1c_rms = frms;
                         }
                     }
-                    const bool cand_15c_strict = (best_r2 >= 0.75 && best_rms <= 0.0065);
-                    const bool cand_15c_twotone = (best_r2 >= 0.64 && best_rms <= 0.0052);
-                    const bool cand_1c_defer = (best_1c_r2 >= 0.88 && best_1c_rms <= 0.0035);
-                    if (cand_15c_strict || cand_15c_twotone || cand_1c_defer) {
+                    double raw_r2 = 0.0;
+                    if (best_r2 >= 0.80 && best_f > 0.0) {
+                        double ramp = 0.0, rrms = 1.0;
+                        fit_sin_vec(o_ts, o_rs, r0, n_osc, best_f, raw_r2, ramp, rrms);
+                    }
+                    const bool cand_15c = (best_r2 >= 0.80) && (best_rms <= 0.0038 || raw_r2 >= 0.72);
+                    const bool cand_1c_defer = (best_1c_r2 >= 0.85 && best_1c_rms <= 0.0035);
+                    if (cand_15c || cand_1c_defer) {
                         double hi_r2 = 0.0;
                         constexpr int kHiSteps = 18;
                         for (int hi = 0; hi < kHiSteps; ++hi) {
                             const double fh = 6.85 + (12.15 - 6.85) * (static_cast<double>(hi) / static_cast<double>(kHiSteps - 1));
                             double r2h = 0.0, amph = 0.0, frmsh = 1.0;
-                            fit_sinusoid(i0, n_osc, fh, r2h, amph, frmsh);
+                            fit_sin_vec(lp_ts, lp_rs, l0, l1, fh, r2h, amph, frmsh);
                             if (r2h > hi_r2) hi_r2 = r2h;
                         }
-                        if ((cand_15c_strict && best_r2 > hi_r2 + 0.10) ||
-                            (cand_15c_twotone && best_r2 > hi_r2 + 0.25)) {
+                        if (cand_15c && best_r2 > hi_r2 + 0.15) {
                             harm_hit = true;
                             break;
                         }
@@ -593,6 +649,7 @@ void Manager::observe_poles(double stamp, const Pose& at) {
                 }
                 if (harm_hit) {
                     ++tr.osc_streak;
+                    tr.radial_ramp_suspect = true;
                 } else {
                     tr.osc_streak = 0;
                 }

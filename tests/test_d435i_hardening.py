@@ -655,7 +655,7 @@ def test_stage7_relay_rejects_short_arm_drop_late_takeoff_and_oscillators() -> N
             lk, wr, mv = run_probe("steady", v=v_r, delay_s=d_s)
             assert lk is None and wr is None and mv is None, f"Late quiet onset d={d_s} v={v_r} leaked lock={lk} write={wr} motion={mv}"
 
-    #    - Phase-shifted & 6 mm jittered cosines (T=0.16, 0.20, 0.32 s) -> 0 motion (and 0 lock/write for clean & T=0.32 j6)
+    #    - Phase-shifted & 6-12 mm jittered cosines (T=0.16, 0.20, 0.32 s) -> 0 lock, 0 write, 0 motion
     for T_s in (0.16, 0.20):
         for v_r in (0.35, 0.80):
             lk, wr, mv = run_probe("cosine", v=v_r, delay_s=0.41, period_s=T_s)
@@ -663,5 +663,34 @@ def test_stage7_relay_rejects_short_arm_drop_late_takeoff_and_oscillators() -> N
     for v_r in (0.25, 0.35):
         lk, wr, mv = run_probe("cosine", v=v_r, delay_s=0.40, period_s=0.32, jitter=0.006)
         assert lk is None and wr is None and mv is None, f"Jittered 6mm cos T=0.32 v={v_r} leaked lock={lk} write={wr} motion={mv}"
-    lk_j, wr_j, mv_j = run_probe("cosine", v=0.35, delay_s=0.41, period_s=0.16, jitter=0.006)
-    assert mv_j is None, f"Jittered 6mm cos T=0.16 v=0.35 leaked motion={mv_j} (lock={lk_j} write={wr_j})"
+
+    # 6) Codex 48c168d jitter-resistant low-pass harmonic & capped-baseline regressions
+    #    (strictly assert 0 lock, 0 map write, AND 0 motion on every adversary):
+    #    - d=0.405/0.410/0.435 s, T=0.16 s, v=0.35 m/s with 6 mm & 12 mm jitter
+    for d_s in (0.405, 0.410, 0.435):
+        for jit in (0.006, 0.012):
+            lk, wr, mv = run_probe("cosine", v=0.35, delay_s=d_s, period_s=0.16, jitter=jit)
+            assert lk is None and wr is None and mv is None, (
+                f"Jittered cos T=0.16 d={d_s} v=0.35 j={jit} leaked lock={lk} write={wr} motion={mv}"
+            )
+    #    - T=0.317/0.237/0.173 s with 9 mm & 12 mm jitter at early (0.045 s) & delayed (0.415 s) onset
+    for T_s, d_s, v_r, jit in (
+        (0.317, 0.045, 0.50, 0.012),
+        (0.317, 0.045, 0.50, 0.009),
+        (0.317, 0.045, 0.35, 0.012),
+        (0.237, 0.045, 0.50, 0.012),
+        (0.237, 0.045, 0.35, 0.012),
+        (0.173, 0.045, 0.50, 0.012),
+        (0.173, 0.415, 0.50, 0.012),
+        (0.173, 0.415, 0.35, 0.009),
+    ):
+        lk, wr, mv = run_probe("cosine", v=v_r, delay_s=d_s, period_s=T_s, jitter=jit)
+        assert lk is None and wr is None and mv is None, (
+            f"Jittered cos T={T_s} d={d_s} v={v_r} j={jit} leaked lock={lk} write={wr} motion={mv}"
+        )
+    #    - Unidirectional late takeoff d=0.48 s, +-0.25 m/s under 12 mm jitter
+    for v_r in (0.25, -0.25):
+        lk, wr, mv = run_probe("steady", v=v_r, delay_s=0.48, jitter=0.012)
+        assert lk is None and wr is None and mv is None, (
+            f"Jittered 12mm late steady d=0.48 v={v_r} leaked lock={lk} write={wr} motion={mv}"
+        )
